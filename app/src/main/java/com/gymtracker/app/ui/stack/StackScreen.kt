@@ -41,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
@@ -127,9 +128,11 @@ import com.gymtracker.app.data.db.SupplementTrigger
 import com.gymtracker.app.data.db.SupplementUnit
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import com.gymtracker.app.data.repo.SupplementRepository
+import com.gymtracker.app.domain.AdvicePriority
 import com.gymtracker.app.domain.CaffeineSleepStatus
 import com.gymtracker.app.domain.CyclePhase
 import com.gymtracker.app.domain.InteractionKind
+import com.gymtracker.app.domain.PersonalizedStackAdvice
 import com.gymtracker.app.domain.StackInteraction
 import com.gymtracker.app.domain.StackTimeSlot
 import com.gymtracker.app.domain.SupplementInteractionEngine
@@ -340,7 +343,8 @@ fun StackScreen(
                     onOpenCustomCaffeine = { showCustomCaffeineDialog = true },
                     onEditCaffeineLog = { caffeineDialogTarget = it },
                     onRestockClick = { restockTarget = it },
-                    onOpenBedtimePicker = { showBedtimeDialog = true }
+                    onOpenBedtimePicker = { showBedtimeDialog = true },
+                    onApplyCreatineSplit = { viewModel.applyCreatineSplitRecommendation() }
                 )
                 1 -> StackInventoryTab(
                     state = state,
@@ -822,7 +826,8 @@ private fun StackTodayTab(
     onOpenCustomCaffeine: () -> Unit,
     onEditCaffeineLog: (StackLogEntryUi) -> Unit,
     onRestockClick: (StackShelfItemUi) -> Unit,
-    onOpenBedtimePicker: () -> Unit
+    onOpenBedtimePicker: () -> Unit,
+    onApplyCreatineSplit: () -> Unit
 ) {
     val expandedOverrides = remember { mutableStateMapOf<StackTimeSlot, Boolean>() }
 
@@ -1212,6 +1217,16 @@ private fun StackTodayTab(
                         }
                     }
                 }
+            }
+        }
+
+        if (state.smartAdvices.isNotEmpty()) {
+            item {
+                SmartAdvicesCollapsibleCard(
+                    advices = state.smartAdvices,
+                    isUk = isUk,
+                    onApplyCreatineSplit = onApplyCreatineSplit
+                )
             }
         }
     }
@@ -2718,4 +2733,114 @@ private fun triggerLabelRes(t: SupplementTrigger): Int = when (t) {
     SupplementTrigger.BEFORE_WORKOUT -> R.string.supp_trig_before_gym
     SupplementTrigger.AFTER_WORKOUT -> R.string.supp_trig_after_gym
     SupplementTrigger.BEDTIME -> R.string.supp_trig_bedtime
+}
+
+@Composable
+private fun SmartAdvicesCollapsibleCard(
+    advices: List<PersonalizedStackAdvice>,
+    isUk: Boolean,
+    onApplyCreatineSplit: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val highCount = advices.count { it.priority == AdvicePriority.HIGH }
+    val accent = when {
+        highCount > 0 -> CoralEnergy
+        advices.any { it.priority == AdvicePriority.MEDIUM } -> GoldPr
+        else -> ElectricBlue
+    }
+
+    ObsidianCard(highlightedBorder = if (highCount > 0) CoralEnergy else null, modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.stack_smart_advice_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!expanded) {
+                        val preview = advices.first()
+                        Text(
+                            text = if (isUk) preview.titleUk else preview.titleEn,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                ScaleBadgePill(text = advices.size.toString(), color = accent)
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    advices.forEach { advice ->
+                        val pColor = when (advice.priority) {
+                            AdvicePriority.HIGH -> CoralEnergy
+                            AdvicePriority.MEDIUM -> GoldPr
+                            AdvicePriority.INFO -> ElectricBlue
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = CardElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (isUk) advice.titleUk else advice.titleEn,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = pColor
+                                )
+                                Text(
+                                    text = if (isUk) advice.summaryUk else advice.summaryEn,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.stack_smart_advice_why,
+                                        if (isUk) advice.reasonDataUk else advice.reasonDataEn
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (advice.id == "dose_creatine_weight") {
+                                    OutlinedButton(
+                                        onClick = onApplyCreatineSplit,
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text(stringResource(R.string.stack_apply_creatine_btn))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.stack_smart_disclaimer),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
 }

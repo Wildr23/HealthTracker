@@ -956,3 +956,232 @@ fun CaffeineDecayChart(
         drawText(lastLbl, topLeft = Offset(size.width - rightPad - lastLbl.size.width, topPad + plotH + 4.dp.toPx()))
     }
 }
+
+@Composable
+fun VitalsTrendChart(
+    points: List<Pair<LocalDate, Double>>,
+    baselineValue: Double?,
+    lineColor: Color,
+    unitLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val measurer = rememberTextMeasurer()
+    val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    if (points.isEmpty()) {
+        Box(modifier = modifier.fillMaxWidth().height(165.dp))
+        return
+    }
+    val sorted = points.sortedBy { it.first }
+    val allVals = sorted.map { it.second } + listOfNotNull(baselineValue)
+    val rawMin = allVals.min()
+    val rawMax = allVals.max()
+    val pad = ((rawMax - rawMin) * 0.18).coerceAtLeast(1.0)
+    val minVal = rawMin - pad
+    val maxVal = rawMax + pad
+    val span = (maxVal - minVal).coerceAtLeast(1.0)
+    val dateFmt = DateTimeFormatter.ofPattern("dd.MM")
+
+    var selectedIdx by remember(sorted) { mutableStateOf<Int?>(null) }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(175.dp)
+            .pointerInput(sorted) {
+                detectTapGestures { offset ->
+                    val leftPad = 42.dp.toPx()
+                    val rightPad = 12.dp.toPx()
+                    val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                    val ratio = ((offset.x - leftPad) / plotW).coerceIn(0f, 1f)
+                    val idx = if (sorted.size <= 1) 0 else (ratio * (sorted.size - 1)).roundToInt().coerceIn(0, sorted.lastIndex)
+                    selectedIdx = if (selectedIdx == idx) null else idx
+                }
+            }
+    ) {
+        val leftPad = 42.dp.toPx()
+        val rightPad = 12.dp.toPx()
+        val topPad = 16.dp.toPx()
+        val bottomPad = 24.dp.toPx()
+        val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+        val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+
+        fun xFor(idx: Int): Float = if (sorted.size <= 1) leftPad + plotW / 2f
+        else leftPad + (idx.toFloat() / sorted.lastIndex.toFloat()) * plotW
+
+        fun yFor(v: Double): Float {
+            val r = ((v - minVal) / span).toFloat().coerceIn(0f, 1f)
+            return topPad + plotH * (1f - r)
+        }
+
+        for (i in 0..3) {
+            val v = minVal + span * i / 3.0
+            val y = yFor(v)
+            drawLine(gridColor, Offset(leftPad, y), Offset(size.width - rightPad, y), 1.dp.toPx())
+            val txt = if (abs(v) < 10.0) String.format("%.1f", v) else v.roundToInt().toString()
+            val lbl = measurer.measure(txt, TextStyle(color = axisColor, fontSize = 9.sp))
+            drawText(lbl, topLeft = Offset(2.dp.toPx(), y - lbl.size.height / 2f))
+        }
+
+        baselineValue?.let { base ->
+            val by = yFor(base)
+            drawLine(
+                color = axisColor.copy(alpha = 0.7f),
+                start = Offset(leftPad, by),
+                end = Offset(size.width - rightPad, by),
+                strokeWidth = 1.4.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+            )
+        }
+
+        val coords = sorted.mapIndexed { idx, (_, v) -> Offset(xFor(idx), yFor(v)) }
+        val linePath = Path()
+        val fillPath = Path()
+        coords.forEachIndexed { idx, pt ->
+            if (idx == 0) {
+                linePath.moveTo(pt.x, pt.y)
+                fillPath.moveTo(pt.x, topPad + plotH)
+                fillPath.lineTo(pt.x, pt.y)
+            } else {
+                linePath.lineTo(pt.x, pt.y)
+                fillPath.lineTo(pt.x, pt.y)
+            }
+        }
+        fillPath.lineTo(coords.last().x, topPad + plotH)
+        fillPath.close()
+
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(lineColor.copy(alpha = 0.28f), lineColor.copy(alpha = 0.02f)),
+                startY = topPad,
+                endY = topPad + plotH
+            )
+        )
+        if (coords.size > 1) {
+            drawPath(linePath, lineColor, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round))
+        }
+        coords.forEach { c ->
+            drawCircle(lineColor, radius = 3.dp.toPx(), center = c)
+        }
+
+        selectedIdx?.let { idx ->
+            val (d, v) = sorted[idx]
+            val c = coords[idx]
+            drawLine(axisColor.copy(alpha = 0.6f), Offset(c.x, topPad), Offset(c.x, topPad + plotH), 1.2.dp.toPx())
+            drawCircle(Color.White, radius = 4.5.dp.toPx(), center = c)
+            val valStr = if (abs(v) < 10.0) String.format("%.1f", v) else v.roundToInt().toString()
+            val tip = measurer.measure("${d.format(dateFmt)} • $valStr $unitLabel", TextStyle(color = Color.White, fontSize = 10.sp))
+            val tx = (c.x - tip.size.width / 2f).coerceIn(leftPad, size.width - rightPad - tip.size.width)
+            drawText(tip, topLeft = Offset(tx, 0f))
+        }
+
+        val firstLbl = measurer.measure(sorted.first().first.format(dateFmt), TextStyle(color = axisColor, fontSize = 9.sp))
+        drawText(firstLbl, topLeft = Offset(leftPad, topPad + plotH + 4.dp.toPx()))
+        val lastLbl = measurer.measure(sorted.last().first.format(dateFmt), TextStyle(color = axisColor, fontSize = 9.sp))
+        drawText(lastLbl, topLeft = Offset(size.width - rightPad - lastLbl.size.width, topPad + plotH + 4.dp.toPx()))
+    }
+}
+
+@Composable
+fun LabMarkerTrendChart(
+    points: List<Pair<LocalDate, Double>>,
+    labMin: Double?,
+    labMax: Double?,
+    optMin: Double?,
+    optMax: Double?,
+    unit: String,
+    modifier: Modifier = Modifier
+) {
+    val measurer = rememberTextMeasurer()
+    val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    if (points.isEmpty()) {
+        Box(modifier = modifier.fillMaxWidth().height(165.dp))
+        return
+    }
+    val sorted = points.sortedBy { it.first }
+    val allVals = sorted.map { it.second } + listOfNotNull(labMin, labMax, optMin, optMax)
+    val rawMin = allVals.min()
+    val rawMax = allVals.max()
+    val pad = ((rawMax - rawMin) * 0.15).coerceAtLeast(1.0)
+    val minVal = rawMin - pad
+    val maxVal = rawMax + pad
+    val span = (maxVal - minVal).coerceAtLeast(1.0)
+    val dateFmt = DateTimeFormatter.ofPattern("dd.MM.yy")
+
+    Canvas(modifier = modifier.fillMaxWidth().height(180.dp)) {
+        val leftPad = 42.dp.toPx()
+        val rightPad = 12.dp.toPx()
+        val topPad = 14.dp.toPx()
+        val bottomPad = 24.dp.toPx()
+        val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+        val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+
+        fun xFor(idx: Int): Float = if (sorted.size <= 1) leftPad + plotW / 2f
+        else leftPad + (idx.toFloat() / sorted.lastIndex.toFloat()) * plotW
+
+        fun yFor(v: Double): Float {
+            val r = ((v - minVal) / span).toFloat().coerceIn(0f, 1f)
+            return topPad + plotH * (1f - r)
+        }
+
+        // Lab reference band (soft blue)
+        if (labMin != null && labMax != null) {
+            val yTop = yFor(labMax)
+            val yBot = yFor(labMin)
+            drawRect(
+                color = ElectricBlue.copy(alpha = 0.10f),
+                topLeft = Offset(leftPad, yTop),
+                size = Size(plotW, (yBot - yTop).coerceAtLeast(2f))
+            )
+        }
+
+        // Athlete optimum band (soft emerald)
+        if (optMin != null && optMax != null) {
+            val yTop = yFor(optMax)
+            val yBot = yFor(optMin)
+            drawRect(
+                color = EmeraldRest.copy(alpha = 0.18f),
+                topLeft = Offset(leftPad, yTop),
+                size = Size(plotW, (yBot - yTop).coerceAtLeast(2f))
+            )
+        }
+
+        for (i in 0..3) {
+            val v = minVal + span * i / 3.0
+            val y = yFor(v)
+            drawLine(gridColor, Offset(leftPad, y), Offset(size.width - rightPad, y), 1.dp.toPx())
+            val txt = if (abs(v) < 10.0) String.format("%.1f", v) else v.roundToInt().toString()
+            val lbl = measurer.measure(txt, TextStyle(color = axisColor, fontSize = 9.sp))
+            drawText(lbl, topLeft = Offset(2.dp.toPx(), y - lbl.size.height / 2f))
+        }
+
+        val coords = sorted.mapIndexed { idx, (_, v) -> Offset(xFor(idx), yFor(v)) }
+        if (coords.size > 1) {
+            val path = Path().apply {
+                coords.forEachIndexed { idx, pt ->
+                    if (idx == 0) moveTo(pt.x, pt.y) else lineTo(pt.x, pt.y)
+                }
+            }
+            drawPath(path, ElectricBlue, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round))
+        }
+        sorted.forEachIndexed { idx, (_, v) ->
+            val c = coords[idx]
+            val zone = com.gymtracker.app.domain.LabReferenceCatalog.evaluateZone(v, labMin, labMax, optMin, optMax)
+            val dotColor = when (zone) {
+                com.gymtracker.app.domain.MarkerZone.OPTIMAL -> EmeraldRest
+                com.gymtracker.app.domain.MarkerZone.BELOW_OPT, com.gymtracker.app.domain.MarkerZone.ABOVE_OPT -> ElectricBlue
+                com.gymtracker.app.domain.MarkerZone.BELOW_LAB, com.gymtracker.app.domain.MarkerZone.ABOVE_LAB -> CoralEnergy
+            }
+            drawCircle(dotColor, radius = 4.5.dp.toPx(), center = c)
+        }
+
+        val firstLbl = measurer.measure(sorted.first().first.format(dateFmt), TextStyle(color = axisColor, fontSize = 9.sp))
+        drawText(firstLbl, topLeft = Offset(leftPad, topPad + plotH + 4.dp.toPx()))
+        if (sorted.size > 1) {
+            val lastLbl = measurer.measure(sorted.last().first.format(dateFmt), TextStyle(color = axisColor, fontSize = 9.sp))
+            drawText(lastLbl, topLeft = Offset(size.width - rightPad - lastLbl.size.width, topPad + plotH + 4.dp.toPx()))
+        }
+    }
+}

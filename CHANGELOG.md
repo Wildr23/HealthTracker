@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.6.0 — Health+ (Vitals Trends, Blood Labs, Pain Map, Context-Aware Stack Dosing & Checkup Planner)
+- **Health+ 4-Tab Hub (`Vitals`, `Labs`, `Journal`, `Body`)**:
+  - **Vitals & Morning Readiness**: Multi-day (`7/30/90D`) Health Connect ingestion (`sleepMinutes`, `restingHr`, `hrvMs`, `spo2Avg`, `wristTempDeltaC`, `steps`, `activeKcal`) into `daily_vitals` with 14-day baseline scoring (`ReadinessEngine`) and early fever/illness detection.
+  - **Blood Labs & Athlete Optimums**: Lab report + biomarker CRUD (`lab_reports`, `lab_markers`) with a 26+ athlete biomarker catalog (`LabReferenceCatalog`), dual reference + athlete-optimal trend chart (`LabMarkerTrendChart`), and PDF/image report attachments.
+  - **Smart Checkup Planner**: 100% offline annual, hormone (6–12m), 90-day deficiency re-test, and stack-triggered lab panels (`Cystatin C` for high muscle mass/creatine, Copper for high-dose Zinc), plus a 48h pre-lab prep checklist and one-tap clipboard export.
+  - **Health Journal & Pain BodyMap**: Log illnesses, injuries, and medication courses (`health_events`) alongside an interactive 1–10 `BodyPainLog` pain map (`BodyMapMode.PAIN`) that feeds directly into muscle recovery readiness and displays live safety warnings on affected exercises in `ActiveWorkoutScreen`.
+- **Context-Aware Supplement Dosing (`PersonalizedDosingEngine`)**:
+  - Weight/LBM scaling (e.g. `10 g = 2 × 5 g` Creatine with 1-tap `Apply 2 × 5g` action, `2 scoops` Protein, Vitamin D3 mass adjustment), watch-output hydration/electrolytes, Vitamin D & Low-T root-cause audits, `AST/ALT` & `Creatinine → Cystatin C` false-positive guards, antibiotic/mineral spacing, and joint pain collagen guidance.
+- **Cloud Sync**: Full Supabase upload & transactional restore across `daily_vitals`, `lab_reports`, `lab_markers`, `health_events`, and `body_pain_logs`.
+
 ## v1.5.2 — Stack Multi-Dose, Cascade Fix, Reliable Reminders & Reference UX
 - **Fixed Critical `ON DELETE CASCADE` Bug (`Daos.kt`, `SupplementRepository.kt`, `CloudSyncManager.kt`):** Replaced Room `OnConflictStrategy.REPLACE` (`upsertItem` / `upsertSchedule` / `upsertLog`) with explicit `insert` / `update` / `updateItemServings` so logging intake, restocking, or editing a supplement never triggers SQLite `DELETE` cascade that wiped schedules and intake history or pushed the supplement into the fallback afternoon slot.
 - **Multi-Dose / Multi-Schedule Support (`SupplementScheduleEngine.kt`, `SupplementInteractionEngine.kt`, `StackScreen.kt`):** A single supplement can now hold 1–5 independent intake schedules (e.g. Omega-3 morning + evening, Creatine daily morning + post-workout) with per-dose weekday toggles, 24h Material 3 `TimePicker`, `logId → scheduleId` slot matching, accurate multi-dose remaining-days & streak/adherence math, and full multi-schedule compatibility checks.

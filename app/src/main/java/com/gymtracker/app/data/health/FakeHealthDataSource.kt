@@ -20,6 +20,7 @@ class FakeHealthDataSource(
     var hrSamples: MutableList<HcHrSample> = mutableListOf(),
     var calorieSlices: MutableList<HcCalorieSlice> = mutableListOf(),
     var dailyHistory: MutableList<HcDailyActivity> = mutableListOf(),
+    var dailyVitalsHistory: MutableList<HcDailyVitals> = mutableListOf(),
     var watchActivities: MutableList<HcWatchActivity> = mutableListOf(),
     var todaySummary: HcTodaySummary = HcTodaySummary(
         date = LocalDate.now(),
@@ -74,6 +75,11 @@ class FakeHealthDataSource(
         days: Int,
         originPackage: String?
     ): List<HcDailyActivity> = dailyHistory.takeLast(days)
+
+    override suspend fun readDailyVitalsHistory(
+        days: Int,
+        originPackage: String?
+    ): List<HcDailyVitals> = dailyVitalsHistory.takeLast(days)
 
     override suspend fun readWatchActivities(
         start: Instant,

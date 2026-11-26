@@ -30,4 +30,7 @@ object DatabaseModule {
     @Provides fun provideBodyWeightDao(db: GymTrackerDatabase): BodyWeightDao = db.bodyWeightDao()
     @Provides fun provideImportRunDao(db: GymTrackerDatabase): ImportRunDao = db.importRunDao()
     @Provides fun provideSupplementDao(db: GymTrackerDatabase): SupplementDao = db.supplementDao()
+    @Provides fun provideDailyVitalsDao(db: GymTrackerDatabase): DailyVitalsDao = db.dailyVitalsDao()
+    @Provides fun provideLabDao(db: GymTrackerDatabase): LabDao = db.labDao()
+    @Provides fun provideHealthJournalDao(db: GymTrackerDatabase): HealthJournalDao = db.healthJournalDao()
 }

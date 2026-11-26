@@ -4,21 +4,25 @@ import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gymtracker.app.data.db.BodyPainLogEntity
 import com.gymtracker.app.data.db.ExerciseDao
 import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.ExerciseType
 import com.gymtracker.app.data.db.GymTrackerDatabase
+import com.gymtracker.app.data.db.HealthEventType
 import com.gymtracker.app.data.db.RoutineDao
 import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.WorkoutFull
 import com.gymtracker.app.data.db.WorkoutSetEntity
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
 import com.gymtracker.app.domain.LivePrHit
 import com.gymtracker.app.domain.OneRmEngine
 import com.gymtracker.app.domain.PlateBreakdown
 import com.gymtracker.app.domain.PlateCalculator
 import com.gymtracker.app.domain.RepMaxRow
+import com.gymtracker.app.domain.affectedMuscles
 import com.gymtracker.app.work.WorkoutTimerService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -46,7 +50,9 @@ data class ActiveWorkoutUiState(
     val defaultRestSec: Int = 90,
     val livePrHits: List<LivePrHit> = emptyList(),
     val plateBreakdown: PlateBreakdown? = null,
-    val repMaxRows: List<RepMaxRow> = emptyList()
+    val repMaxRows: List<RepMaxRow> = emptyList(),
+    val painWarningsByExerciseId: Map<Long, List<BodyPainLogEntity>> = emptyMap(),
+    val activeIllnessTitle: String? = null
 )
 
 @HiltViewModel
@@ -57,6 +63,7 @@ class ActiveWorkoutViewModel @Inject constructor(
     private val database: GymTrackerDatabase,
     exerciseDao: ExerciseDao,
     routineDao: RoutineDao,
+    healthJournalRepository: HealthJournalRepository,
     private val prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
 
@@ -71,6 +78,17 @@ class ActiveWorkoutViewModel @Inject constructor(
     private val historicalE1rmByExId = MutableStateFlow<Map<Long, Double>>(emptyMap())
     private val customRestByExId = MutableStateFlow<Map<Long, Int>>(emptyMap())
 
+    private val journalWarningsFlow = combine(
+        healthJournalRepository.observeActivePainLogs(72),
+        healthJournalRepository.observeEvents()
+    ) { painLogs, events ->
+        val today = java.time.LocalDate.now()
+        val illnessTitle = events.firstOrNull {
+            it.deletedAt == null && it.type == HealthEventType.ILLNESS && (it.endDate == null || !it.endDate.isBefore(today))
+        }?.title
+        painLogs.filter { it.painLevel1To10 >= 4 } to illnessTitle
+    }
+
     val uiState: StateFlow<ActiveWorkoutUiState> = combine(
         workoutRepository.observeWorkout(workoutId),
         exerciseDao.observeAll(),
@@ -78,9 +96,13 @@ class ActiveWorkoutViewModel @Inject constructor(
         combine(elapsedSec, restRemainingSec, livePrHits, plateBreakdown, repMaxRows) { e, r, p, pb, rm ->
             ExtraActiveState(e, r, p, pb, rm)
         },
-        combine(historicalE1rmByExId, customRestByExId) { e1, restMap -> e1 to restMap }
+        combine(historicalE1rmByExId, customRestByExId, journalWarningsFlow) { e1, restMap, jw ->
+            Triple(e1, restMap, jw)
+        }
     ) { wf, allEx, prefs, extra, maps ->
         val mergedE1rm = maps.first.toMutableMap()
+        val painList = maps.third.first
+        val painWarnMap = mutableMapOf<Long, List<BodyPainLogEntity>>()
         wf?.exercises?.forEach { we ->
             if (we.exercise.type == ExerciseType.WEIGHTED) {
                 val liveBest = we.sets
@@ -90,6 +112,11 @@ class ActiveWorkoutViewModel @Inject constructor(
                 if (liveBest != null && liveBest > (mergedE1rm[we.exercise.id] ?: 0.0)) {
                     mergedE1rm[we.exercise.id] = liveBest
                 }
+            }
+            val exMuscles = (setOf(we.exercise.primaryMuscle) + we.exercise.secondaryMuscles)
+            val hits = painList.filter { p -> p.bodyZone.affectedMuscles().any { it in exMuscles } }
+            if (hits.isNotEmpty()) {
+                painWarnMap[we.exercise.id] = hits
             }
         }
 
@@ -104,7 +131,9 @@ class ActiveWorkoutViewModel @Inject constructor(
             defaultRestSec = prefs.defaultRestSec,
             livePrHits = extra.prHits,
             plateBreakdown = extra.plates,
-            repMaxRows = extra.repMax
+            repMaxRows = extra.repMax,
+            painWarningsByExerciseId = painWarnMap,
+            activeIllnessTitle = maps.third.second
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ActiveWorkoutUiState())
 

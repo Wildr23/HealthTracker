@@ -5,13 +5,18 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.gymtracker.app.data.health.FakeHealthDataSource
+import com.gymtracker.app.data.health.HcDailyVitals
 import com.gymtracker.app.data.health.HealthSyncRepository
 import com.gymtracker.app.data.importer.JefitCsvParser
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.JefitImportRepository
+import com.gymtracker.app.data.repo.LabsRepository
 import com.gymtracker.app.data.repo.SupplementRepository
+import com.gymtracker.app.data.repo.VitalsRepository
 import com.gymtracker.app.data.repo.WorkoutMetricsRecomputer
 import com.gymtracker.app.work.StackReminderScheduler
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -22,6 +27,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 
@@ -170,5 +176,75 @@ class GymTrackerDatabaseTest {
         assertEquals(120, updatedLog.caffeineMg)
         assertEquals(2, db.supplementDao().getSchedulesForItem(itemId).size)
         assertEquals(69.0, db.supplementDao().getItemById(itemId)!!.servingsRemaining!!, 0.01)
+    }
+
+    @Test
+    fun `health+ repositories support vitals sync, cascade-safe lab edits and pain journal`() = runTest {
+        val prefs = UserPreferencesRepository(context)
+        val fakeHc = FakeHealthDataSource()
+        val today = LocalDate.of(2026, 11, 20)
+        fakeHc.dailyVitalsHistory += listOf(
+            HcDailyVitals(
+                date = today.minusDays(1),
+                sleepMinutes = 440,
+                restingHr = 56,
+                hrvMs = 54.0,
+                spo2Avg = 98.0,
+                wristTempDeltaC = 0.1,
+                steps = 9200,
+                activeKcal = 520.0
+            ),
+            HcDailyVitals(
+                date = today,
+                sleepMinutes = 360,
+                restingHr = 62,
+                hrvMs = 40.0,
+                spo2Avg = 97.5,
+                wristTempDeltaC = 0.5,
+                steps = 6100,
+                activeKcal = 410.0
+            )
+        )
+        val vitalsRepo = VitalsRepository(db.dailyVitalsDao(), fakeHc, prefs)
+        val synced = vitalsRepo.syncFromHealthConnect(days = 7)
+        assertEquals(2, synced)
+        assertEquals(2, vitalsRepo.getVitalsOnce().size)
+
+        // LabsRepository save + edit preserves kept marker remoteId and soft-deletes removed markers (no ON DELETE CASCADE wipe!)
+        val labsRepo = LabsRepository(db, db.labDao())
+        val reportId = labsRepo.saveReportWithMarkers(
+            report = LabReportEntity(reportDate = today, labName = "Synevo"),
+            markers = listOf(
+                LabMarkerEntity(labReportId = 0L, markerCode = "VITAMIN_D", markerName = "25-OH D", value = 28.0, unit = "ng/mL"),
+                LabMarkerEntity(labReportId = 0L, markerCode = "AST", markerName = "AST", value = 32.0, unit = "U/L")
+            )
+        )
+        val initialReport = labsRepo.observeReportsWithMarkers().first().first { it.report.id == reportId }
+        assertEquals(2, initialReport.markers.size)
+        val keptVitD = initialReport.markers.first { it.markerCode == "VITAMIN_D" }
+        val originalVitDRemoteId = keptVitD.remoteId
+
+        labsRepo.saveReportWithMarkers(
+            report = initialReport.report.copy(notes = "Follow-up"),
+            markers = listOf(
+                keptVitD.copy(value = 34.0),
+                LabMarkerEntity(labReportId = reportId, markerCode = "ALT", markerName = "ALT", value = 29.0, unit = "U/L")
+            )
+        )
+        val updatedReport = labsRepo.observeReportsWithMarkers().first().first { it.report.id == reportId }
+        assertEquals(2, updatedReport.markers.size)
+        val updatedVitD = updatedReport.markers.first { it.markerCode == "VITAMIN_D" }
+        assertEquals(originalVitDRemoteId, updatedVitD.remoteId)
+        assertEquals(34.0, updatedVitD.value, 0.01)
+
+        // HealthJournalRepository pain & event CRUD
+        val journalRepo = HealthJournalRepository(db.healthJournalDao())
+        val evId = journalRepo.saveEvent(
+            HealthEventEntity(type = HealthEventType.ILLNESS, title = "Cold", startDate = today, severity = 3)
+        )
+        val painId = journalRepo.logPain(zone = BodyZone.LEFT_SHOULDER, level1To10 = 6, note = "Overhead pinch")
+        assertTrue(evId > 0L && painId > 0L)
+        assertEquals(1, journalRepo.observeEvents().first().size)
+        assertEquals(1, journalRepo.observeAllPainLogs().first().size)
     }
 }

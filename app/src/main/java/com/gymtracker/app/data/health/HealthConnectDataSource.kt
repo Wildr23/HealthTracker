@@ -343,6 +343,91 @@ class HealthConnectDataSource @Inject constructor(
         }
     }
 
+    override suspend fun readDailyVitalsHistory(
+        days: Int,
+        originPackage: String?
+    ): List<HcDailyVitals> = withContext(Dispatchers.IO) {
+        val client = clientOrNull() ?: return@withContext emptyList()
+        val safeDays = days.coerceIn(1, 90)
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val startDate = today.minusDays((safeDays - 1).toLong())
+        val rangeStart = startDate.minusDays(1).atTime(18, 0).atZone(zone).toInstant()
+        val rangeEnd = today.plusDays(1).atStartOfDay(zone).toInstant()
+
+        val sleepByDate = mutableMapOf<LocalDate, Int>()
+        runCatching {
+            readPaged(client, SleepSessionRecord::class, rangeStart, rangeEnd, emptySet())
+                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+                .forEach { rec ->
+                    val d = rec.endTime.atZone(zone).toLocalDate()
+                    val mins = Duration.between(rec.startTime, rec.endTime).toMinutes().toInt()
+                    if (mins > 0) {
+                        sleepByDate[d] = (sleepByDate[d] ?: 0) + mins
+                    }
+                }
+        }
+
+        val rhrByDate = mutableMapOf<LocalDate, MutableList<Int>>()
+        runCatching {
+            readPaged(client, RestingHeartRateRecord::class, rangeStart, rangeEnd, emptySet())
+                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+                .forEach { rec ->
+                    val d = rec.time.atZone(zone).toLocalDate()
+                    rhrByDate.getOrPut(d) { mutableListOf() }.add(rec.beatsPerMinute.toInt())
+                }
+        }
+
+        val hrvByDate = mutableMapOf<LocalDate, MutableList<Double>>()
+        runCatching {
+            readPaged(client, HeartRateVariabilityRmssdRecord::class, rangeStart, rangeEnd, emptySet())
+                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+                .forEach { rec ->
+                    val d = rec.time.atZone(zone).toLocalDate()
+                    hrvByDate.getOrPut(d) { mutableListOf() }.add(rec.heartRateVariabilityMillis)
+                }
+        }
+
+        val spo2ByDate = mutableMapOf<LocalDate, MutableList<Double>>()
+        runCatching {
+            readPaged(client, OxygenSaturationRecord::class, rangeStart, rangeEnd, emptySet())
+                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+                .forEach { rec ->
+                    val d = rec.time.atZone(zone).toLocalDate()
+                    spo2ByDate.getOrPut(d) { mutableListOf() }.add(rec.percentage.value)
+                }
+        }
+
+        val tempDeltaByDate = mutableMapOf<LocalDate, MutableList<Double>>()
+        runCatching {
+            readPaged(client, SkinTemperatureRecord::class, rangeStart, rangeEnd, emptySet())
+                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+                .forEach { rec ->
+                    val d = rec.endTime.atZone(zone).toLocalDate()
+                    rec.deltas.forEach { delta ->
+                        tempDeltaByDate.getOrPut(d) { mutableListOf() }.add(delta.delta.inCelsius)
+                    }
+                }
+        }
+
+        val activityByDate = readDailyActivityHistory(safeDays, originPackage).associateBy { it.date }
+
+        (0 until safeDays).map { offset ->
+            val d = startDate.plusDays(offset.toLong())
+            val act = activityByDate[d]
+            HcDailyVitals(
+                date = d,
+                sleepMinutes = sleepByDate[d]?.coerceAtMost(1440),
+                restingHr = rhrByDate[d]?.let { list -> list.average().toInt() },
+                hrvMs = hrvByDate[d]?.let { list -> list.average() },
+                spo2Avg = spo2ByDate[d]?.let { list -> list.average() },
+                wristTempDeltaC = tempDeltaByDate[d]?.let { list -> list.average() },
+                steps = act?.steps?.toInt()?.takeIf { it > 0 },
+                activeKcal = act?.activeKcal?.takeIf { it > 0.0 }
+            )
+        }
+    }
+
     override suspend fun readWatchActivities(
         start: Instant,
         end: Instant,

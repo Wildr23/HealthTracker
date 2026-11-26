@@ -1,17 +1,24 @@
 package com.gymtracker.app.data.cloud
 
 import androidx.room.withTransaction
+import com.gymtracker.app.data.db.BodyPainLogEntity
 import com.gymtracker.app.data.db.BodyWeightEntity
+import com.gymtracker.app.data.db.BodyZone
 import com.gymtracker.app.data.db.CalorieBucketEntity
 import com.gymtracker.app.data.db.CalorieKind
 import com.gymtracker.app.data.db.CalorieTier
+import com.gymtracker.app.data.db.DailyVitalsEntity
 import com.gymtracker.app.data.db.DataSource
 import com.gymtracker.app.data.db.ExerciseCatalogSeeder
 import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.ExerciseType
 import com.gymtracker.app.data.db.GymTrackerDatabase
 import com.gymtracker.app.data.db.HcStatus
+import com.gymtracker.app.data.db.HealthEventEntity
+import com.gymtracker.app.data.db.HealthEventType
 import com.gymtracker.app.data.db.HrSampleEntity
+import com.gymtracker.app.data.db.LabMarkerEntity
+import com.gymtracker.app.data.db.LabReportEntity
 import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.OneRmFormula
 import com.gymtracker.app.data.db.RoutineDayEntity
@@ -506,6 +513,101 @@ class CloudSyncManager @Inject constructor(
             }
         })
 
+        // 9. Health+ tables (v1.6.0 — soft fallback if Supabase migration not yet applied)
+        runCatching {
+            val vitalsDao = database.dailyVitalsDao()
+            val labDao = database.labDao()
+            val journalDao = database.healthJournalDao()
+
+            val vitalsRows = vitalsDao.getAllOnce()
+            uploadBatched(auth, "daily_vitals", "user_id,vital_date", vitalsRows.map { v ->
+                buildJsonObject {
+                    put("remote_id", v.remoteId)
+                    put("user_id", auth.userId)
+                    put("vital_date", v.date.toString())
+                    putNullableInt("sleep_minutes", v.sleepMinutes)
+                    putNullableInt("resting_hr", v.restingHr)
+                    putNullableDouble("hrv_ms", v.hrvMs)
+                    putNullableDouble("spo2_avg", v.spo2Avg)
+                    putNullableDouble("wrist_temp_delta_c", v.wristTempDeltaC)
+                    putNullableInt("vascular_age", v.vascularAge)
+                    putNullableInt("stress_score", v.stressScore)
+                    putNullableInt("steps", v.steps)
+                    putNullableDouble("distance_km", null)
+                    putNullableDouble("active_kcal", v.activeKcal)
+                    put("updated_at", v.updatedAt.toString())
+                    putNullableString("deleted_at", v.deletedAt?.toString())
+                }
+            })
+
+            val labReports = labDao.getAllReportsOnce()
+            val reportRemoteById = labReports.associate { it.id to it.remoteId }
+            uploadBatched(auth, "lab_reports", "remote_id", labReports.map { r ->
+                buildJsonObject {
+                    put("remote_id", r.remoteId)
+                    put("user_id", auth.userId)
+                    put("report_date", r.reportDate.toString())
+                    putNullableString("lab_name", r.labName)
+                    putNullableString("notes", r.notes)
+                    putNullableString("attachment_path", r.attachmentPath)
+                    put("updated_at", r.updatedAt.toString())
+                    putNullableString("deleted_at", r.deletedAt?.toString())
+                }
+            })
+
+            val labMarkers = labDao.getAllMarkersOnce()
+            uploadBatched(auth, "lab_markers", "remote_id", labMarkers.mapNotNull { m ->
+                val reportRid = reportRemoteById[m.labReportId] ?: return@mapNotNull null
+                buildJsonObject {
+                    put("remote_id", m.remoteId)
+                    put("user_id", auth.userId)
+                    put("lab_report_remote_id", reportRid)
+                    put("marker_code", m.markerCode)
+                    put("marker_name", m.markerName)
+                    put("value", m.value)
+                    put("unit", m.unit)
+                    putNullableDouble("lab_ref_min", m.labRefMin)
+                    putNullableDouble("lab_ref_max", m.labRefMax)
+                    putNullableDouble("athlete_opt_min", m.athleteOptMin)
+                    putNullableDouble("athlete_opt_max", m.athleteOptMax)
+                    put("updated_at", m.updatedAt.toString())
+                    putNullableString("deleted_at", m.deletedAt?.toString())
+                }
+            })
+
+            val events = journalDao.getAllEventsOnce()
+            uploadBatched(auth, "health_events", "remote_id", events.map { ev ->
+                buildJsonObject {
+                    put("remote_id", ev.remoteId)
+                    put("user_id", auth.userId)
+                    put("event_type", ev.type.name)
+                    put("title", ev.title)
+                    put("start_date", ev.startDate.toString())
+                    putNullableString("end_date", ev.endDate?.toString())
+                    putNullableInt("severity", ev.severity)
+                    putNullableString("symptoms", ev.symptoms)
+                    putNullableString("medications", ev.medications)
+                    putNullableString("notes", ev.notes)
+                    put("updated_at", ev.updatedAt.toString())
+                    putNullableString("deleted_at", ev.deletedAt?.toString())
+                }
+            })
+
+            val painLogs = journalDao.getAllPainLogsOnce()
+            uploadBatched(auth, "body_pain_logs", "remote_id", painLogs.map { p ->
+                buildJsonObject {
+                    put("remote_id", p.remoteId)
+                    put("user_id", auth.userId)
+                    put("logged_at", p.loggedAt.toString())
+                    put("body_zone", p.bodyZone.name)
+                    put("pain_level", p.painLevel1To10)
+                    putNullableString("note", p.note)
+                    put("updated_at", p.updatedAt.toString())
+                    putNullableString("deleted_at", p.deletedAt?.toString())
+                }
+            })
+        }
+
         prefsRepo.setSupabaseLastSync(Instant.now().epochSecond)
         CloudSyncSummary(
             workoutsUploaded = workouts.size,
@@ -538,6 +640,21 @@ class CloudSyncManager @Inject constructor(
         }.getOrDefault(emptyList())
         val remoteSuppLogs = runCatching {
             http.selectAllRows(auth.url, auth.key, auth.accessToken, "supplement_logs")
+        }.getOrDefault(emptyList())
+        val remoteVitals = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "daily_vitals")
+        }.getOrDefault(emptyList())
+        val remoteLabReports = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "lab_reports")
+        }.getOrDefault(emptyList())
+        val remoteLabMarkers = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "lab_markers")
+        }.getOrDefault(emptyList())
+        val remoteHealthEvents = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "health_events")
+        }.getOrDefault(emptyList())
+        val remotePainLogs = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "body_pain_logs")
         }.getOrDefault(emptyList())
 
         val restoredWorkoutIds = mutableListOf<Long>()
@@ -919,6 +1036,125 @@ class CloudSyncManager @Inject constructor(
                 } else {
                     suppDao.updateLog(logEntity)
                 }
+            }
+
+            // Restore Health+ v1.6.0 entities inside transaction (NEVER REPLACE on lab_reports!)
+            val vitalsDao = database.dailyVitalsDao()
+            for (row in remoteVitals) {
+                val rId = row.str("remote_id") ?: continue
+                val vDate = row.str("vital_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: continue
+                val existing = vitalsDao.findByRemoteId(rId) ?: vitalsDao.findByDate(vDate)
+                val entity = DailyVitalsEntity(
+                    id = existing?.id ?: 0L,
+                    date = vDate,
+                    sleepMinutes = row.int("sleep_minutes"),
+                    restingHr = row.int("resting_hr"),
+                    hrvMs = row.double("hrv_ms"),
+                    spo2Avg = row.double("spo2_avg"),
+                    wristTempDeltaC = row.double("wrist_temp_delta_c"),
+                    vascularAge = row.int("vascular_age"),
+                    stressScore = row.int("stress_score"),
+                    steps = row.int("steps"),
+                    activeKcal = row.double("active_kcal"),
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                if (existing == null) vitalsDao.insert(entity) else vitalsDao.update(entity)
+            }
+
+            val labDao = database.labDao()
+            val labReportIdByRemote = mutableMapOf<String, Long>()
+            for (row in remoteLabReports) {
+                val rId = row.str("remote_id") ?: continue
+                val rDate = row.str("report_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: continue
+                val existing = labDao.findReportByRemoteId(rId)
+                val entity = LabReportEntity(
+                    id = existing?.id ?: 0L,
+                    reportDate = rDate,
+                    labName = row.str("lab_name"),
+                    notes = row.str("notes"),
+                    attachmentPath = row.str("attachment_path"),
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                val localId = if (existing == null) labDao.insertReport(entity) else {
+                    labDao.updateReport(entity)
+                    existing.id
+                }
+                labReportIdByRemote[rId] = localId
+            }
+
+            for (row in remoteLabMarkers) {
+                val rId = row.str("remote_id") ?: continue
+                val reportRid = row.str("lab_report_remote_id") ?: continue
+                val localReportId = labReportIdByRemote[reportRid]
+                    ?: labDao.findReportByRemoteId(reportRid)?.id
+                    ?: continue
+                val existing = labDao.findMarkerByRemoteId(rId)
+                val entity = LabMarkerEntity(
+                    id = existing?.id ?: 0L,
+                    labReportId = localReportId,
+                    markerCode = row.str("marker_code") ?: continue,
+                    markerName = row.str("marker_name") ?: "",
+                    value = row.double("value") ?: continue,
+                    unit = row.str("unit") ?: "",
+                    labRefMin = row.double("lab_ref_min"),
+                    labRefMax = row.double("lab_ref_max"),
+                    athleteOptMin = row.double("athlete_opt_min"),
+                    athleteOptMax = row.double("athlete_opt_max"),
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                if (existing == null) labDao.insertMarker(entity) else labDao.updateMarker(entity)
+            }
+
+            val journalDao = database.healthJournalDao()
+            for (row in remoteHealthEvents) {
+                val rId = row.str("remote_id") ?: continue
+                val sDate = row.str("start_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: continue
+                val existing = journalDao.findEventByRemoteId(rId)
+                val entity = HealthEventEntity(
+                    id = existing?.id ?: 0L,
+                    type = row.enum("event_type", HealthEventType.ILLNESS),
+                    title = row.str("title") ?: "Health Event",
+                    startDate = sDate,
+                    endDate = row.str("end_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() },
+                    severity = row.int("severity"),
+                    symptoms = row.str("symptoms"),
+                    medications = row.str("medications"),
+                    notes = row.str("notes"),
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                if (existing == null) journalDao.insertEvent(entity) else journalDao.updateEvent(entity)
+            }
+
+            for (row in remotePainLogs) {
+                val rId = row.str("remote_id") ?: continue
+                val zone = row.str("body_zone")?.let { runCatching { BodyZone.valueOf(it) }.getOrNull() } ?: continue
+                val level = row.int("pain_level") ?: continue
+                val loggedAt = row.instant("logged_at") ?: continue
+                val existing = journalDao.findPainLogByRemoteId(rId)
+                val entity = BodyPainLogEntity(
+                    id = existing?.id ?: 0L,
+                    loggedAt = loggedAt,
+                    bodyZone = zone,
+                    painLevel1To10 = level.coerceIn(1, 10),
+                    note = row.str("note"),
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                if (existing == null) journalDao.insertPainLog(entity) else journalDao.updatePainLog(entity)
             }
         }
 

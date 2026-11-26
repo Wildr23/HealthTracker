@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -87,6 +88,8 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
+import com.gymtracker.app.data.db.BodyPainLogEntity
+import com.gymtracker.app.data.db.BodyZone
 import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.ExerciseType
 import com.gymtracker.app.data.db.SetType
@@ -101,6 +104,7 @@ import com.gymtracker.app.ui.components.MiniBodyMap
 import com.gymtracker.app.ui.components.muscleIntensityForExercise
 import com.gymtracker.app.ui.theme.CardElevated
 import com.gymtracker.app.ui.theme.CardSurface
+import com.gymtracker.app.ui.theme.CoralEnergy
 import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
@@ -295,6 +299,8 @@ fun ActiveWorkoutScreen(
                         isUk = isUk,
                         bestE1rmKg = state.exerciseBestE1rmMap[exItem.exercise.id],
                         restSec = state.exerciseRestSecMap[exItem.exercise.id] ?: state.defaultRestSec,
+                        painWarnings = state.painWarningsByExerciseId[exItem.exercise.id].orEmpty(),
+                        activeIllnessTitle = state.activeIllnessTitle,
                         onChangeRestSec = { sec -> viewModel.setExerciseRestSeconds(exItem.exercise.id, sec) },
                         onOpenDetail = { onOpenExerciseDetail(exItem.exercise.id) },
                         onOpenPlates = { w -> viewModel.showPlateCalculator(w) },
@@ -701,7 +707,9 @@ private fun ExercisePagerPage(
     onUpdateRpe: (WorkoutSetEntity, Float?) -> Unit,
     onUpdateCardio: (WorkoutSetEntity, Int?, Double?, Double?) -> Unit,
     onAddSet: () -> Unit,
-    onRemoveLastSet: () -> Unit
+    onRemoveLastSet: () -> Unit,
+    painWarnings: List<BodyPainLogEntity> = emptyList(),
+    activeIllnessTitle: String? = null
 ) {
     val ex = item.exercise
     val sets = item.sets.sortedBy { it.setIndex }
@@ -748,6 +756,59 @@ private fun ExercisePagerPage(
                         color = ElectricBlue,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+        }
+
+        if (!activeIllnessTitle.isNullOrBlank() || painWarnings.isNotEmpty()) {
+            val worstPain = painWarnings.maxByOrNull { it.painLevel1To10 }
+            val highlight = if ((worstPain?.painLevel1To10 ?: 0) >= 6 || !activeIllnessTitle.isNullOrBlank()) {
+                CoralEnergy
+            } else {
+                GoldPr
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = highlight.copy(alpha = 0.14f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (!activeIllnessTitle.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = CoralEnergy, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = stringResource(R.string.workout_illness_warning, activeIllnessTitle),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CoralEnergy,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    painWarnings.forEach { pain ->
+                        val pColor = if (pain.painLevel1To10 >= 6) CoralEnergy else GoldPr
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = pColor, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.workout_pain_warning,
+                                    pain.painLevel1To10,
+                                    localizedBodyZoneName(pain.bodyZone, isUk)
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = pColor,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1250,4 +1311,22 @@ private fun AddExerciseDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
         }
     )
+}
+
+private fun localizedBodyZoneName(zone: BodyZone, isUk: Boolean): String = when (zone) {
+    BodyZone.LEFT_SHOULDER -> if (isUk) "Ліве плече" else "Left Shoulder"
+    BodyZone.RIGHT_SHOULDER -> if (isUk) "Праве плече" else "Right Shoulder"
+    BodyZone.LOWER_BACK -> if (isUk) "Поперек" else "Lower Back"
+    BodyZone.UPPER_BACK -> if (isUk) "Верх спини" else "Upper Back"
+    BodyZone.LEFT_KNEE -> if (isUk) "Ліве коліно" else "Left Knee"
+    BodyZone.RIGHT_KNEE -> if (isUk) "Праве коліно" else "Right Knee"
+    BodyZone.LEFT_ELBOW -> if (isUk) "Лівий лікоть" else "Left Elbow"
+    BodyZone.RIGHT_ELBOW -> if (isUk) "Правий лікоть" else "Right Elbow"
+    BodyZone.LEFT_WRIST -> if (isUk) "Ліве зап'ястя" else "Left Wrist"
+    BodyZone.RIGHT_WRIST -> if (isUk) "Праве зап'ястя" else "Right Wrist"
+    BodyZone.NECK -> if (isUk) "Шия" else "Neck"
+    BodyZone.LEFT_HIP -> if (isUk) "Ліве стегно" else "Left Hip"
+    BodyZone.RIGHT_HIP -> if (isUk) "Праве стегно" else "Right Hip"
+    BodyZone.CHEST -> if (isUk) "Груди" else "Chest"
+    BodyZone.ABS -> if (isUk) "Прес" else "Abs"
 }

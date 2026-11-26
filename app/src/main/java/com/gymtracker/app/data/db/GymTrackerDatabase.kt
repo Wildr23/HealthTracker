@@ -42,4 +42,7 @@ abstract class GymTrackerDatabase : RoomDatabase() {
     abstract fun bodyWeightDao(): BodyWeightDao
     abstract fun importRunDao(): ImportRunDao
     abstract fun supplementDao(): SupplementDao
+    abstract fun dailyVitalsDao(): DailyVitalsDao
+    abstract fun labDao(): LabDao
+    abstract fun healthJournalDao(): HealthJournalDao
 }

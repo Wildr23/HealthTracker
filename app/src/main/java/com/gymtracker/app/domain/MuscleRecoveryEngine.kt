@@ -1,5 +1,6 @@
 package com.gymtracker.app.domain
 
+import com.gymtracker.app.data.db.BodyZone
 import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.ExerciseType
 import com.gymtracker.app.data.db.Muscle
@@ -36,6 +37,22 @@ fun Muscle.toRecoveryGroup(): RecoveryMuscleGroup? = when (this) {
     Muscle.CARDIO -> null
     else -> RecoveryMuscleGroup.entries.firstOrNull { this in it.muscles }
 }
+
+fun BodyZone.affectedMuscles(): Set<Muscle> = when (this) {
+    BodyZone.LEFT_SHOULDER, BodyZone.RIGHT_SHOULDER -> setOf(Muscle.FRONT_DELTS, Muscle.SIDE_DELTS, Muscle.REAR_DELTS)
+    BodyZone.LOWER_BACK -> setOf(Muscle.LOWER_BACK)
+    BodyZone.UPPER_BACK -> setOf(Muscle.BACK, Muscle.LATS, Muscle.TRAPS)
+    BodyZone.LEFT_KNEE, BodyZone.RIGHT_KNEE -> setOf(Muscle.QUADS, Muscle.HAMSTRINGS, Muscle.CALVES)
+    BodyZone.LEFT_ELBOW, BodyZone.RIGHT_ELBOW -> setOf(Muscle.BICEPS, Muscle.TRICEPS, Muscle.FOREARMS)
+    BodyZone.LEFT_WRIST, BodyZone.RIGHT_WRIST -> setOf(Muscle.FOREARMS)
+    BodyZone.NECK -> setOf(Muscle.TRAPS)
+    BodyZone.LEFT_HIP, BodyZone.RIGHT_HIP -> setOf(Muscle.GLUTES, Muscle.HIP_FLEXORS, Muscle.HAMSTRINGS)
+    BodyZone.CHEST -> setOf(Muscle.CHEST)
+    BodyZone.ABS -> setOf(Muscle.ABS)
+}
+
+fun BodyZone.toRecoveryGroups(): Set<RecoveryMuscleGroup> =
+    affectedMuscles().mapNotNull { it.toRecoveryGroup() }.toSet()
 
 data class WorkoutMuscleStimulusItem(
     val group: RecoveryMuscleGroup,

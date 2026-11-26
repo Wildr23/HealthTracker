@@ -68,6 +68,17 @@ data class HcDailyActivity(
     val workoutMinutes: Long
 )
 
+data class HcDailyVitals(
+    val date: LocalDate,
+    val sleepMinutes: Int?,
+    val restingHr: Int?,
+    val hrvMs: Double?,
+    val spo2Avg: Double?,
+    val wristTempDeltaC: Double?,
+    val steps: Int?,
+    val activeKcal: Double?
+)
+
 data class HcWatchActivity(
     val id: String,
     val startTime: Instant,
@@ -94,5 +105,6 @@ interface HealthDataSource {
     suspend fun readCalorieBuckets(start: Instant, end: Instant, originPackage: String?): List<HcCalorieSlice>
     suspend fun readTodaySummary(date: LocalDate, originPackage: String?): HcTodaySummary
     suspend fun readDailyActivityHistory(days: Int = 30, originPackage: String?): List<HcDailyActivity>
+    suspend fun readDailyVitalsHistory(days: Int = 60, originPackage: String?): List<HcDailyVitals>
     suspend fun readWatchActivities(start: Instant, end: Instant, originPackage: String?): List<HcWatchActivity>
 }

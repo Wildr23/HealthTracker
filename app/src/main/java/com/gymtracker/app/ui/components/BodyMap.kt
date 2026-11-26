@@ -66,7 +66,8 @@ import kotlin.math.roundToInt
 
 enum class BodyMapMode {
     FOCUS,
-    RECOVERY
+    RECOVERY,
+    PAIN
 }
 
 enum class MuscleCategoryGroup(
@@ -231,6 +232,15 @@ private fun resolveMuscleColor(
             maxFatigue < 0.35f -> RecoveryLightBlue
             maxFatigue < 0.65f -> RecoveryAmber
             else -> CoralEnergy
+        }
+    }
+    if (mode == BodyMapMode.PAIN) {
+        val maxPain = muscles.maxOfOrNull { muscleIntensity[it] ?: 0f } ?: 0f
+        return when {
+            maxPain >= 0.70f -> CoralEnergy
+            maxPain >= 0.40f -> RecoveryAmber
+            maxPain > 0.05f -> GoldPr
+            else -> FocusInactiveFill
         }
     }
     val maxI = muscles.maxOfOrNull { muscleIntensity[it] ?: 0f } ?: 0f

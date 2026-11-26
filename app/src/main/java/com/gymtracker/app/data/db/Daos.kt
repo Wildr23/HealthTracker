@@ -534,3 +534,115 @@ interface SupplementDao {
     @Update
     suspend fun updateLog(log: SupplementLogEntity)
 }
+
+@Dao
+interface DailyVitalsDao {
+    @Query("SELECT * FROM daily_vitals WHERE deletedAt IS NULL AND date >= :fromDate ORDER BY date ASC")
+    fun observeSince(fromDate: LocalDate): Flow<List<DailyVitalsEntity>>
+
+    @Query("SELECT * FROM daily_vitals ORDER BY date ASC")
+    suspend fun getAllOnce(): List<DailyVitalsEntity>
+
+    @Query("SELECT * FROM daily_vitals WHERE date = :date LIMIT 1")
+    suspend fun findByDate(date: LocalDate): DailyVitalsEntity?
+
+    @Query("SELECT * FROM daily_vitals WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): DailyVitalsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(entity: DailyVitalsEntity): Long
+
+    @Update
+    suspend fun update(entity: DailyVitalsEntity)
+}
+
+data class LabReportWithMarkers(
+    @Embedded val report: LabReportEntity,
+    @Relation(parentColumn = "id", entityColumn = "labReportId")
+    val markers: List<LabMarkerEntity>
+)
+
+@Dao
+interface LabDao {
+    @Transaction
+    @Query("SELECT * FROM lab_reports WHERE deletedAt IS NULL ORDER BY reportDate DESC")
+    fun observeReportsWithMarkers(): Flow<List<LabReportWithMarkers>>
+
+    @Query("SELECT * FROM lab_reports ORDER BY reportDate DESC")
+    suspend fun getAllReportsOnce(): List<LabReportEntity>
+
+    @Query("SELECT * FROM lab_markers ORDER BY id ASC")
+    suspend fun getAllMarkersOnce(): List<LabMarkerEntity>
+
+    @Query("SELECT * FROM lab_reports WHERE id = :id LIMIT 1")
+    suspend fun getReportById(id: Long): LabReportEntity?
+
+    @Query("SELECT * FROM lab_reports WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findReportByRemoteId(remoteId: String): LabReportEntity?
+
+    @Query("SELECT * FROM lab_markers WHERE labReportId = :reportId AND deletedAt IS NULL")
+    suspend fun getMarkersForReport(reportId: Long): List<LabMarkerEntity>
+
+    @Query("SELECT * FROM lab_markers WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findMarkerByRemoteId(remoteId: String): LabMarkerEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertReport(report: LabReportEntity): Long
+
+    @Update
+    suspend fun updateReport(report: LabReportEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertMarker(marker: LabMarkerEntity): Long
+
+    @Update
+    suspend fun updateMarker(marker: LabMarkerEntity)
+
+    @Query("UPDATE lab_markers SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE labReportId = :reportId AND deletedAt IS NULL")
+    suspend fun softDeleteMarkersForReport(reportId: Long, now: Instant)
+
+    @Query("UPDATE lab_markers SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :markerId")
+    suspend fun softDeleteMarkerById(markerId: Long, now: Instant)
+}
+
+@Dao
+interface HealthJournalDao {
+    @Query("SELECT * FROM health_events WHERE deletedAt IS NULL ORDER BY startDate DESC")
+    fun observeEvents(): Flow<List<HealthEventEntity>>
+
+    @Query("SELECT * FROM health_events ORDER BY startDate DESC")
+    suspend fun getAllEventsOnce(): List<HealthEventEntity>
+
+    @Query("SELECT * FROM health_events WHERE id = :id LIMIT 1")
+    suspend fun getEventById(id: Long): HealthEventEntity?
+
+    @Query("SELECT * FROM health_events WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findEventByRemoteId(remoteId: String): HealthEventEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertEvent(event: HealthEventEntity): Long
+
+    @Update
+    suspend fun updateEvent(event: HealthEventEntity)
+
+    @Query("SELECT * FROM body_pain_logs WHERE deletedAt IS NULL AND loggedAt >= :since ORDER BY loggedAt DESC")
+    fun observePainLogsSince(since: Instant): Flow<List<BodyPainLogEntity>>
+
+    @Query("SELECT * FROM body_pain_logs WHERE deletedAt IS NULL ORDER BY loggedAt DESC")
+    fun observeAllPainLogs(): Flow<List<BodyPainLogEntity>>
+
+    @Query("SELECT * FROM body_pain_logs ORDER BY loggedAt DESC")
+    suspend fun getAllPainLogsOnce(): List<BodyPainLogEntity>
+
+    @Query("SELECT * FROM body_pain_logs WHERE id = :id LIMIT 1")
+    suspend fun getPainLogById(id: Long): BodyPainLogEntity?
+
+    @Query("SELECT * FROM body_pain_logs WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findPainLogByRemoteId(remoteId: String): BodyPainLogEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPainLog(log: BodyPainLogEntity): Long
+
+    @Update
+    suspend fun updatePainLog(log: BodyPainLogEntity)
+}

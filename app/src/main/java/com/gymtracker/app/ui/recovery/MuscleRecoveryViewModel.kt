@@ -5,10 +5,13 @@ import androidx.lifecycle.viewModelScope
 import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.data.health.HealthSyncRepository
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.data.repo.HealthJournalRepository
+import com.gymtracker.app.data.repo.VitalsRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
 import com.gymtracker.app.domain.MuscleRecoveryEngine
 import com.gymtracker.app.domain.MuscleRecoverySnapshot
 import com.gymtracker.app.domain.RecoveryMuscleGroup
+import com.gymtracker.app.domain.toRecoveryGroups
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -37,7 +40,9 @@ class MuscleRecoveryViewModel @Inject constructor(
     workoutRepository: WorkoutRepository,
     private val prefsRepo: UserPreferencesRepository,
     private val healthDataSource: HealthDataSource,
-    private val healthSyncRepository: HealthSyncRepository
+    private val healthSyncRepository: HealthSyncRepository,
+    vitalsRepository: VitalsRepository,
+    healthJournalRepository: HealthJournalRepository
 ) : ViewModel() {
 
     private val sleepMinutesFlow = MutableStateFlow<Int?>(null)
@@ -45,23 +50,37 @@ class MuscleRecoveryViewModel @Inject constructor(
     val uiState: StateFlow<MuscleRecoveryUiState> = combine(
         workoutRepository.observeCompletedWorkouts(),
         prefsRepo.preferences,
-        sleepMinutesFlow
-    ) { completed, prefs, sleepMin ->
+        sleepMinutesFlow,
+        vitalsRepository.observeVitals(7),
+        healthJournalRepository.observeActivePainLogs(72)
+    ) { completed, prefs, sleepMin, vitals7d, activePain ->
         val injuredMap = prefs.injuredMuscles.mapNotNull { (k, iso) ->
             val grp = runCatching { RecoveryMuscleGroup.valueOf(k) }.getOrNull() ?: return@mapNotNull null
             val date = runCatching { LocalDate.parse(iso) }.getOrNull() ?: LocalDate.now()
             grp to date
-        }.toMap()
+        }.toMap().toMutableMap()
+
+        for (p in activePain) {
+            if (p.painLevel1To10 >= 5) {
+                val pDate = p.loggedAt.atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                for (grp in p.bodyZone.toRecoveryGroups()) {
+                    injuredMap.putIfAbsent(grp, pDate)
+                }
+            }
+        }
+
+        val latestVitalsSleep = vitals7d.lastOrNull { it.sleepMinutes != null }?.sleepMinutes
+        val effectiveSleep = sleepMin ?: latestVitalsSleep
 
         val snap = MuscleRecoveryEngine.computeRecoveryState(
             completedWorkouts = completed,
             now = Instant.now(),
             injuredMuscles = injuredMap,
-            sleepMinutesLastNight = sleepMin,
+            sleepMinutesLastNight = effectiveSleep,
             formula = prefs.preferredFormula,
             bodyweightKg = prefs.defaultBodyWeightKg
         )
-        MuscleRecoveryUiState(snapshot = snap, sleepMinutesLastNight = sleepMin)
+        MuscleRecoveryUiState(snapshot = snap, sleepMinutesLastNight = effectiveSleep)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MuscleRecoveryUiState())
 
     init {

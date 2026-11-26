@@ -1,11 +1,18 @@
 package com.gymtracker.app.ui.health
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,65 +27,110 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Biotech
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Height
 import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.MonitorWeight
 import androidx.compose.material.icons.filled.Percent
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
+import com.gymtracker.app.data.db.BodyZone
+import com.gymtracker.app.data.db.HealthEventEntity
+import com.gymtracker.app.data.db.HealthEventType
+import com.gymtracker.app.data.db.LabMarkerEntity
+import com.gymtracker.app.data.db.LabReportEntity
 import com.gymtracker.app.domain.BodyCompositionMetric
 import com.gymtracker.app.domain.BodyMetricRange
+import com.gymtracker.app.domain.CheckupUrgency
+import com.gymtracker.app.domain.LabPanelCategory
+import com.gymtracker.app.domain.LabReferenceCatalog
+import com.gymtracker.app.domain.MarkerZone
 import com.gymtracker.app.domain.MetricDataPoint
 import com.gymtracker.app.domain.PrEngine
+import com.gymtracker.app.domain.ReadinessStatus
+import com.gymtracker.app.domain.VitalsMetric
 import com.gymtracker.app.ui.common.formatDateShort
+import com.gymtracker.app.ui.common.formatInstantShort
+import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.components.BodyCompositionMetricChart
+import com.gymtracker.app.ui.components.BodyMapCanvas
+import com.gymtracker.app.ui.components.BodyMapMode
+import com.gymtracker.app.ui.components.LabMarkerTrendChart
+import com.gymtracker.app.ui.components.VitalsTrendChart
+import com.gymtracker.app.ui.scale.ScaleBadgePill
 import com.gymtracker.app.ui.scale.ScaleCompositionDashboardCard
 import com.gymtracker.app.ui.scale.toDisplay
+import com.gymtracker.app.ui.theme.CardElevated
 import com.gymtracker.app.ui.theme.CoralEnergy
 import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.ObsidianCard
 import com.gymtracker.app.ui.theme.TealAccent
+import kotlinx.coroutines.launch
+import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -88,9 +140,12 @@ fun HealthScreen(
     viewModel: HealthViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val isUk = isUkrainianLocale()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
     val savedMsg = stringResource(R.string.health_stats_saved)
+    val copiedMsg = stringResource(R.string.health_checkup_copied)
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(state.savedBannerVisible) {
         if (state.savedBannerVisible) {
@@ -100,32 +155,1047 @@ fun HealthScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = selectedTab) {
-            Tab(
-                selected = selectedTab == 0,
-                onClick = { selectedTab = 0 },
-                text = { Text(stringResource(R.string.health_tab_body_stats), maxLines = 1) }
-            )
-            Tab(
-                selected = selectedTab == 1,
-                onClick = { selectedTab = 1 },
-                text = { Text(stringResource(R.string.health_tab_body_analytics), maxLines = 1) }
-            )
+        ScrollableTabRow(
+            selectedTabIndex = selectedTab,
+            edgePadding = 12.dp,
+            containerColor = MaterialTheme.colorScheme.background
+        ) {
+            TabLabel(selectedTab == 0, { selectedTab = 0 }, stringResource(R.string.health_tab_vitals))
+            TabLabel(selectedTab == 1, { selectedTab = 1 }, stringResource(R.string.health_tab_labs))
+            TabLabel(selectedTab == 2, { selectedTab = 2 }, stringResource(R.string.health_tab_journal))
+            TabLabel(selectedTab == 3, { selectedTab = 3 }, stringResource(R.string.health_tab_body))
         }
 
         SnackbarHost(snackbarHostState)
 
         when (selectedTab) {
-            0 -> BodyStatsFormTab(state = state, onSave = viewModel::saveBodyStats)
-            1 -> BodyAnalyticsTab(
+            0 -> VitalsReadinessTab(
+                state = state,
+                isUk = isUk,
+                onSyncVitals = viewModel::syncVitalsFromWatch,
+                onSelectMetric = viewModel::selectVitalsMetric,
+                onSelectDays = viewModel::selectVitalsDays,
+                onOpenLabs = { selectedTab = 1 }
+            )
+            1 -> LabsAndCheckupTab(
+                state = state,
+                isUk = isUk,
+                onCopyCheckupList = {
+                    scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
+                },
+                onSaveReport = viewModel::saveLabReport,
+                onDeleteReport = viewModel::deleteLabReport
+            )
+            2 -> PainAndJournalTab(
+                state = state,
+                isUk = isUk,
+                onLogPain = viewModel::logBodyPain,
+                onDeletePain = viewModel::deletePainLog,
+                onSaveEvent = viewModel::saveHealthEvent,
+                onCloseEvent = viewModel::closeHealthEvent,
+                onDeleteEvent = viewModel::deleteHealthEvent
+            )
+            else -> BodyHubTab(
                 state = state,
                 onOpenXiaomiScale = onOpenXiaomiScale,
                 onSelectMetric = viewModel::selectMetric,
                 onSelectRange = viewModel::selectRange,
                 onToggleOverlay = viewModel::toggleWeightOverlay,
                 onAddWeight = viewModel::addBodyWeight,
-                onToggleOutlier = viewModel::toggleOutlier
+                onToggleOutlier = viewModel::toggleOutlier,
+                onSaveBodyStats = viewModel::saveBodyStats
             )
+        }
+    }
+}
+
+@Composable
+private fun TabLabel(selected: Boolean, onClick: () -> Unit, label: String) {
+    androidx.compose.material3.Tab(
+        selected = selected,
+        onClick = onClick,
+        text = { Text(label, maxLines = 1) }
+    )
+}
+
+@Composable
+private fun VitalsReadinessTab(
+    state: HealthUiState,
+    isUk: Boolean,
+    onSyncVitals: () -> Unit,
+    onSelectMetric: (VitalsMetric) -> Unit,
+    onSelectDays: (Int) -> Unit,
+    onOpenLabs: () -> Unit
+) {
+    val readiness = state.readiness
+    val statusColor = when (readiness.status) {
+        ReadinessStatus.PEAK -> EmeraldRest
+        ReadinessStatus.GOOD -> ElectricBlue
+        ReadinessStatus.MODERATE -> GoldPr
+        ReadinessStatus.LOW -> CoralEnergy
+    }
+    val statusText = when (readiness.status) {
+        ReadinessStatus.PEAK -> stringResource(R.string.health_readiness_peak)
+        ReadinessStatus.GOOD -> stringResource(R.string.health_readiness_good)
+        ReadinessStatus.MODERATE -> stringResource(R.string.health_readiness_mod)
+        ReadinessStatus.LOW -> stringResource(R.string.health_readiness_low)
+    }
+
+    val filteredVitals = remember(state.vitals, state.selectedVitalsDays) {
+        val cutoff = LocalDate.now().minusDays((state.selectedVitalsDays - 1).toLong())
+        state.vitals.filter { !it.date.isBefore(cutoff) }
+    }
+    val points = remember(filteredVitals, state.selectedVitalsMetric) {
+        filteredVitals.mapNotNull { v ->
+            val value = when (state.selectedVitalsMetric) {
+                VitalsMetric.SLEEP_HOURS -> v.sleepMinutes?.let { it / 60.0 }
+                VitalsMetric.RESTING_HR -> v.restingHr?.toDouble()
+                VitalsMetric.HRV_MS -> v.hrvMs
+                VitalsMetric.SPO2_PCT -> v.spo2Avg
+                VitalsMetric.WRIST_TEMP_C -> v.wristTempDeltaC
+            } ?: return@mapNotNull null
+            v.date to value
+        }
+    }
+    val baseline = when (state.selectedVitalsMetric) {
+        VitalsMetric.SLEEP_HOURS -> readiness.avgSleep7dMinutes?.let { it / 60.0 }
+        VitalsMetric.RESTING_HR -> readiness.baselineRhr14d
+        VitalsMetric.HRV_MS -> readiness.baselineHrv14d
+        else -> null
+    }
+    val unitStr = when (state.selectedVitalsMetric) {
+        VitalsMetric.SLEEP_HOURS -> "h"
+        VitalsMetric.RESTING_HR -> "bpm"
+        VitalsMetric.HRV_MS -> "ms"
+        VitalsMetric.SPO2_PCT -> "%"
+        VitalsMetric.WRIST_TEMP_C -> "°C"
+    }
+    val metricColor = when (state.selectedVitalsMetric) {
+        VitalsMetric.SLEEP_HOURS -> ElectricBlue
+        VitalsMetric.RESTING_HR -> CoralEnergy
+        VitalsMetric.HRV_MS -> EmeraldRest
+        VitalsMetric.SPO2_PCT -> TealAccent
+        VitalsMetric.WRIST_TEMP_C -> GoldPr
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (state.isSyncingVitals) {
+            item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+        }
+
+        // 1. Morning Readiness Hero Card
+        item {
+            ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(60.dp)) {
+                            CircularProgressIndicator(
+                                progress = { (readiness.score0To100 / 100f).coerceIn(0f, 1f) },
+                                color = statusColor,
+                                trackColor = CardElevated,
+                                strokeWidth = 6.dp,
+                                strokeCap = StrokeCap.Round,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Text(
+                                text = "${readiness.score0To100}%",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = statusColor
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = stringResource(R.string.health_readiness_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            ScaleBadgePill(text = statusText, color = statusColor)
+                        }
+                        IconButton(onClick = onSyncVitals) {
+                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.action_refresh))
+                        }
+                    }
+
+                    readiness.signals.forEach { sig ->
+                        val c = if (sig.isWarning) GoldPr else EmeraldRest
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = if (isUk) sig.titleUk else sig.titleEn,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = c,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (isUk) sig.detailUk else sig.detailEn,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Vitals Trend Chart Card (Sleep / RHR / HRV / SpO2 / Skin Temp)
+        item {
+            ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        VitalsMetric.entries.forEach { vm ->
+                            FilterChip(
+                                selected = state.selectedVitalsMetric == vm,
+                                onClick = { onSelectMetric(vm) },
+                                label = { Text(stringResource(vitalsMetricLabelRes(vm)), maxLines = 1) }
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(7, 30, 90).forEach { days ->
+                            FilterChip(
+                                selected = state.selectedVitalsDays == days,
+                                onClick = { onSelectDays(days) },
+                                label = { Text("${days}D", maxLines = 1) }
+                            )
+                        }
+                    }
+
+                    if (points.isNotEmpty()) {
+                        VitalsTrendChart(
+                            points = points,
+                            baselineValue = baseline,
+                            lineColor = metricColor,
+                            unitLabel = unitStr
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.health_vitals_no_data),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Quick Checkup Summary Card
+        item {
+            ObsidianCard(onClick = onOpenLabs, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Default.Biotech, contentDescription = null, tint = ElectricBlue)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.health_checkup_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (state.checkupPlan.dueNowCount > 0) {
+                                stringResource(R.string.health_checkup_due_badge, state.checkupPlan.dueNowCount)
+                            } else {
+                                stringResource(R.string.health_checkup_all_ok)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.checkupPlan.dueNowCount > 0) GoldPr else EmeraldRest
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LabsAndCheckupTab(
+    state: HealthUiState,
+    isUk: Boolean,
+    onCopyCheckupList: () -> Unit,
+    onSaveReport: (LabReportEntity, List<LabMarkerEntity>) -> Unit,
+    onDeleteReport: (Long) -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    var prepExpanded by remember { mutableStateOf(false) }
+    var showAddLabSheet by remember { mutableStateOf(false) }
+    var trendMarkerCode by remember { mutableStateOf<String?>(null) }
+
+    val plan = state.checkupPlan
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Smart Preventive Checkup Card
+        item {
+            ObsidianCard(
+                highlightedBorder = if (plan.dueNowCount > 0) GoldPr else null,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Biotech, contentDescription = null, tint = ElectricBlue)
+                            Text(
+                                text = stringResource(R.string.health_checkup_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        ScaleBadgePill(
+                            text = if (plan.dueNowCount > 0) stringResource(R.string.health_checkup_due_badge, plan.dueNowCount)
+                            else stringResource(R.string.health_checkup_all_ok),
+                            color = if (plan.dueNowCount > 0) GoldPr else EmeraldRest
+                        )
+                    }
+
+                    plan.items.forEach { item ->
+                        val col = when (item.urgency) {
+                            CheckupUrgency.DUE_NOW -> CoralEnergy
+                            CheckupUrgency.SOON_30D -> GoldPr
+                            CheckupUrgency.UP_TO_DATE -> EmeraldRest
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (isUk) item.titleUk else item.titleEn,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = col,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (isUk) item.reasonUk else item.reasonEn,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { prepExpanded = !prepExpanded }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.health_checkup_prep_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ElectricBlue,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Icon(
+                            imageVector = if (prepExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = ElectricBlue
+                        )
+                    }
+                    AnimatedVisibility(visible = prepExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val list = if (isUk) plan.prepChecklist48hUk else plan.prepChecklist48hEn
+                            list.forEach { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                val text = if (isUk) plan.exportTextUk else plan.exportTextEn
+                                clipboard.setText(AnnotatedString(text))
+                                onCopyCheckupList()
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.health_checkup_copy_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Button(
+                            onClick = { showAddLabSheet = true },
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Text(stringResource(R.string.health_labs_add_btn), maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Saved Lab Reports
+        if (state.labReports.isEmpty()) {
+            item {
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = stringResource(R.string.health_labs_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        } else {
+            items(state.labReports, key = { it.report.id }) { rwm ->
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${formatDateShort(rwm.report.reportDate)}${rwm.report.labName?.let { " • $it" }.orEmpty()}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                rwm.report.notes?.let { n ->
+                                    Text(n, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            IconButton(onClick = { onDeleteReport(rwm.report.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete))
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rwm.markers.forEach { m ->
+                                val zone = LabReferenceCatalog.evaluateZone(
+                                    m.value,
+                                    m.labRefMin,
+                                    m.labRefMax,
+                                    m.athleteOptMin,
+                                    m.athleteOptMax
+                                )
+                                val chipColor = when (zone) {
+                                    MarkerZone.OPTIMAL -> EmeraldRest
+                                    MarkerZone.BELOW_OPT, MarkerZone.ABOVE_OPT -> ElectricBlue
+                                    MarkerZone.BELOW_LAB, MarkerZone.ABOVE_LAB -> CoralEnergy
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = chipColor.copy(alpha = 0.16f),
+                                    onClick = { trendMarkerCode = m.markerCode }
+                                ) {
+                                    Text(
+                                        text = "${m.markerName}: ${m.value} ${m.unit}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = chipColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddLabSheet) {
+        AddLabReportSheet(
+            isUk = isUk,
+            onDismiss = { showAddLabSheet = false },
+            onSave = { report, markers ->
+                onSaveReport(report, markers)
+                showAddLabSheet = false
+            }
+        )
+    }
+
+    trendMarkerCode?.let { code ->
+        LabMarkerTrendDialog(
+            code = code,
+            state = state,
+            isUk = isUk,
+            onDismiss = { trendMarkerCode = null }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun AddLabReportSheet(
+    isUk: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (LabReportEntity, List<LabMarkerEntity>) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var dateStr by remember { mutableStateOf(LocalDate.now().toString()) }
+    var labName by remember { mutableStateOf("") }
+    var attachmentUri by remember { mutableStateOf<String?>(null) }
+    var selectedPanel by remember { mutableStateOf(LabPanelCategory.HORMONES) }
+    val markerInputs = remember { mutableStateMapOf<String, String>() }
+
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        attachmentUri = uri?.toString()
+    }
+
+    val panelSpecs = remember(selectedPanel) { LabReferenceCatalog.byPanel(selectedPanel) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(stringResource(R.string.health_labs_add_btn), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = dateStr,
+                    onValueChange = { dateStr = it },
+                    label = { Text(stringResource(R.string.health_labs_date_label)) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = labName,
+                    onValueChange = { labName = it },
+                    label = { Text(stringResource(R.string.health_labs_lab_name)) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Сінево", "Діла", "CSD").forEach { preset ->
+                    AssistChip(onClick = { labName = preset }, label = { Text(preset) })
+                }
+                AssistChip(
+                    onClick = { filePicker.launch(arrayOf("application/pdf", "image/*")) },
+                    leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = {
+                        Text(
+                            if (attachmentUri != null) stringResource(R.string.health_labs_attached_ok)
+                            else stringResource(R.string.health_labs_attach_btn),
+                            maxLines = 1
+                        )
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                LabPanelCategory.entries.forEach { panel ->
+                    FilterChip(
+                        selected = selectedPanel == panel,
+                        onClick = { selectedPanel = panel },
+                        label = { Text(stringResource(panelLabelRes(panel)), maxLines = 1) }
+                    )
+                }
+            }
+
+            panelSpecs.forEach { spec ->
+                val valStr = markerInputs[spec.code].orEmpty()
+                val name = if (isUk) spec.nameUk else spec.nameEn
+                val optHint = if (spec.athleteOptMin != null && spec.athleteOptMax != null) {
+                    " • opt ${spec.athleteOptMin}–${spec.athleteOptMax}"
+                } else ""
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = "${spec.unit}$optHint",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedTextField(
+                        value = valStr,
+                        onValueChange = { markerInputs[spec.code] = it },
+                        placeholder = { Text("--") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.width(96.dp)
+                    )
+                }
+            }
+
+            val parsedMarkers = markerInputs.entries.mapNotNull { (code, raw) ->
+                val v = raw.replace(',', '.').toDoubleOrNull() ?: return@mapNotNull null
+                val spec = LabReferenceCatalog.findByCode(code) ?: return@mapNotNull null
+                LabMarkerEntity(
+                    labReportId = 0L,
+                    markerCode = spec.code,
+                    markerName = if (isUk) spec.nameUk else spec.nameEn,
+                    value = v,
+                    unit = spec.unit,
+                    labRefMin = spec.labRefMin,
+                    labRefMax = spec.labRefMax,
+                    athleteOptMin = spec.athleteOptMin,
+                    athleteOptMax = spec.athleteOptMax
+                )
+            }
+
+            Button(
+                onClick = {
+                    val parsedDate = runCatching { LocalDate.parse(dateStr.trim()) }.getOrDefault(LocalDate.now())
+                    val report = LabReportEntity(
+                        reportDate = parsedDate,
+                        labName = labName.trim().takeIf { it.isNotEmpty() },
+                        attachmentPath = attachmentUri
+                    )
+                    onSave(report, parsedMarkers)
+                },
+                enabled = parsedMarkers.isNotEmpty(),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("${stringResource(R.string.action_save)} (${parsedMarkers.size})")
+            }
+            Spacer(Modifier.height(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun LabMarkerTrendDialog(
+    code: String,
+    state: HealthUiState,
+    isUk: Boolean,
+    onDismiss: () -> Unit
+) {
+    val spec = LabReferenceCatalog.findByCode(code)
+    val points = remember(state.labReports, code) {
+        state.labReports.mapNotNull { rwm ->
+            val m = rwm.markers.firstOrNull { it.markerCode == code } ?: return@mapNotNull null
+            rwm.report.reportDate to m.value
+        }.sortedBy { it.first }
+    }
+    val sampleMarker = state.labReports.flatMap { it.markers }.firstOrNull { it.markerCode == code }
+    val title = spec?.let { if (isUk) it.nameUk else it.nameEn } ?: sampleMarker?.markerName ?: code
+    val unit = spec?.unit ?: sampleMarker?.unit ?: ""
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.health_labs_dual_legend),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LabMarkerTrendChart(
+                    points = points,
+                    labMin = spec?.labRefMin ?: sampleMarker?.labRefMin,
+                    labMax = spec?.labRefMax ?: sampleMarker?.labRefMax,
+                    optMin = spec?.athleteOptMin ?: sampleMarker?.athleteOptMin,
+                    optMax = spec?.athleteOptMax ?: sampleMarker?.athleteOptMax,
+                    unit = unit
+                )
+                spec?.let {
+                    Text(
+                        text = if (isUk) it.noteUk else it.noteEn,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PainAndJournalTab(
+    state: HealthUiState,
+    isUk: Boolean,
+    onLogPain: (BodyZone, Int, String?) -> Unit,
+    onDeletePain: (Long) -> Unit,
+    onSaveEvent: (HealthEventEntity) -> Unit,
+    onCloseEvent: (Long) -> Unit,
+    onDeleteEvent: (Long) -> Unit
+) {
+    var painZoneDialog by remember { mutableStateOf<BodyZone?>(null) }
+    var showAddEventDialog by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Body Pain Map Card
+        item {
+            ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.health_pain_map_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    BodyMapCanvas(
+                        muscleIntensity = state.painMuscleIntensity,
+                        showBack = true,
+                        mode = BodyMapMode.PAIN,
+                        modifier = Modifier.fillMaxWidth().height(185.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.health_pain_tap_zone),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        BodyZone.entries.forEach { bz ->
+                            val activeMax = state.activePain72h
+                                .filter { it.bodyZone == bz }
+                                .maxOfOrNull { it.painLevel1To10 }
+                            FilterChip(
+                                selected = activeMax != null,
+                                onClick = { painZoneDialog = bz },
+                                label = {
+                                    val lbl = bodyZoneLabel(bz, isUk)
+                                    Text(if (activeMax != null) "$lbl ($activeMax)" else lbl, maxLines = 1)
+                                }
+                            )
+                        }
+                    }
+
+                    if (state.activePain72h.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.health_pain_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = EmeraldRest
+                        )
+                    } else {
+                        state.activePain72h.forEach { p ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${bodyZoneLabel(p.bodyZone, isUk)} • ${p.painLevel1To10}/10",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (p.painLevel1To10 >= 6) CoralEnergy else GoldPr,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = listOfNotNull(formatInstantShort(p.loggedAt), p.note).joinToString(" • "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { onDeletePain(p.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Health Events Header + List (Illness, Injury, Medication Course)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.health_events_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Button(onClick = { showAddEventDialog = true }, shape = RoundedCornerShape(16.dp)) {
+                    Text(stringResource(R.string.health_events_add_btn), maxLines = 1)
+                }
+            }
+        }
+
+        if (state.healthEvents.isEmpty()) {
+            item {
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = stringResource(R.string.health_events_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        } else {
+            items(state.healthEvents, key = { it.id }) { ev ->
+                val isOpen = ev.endDate == null || !ev.endDate.isBefore(LocalDate.now())
+                val typeLabel = when (ev.type) {
+                    HealthEventType.ILLNESS -> stringResource(R.string.health_event_illness)
+                    HealthEventType.INJURY -> stringResource(R.string.health_event_injury)
+                    HealthEventType.MEDICATION_COURSE -> stringResource(R.string.health_event_meds)
+                }
+                ObsidianCard(
+                    highlightedBorder = if (isOpen) GoldPr else null,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "$typeLabel: ${ev.title}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${formatDateShort(ev.startDate)}${ev.endDate?.let { " → ${formatDateShort(it)}" } ?: " (активно)"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isOpen) GoldPr else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { onDeleteEvent(ev.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete))
+                            }
+                        }
+                        ev.medications?.takeIf { it.isNotBlank() }?.let { meds ->
+                            Text(meds, style = MaterialTheme.typography.bodySmall, color = ElectricBlue)
+                        }
+                        if (isOpen) {
+                            OutlinedButton(
+                                onClick = { onCloseEvent(ev.id) },
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp), tint = EmeraldRest)
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.health_event_close_btn), color = EmeraldRest)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    painZoneDialog?.let { zone ->
+        var level by remember(zone) { mutableIntStateOf(5) }
+        var note by remember(zone) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { painZoneDialog = null },
+            title = { Text(bodyZoneLabel(zone, isUk)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(stringResource(R.string.health_pain_level_label), style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        (1..10).forEach { lvl ->
+                            FilterChip(
+                                selected = level == lvl,
+                                onClick = { level = lvl },
+                                label = { Text("$lvl") }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = { Text(stringResource(R.string.health_pain_note_label)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onLogPain(zone, level, note)
+                    painZoneDialog = null
+                }) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { painZoneDialog = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    if (showAddEventDialog) {
+        var evType by remember { mutableStateOf(HealthEventType.ILLNESS) }
+        var title by remember { mutableStateOf("") }
+        var meds by remember { mutableStateOf("") }
+        var severity by remember { mutableIntStateOf(3) }
+
+        AlertDialog(
+            onDismissRequest = { showAddEventDialog = false },
+            title = { Text(stringResource(R.string.health_events_add_btn)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            HealthEventType.ILLNESS to R.string.health_event_illness,
+                            HealthEventType.INJURY to R.string.health_event_injury,
+                            HealthEventType.MEDICATION_COURSE to R.string.health_event_meds
+                        ).forEach { (t, res) ->
+                            FilterChip(
+                                selected = evType == t,
+                                onClick = { evType = t },
+                                label = { Text(stringResource(res), maxLines = 1) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text(stringResource(R.string.health_event_title_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = meds,
+                        onValueChange = { meds = it },
+                        label = { Text(stringResource(R.string.health_event_meds_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (1..5).forEach { s ->
+                            FilterChip(selected = severity == s, onClick = { severity = s }, label = { Text("$s") })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = title.isNotBlank(),
+                    onClick = {
+                        onSaveEvent(
+                            HealthEventEntity(
+                                type = evType,
+                                title = title.trim(),
+                                startDate = LocalDate.now(),
+                                severity = severity,
+                                medications = meds.trim().takeIf { it.isNotEmpty() }
+                            )
+                        )
+                        showAddEventDialog = false
+                    }
+                ) { Text(stringResource(R.string.action_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddEventDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun BodyHubTab(
+    state: HealthUiState,
+    onOpenXiaomiScale: () -> Unit,
+    onSelectMetric: (BodyCompositionMetric) -> Unit,
+    onSelectRange: (BodyMetricRange) -> Unit,
+    onToggleOverlay: () -> Unit,
+    onAddWeight: (Double) -> Unit,
+    onToggleOutlier: (com.gymtracker.app.data.db.BodyWeightEntity) -> Unit,
+    onSaveBodyStats: (
+        kg: Double, fat: Double?, waist: Double?, chest: Double?, arms: Double?,
+        forearms: Double?, shoulders: Double?, hips: Double?, thighs: Double?,
+        calves: Double?, neck: Double?, heightCm: Int
+    ) -> Unit
+) {
+    var subMode by rememberSaveable { mutableIntStateOf(0) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = subMode == 0,
+                onClick = { subMode = 0 },
+                label = { Text(stringResource(R.string.health_body_sub_analytics), maxLines = 1) }
+            )
+            FilterChip(
+                selected = subMode == 1,
+                onClick = { subMode = 1 },
+                label = { Text(stringResource(R.string.health_body_sub_stats), maxLines = 1) }
+            )
+        }
+
+        if (subMode == 0) {
+            BodyAnalyticsTab(
+                state = state,
+                onOpenXiaomiScale = onOpenXiaomiScale,
+                onSelectMetric = onSelectMetric,
+                onSelectRange = onSelectRange,
+                onToggleOverlay = onToggleOverlay,
+                onAddWeight = onAddWeight,
+                onToggleOutlier = onToggleOutlier
+            )
+        } else {
+            BodyStatsFormTab(state = state, onSave = onSaveBodyStats)
         }
     }
 }
@@ -197,27 +1267,9 @@ private fun BodyStatsFormTab(
                 },
                 shape = RoundedCornerShape(24.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
+                modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
                 Text(stringResource(R.string.action_save), fontWeight = FontWeight.Bold)
-            }
-        }
-        item {
-            ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Default.LocalHospital, contentDescription = null, tint = TealAccent)
-                    Text(stringResource(R.string.health_medical_preview_title), style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = stringResource(R.string.health_medical_preview_desc),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
         }
     }
@@ -278,7 +1330,6 @@ private fun BodyAnalyticsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Multi-Metric Interactive Chart Card (All 11 Xiaomi Scale Metrics)
         item {
             ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -299,11 +1350,8 @@ private fun BodyAnalyticsTab(
                         }
                     }
 
-                    // 11 Metric Selector Chips
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         BodyCompositionMetric.entries.forEach { m ->
@@ -315,7 +1363,6 @@ private fun BodyAnalyticsTab(
                         }
                     }
 
-                    // Date Range Pills (14D | 1M | 3M | 6M | 1Y | All)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -331,10 +1378,7 @@ private fun BodyAnalyticsTab(
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 shape = RoundedCornerShape(10.dp),
                                 colors = if (active) {
-                                    ButtonDefaults.textButtonColors(
-                                        containerColor = ElectricBlue,
-                                        contentColor = Color.White
-                                    )
+                                    ButtonDefaults.textButtonColors(containerColor = ElectricBlue, contentColor = Color.White)
                                 } else {
                                     ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
                                 },
@@ -350,7 +1394,6 @@ private fun BodyAnalyticsTab(
                         }
                     }
 
-                    // KPI Strip: Current, Delta, Min/Max
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -374,19 +1417,10 @@ private fun BodyAnalyticsTab(
                                 false -> CoralEnergy
                                 null -> MaterialTheme.colorScheme.onSurface
                             }
-                            Text(
-                                text = deltaStr,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = deltaColor
-                            )
+                            Text(deltaStr, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = deltaColor)
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                "${stringResource(R.string.ex_chart_min)} / ${stringResource(R.string.ex_chart_max)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Text("${stringResource(R.string.ex_chart_min)} / ${stringResource(R.string.ex_chart_max)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
                                 text = if (series.min != null && series.max != null) {
                                     "${formatMetricValue(series.min, state.selectedMetric)} / ${formatMetricValue(series.max, state.selectedMetric)}"
@@ -427,16 +1461,10 @@ private fun BodyAnalyticsTab(
                         }
                     } else {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = stringResource(R.string.body_need_more_points),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Text(stringResource(R.string.body_need_more_points), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             OutlinedButton(onClick = onOpenXiaomiScale, shape = RoundedCornerShape(18.dp)) {
                                 Icon(Icons.Default.MonitorWeight, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -448,7 +1476,6 @@ private fun BodyAnalyticsTab(
             }
         }
 
-        // Interactive Latest Body Composition Dashboard (tapping any tile selects its chart above!)
         state.latestScaleReading?.let { snapshot ->
             item {
                 ScaleCompositionDashboardCard(
@@ -465,29 +1492,13 @@ private fun BodyAnalyticsTab(
         items(state.bodyWeights, key = { it.id }) { bw ->
             val scaleSnap = state.scaleReadingsByDate[bw.date]
             ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "${bw.kg} ${stringResource(R.string.unit_kg)}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = formatDateShort(bw.date),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text("${bw.kg} ${stringResource(R.string.unit_kg)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(formatDateShort(bw.date), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (scaleSnap?.fatPercent != null && scaleSnap.muscleMassKg != null && scaleSnap.waterPercent != null) {
                             Text(
-                                text = stringResource(
-                                    R.string.scale_log_comp_line,
-                                    scaleSnap.fatPercent,
-                                    scaleSnap.muscleMassKg,
-                                    scaleSnap.waterPercent
-                                ),
+                                text = stringResource(R.string.scale_log_comp_line, scaleSnap.fatPercent, scaleSnap.muscleMassKg, scaleSnap.waterPercent),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ElectricBlue
                             )
@@ -537,6 +1548,42 @@ private fun BodyAnalyticsTab(
             }
         )
     }
+}
+
+private fun bodyZoneLabel(zone: BodyZone, isUk: Boolean): String = when (zone) {
+    BodyZone.LEFT_SHOULDER -> if (isUk) "Ліве плече" else "L. Shoulder"
+    BodyZone.RIGHT_SHOULDER -> if (isUk) "Праве плече" else "R. Shoulder"
+    BodyZone.LOWER_BACK -> if (isUk) "Поперек" else "Lower Back"
+    BodyZone.UPPER_BACK -> if (isUk) "Верх спини" else "Upper Back"
+    BodyZone.LEFT_KNEE -> if (isUk) "Ліве коліно" else "L. Knee"
+    BodyZone.RIGHT_KNEE -> if (isUk) "Праве коліно" else "R. Knee"
+    BodyZone.LEFT_ELBOW -> if (isUk) "Лівий лікоть" else "L. Elbow"
+    BodyZone.RIGHT_ELBOW -> if (isUk) "Правий лікоть" else "R. Elbow"
+    BodyZone.LEFT_WRIST -> if (isUk) "Ліве зап'ястя" else "L. Wrist"
+    BodyZone.RIGHT_WRIST -> if (isUk) "Праве зап'ястя" else "R. Wrist"
+    BodyZone.NECK -> if (isUk) "Шия" else "Neck"
+    BodyZone.LEFT_HIP -> if (isUk) "Лівий таз" else "L. Hip"
+    BodyZone.RIGHT_HIP -> if (isUk) "Правий таз" else "R. Hip"
+    BodyZone.CHEST -> if (isUk) "Груди" else "Chest"
+    BodyZone.ABS -> if (isUk) "Прес" else "Abs"
+}
+
+@StringRes
+private fun vitalsMetricLabelRes(vm: VitalsMetric): Int = when (vm) {
+    VitalsMetric.SLEEP_HOURS -> R.string.health_vitals_sleep
+    VitalsMetric.RESTING_HR -> R.string.health_vitals_rhr
+    VitalsMetric.HRV_MS -> R.string.health_vitals_hrv
+    VitalsMetric.SPO2_PCT -> R.string.health_vitals_spo2
+    VitalsMetric.WRIST_TEMP_C -> R.string.health_vitals_temp
+}
+
+@StringRes
+private fun panelLabelRes(p: LabPanelCategory): Int = when (p) {
+    LabPanelCategory.HORMONES -> R.string.lab_panel_hormones
+    LabPanelCategory.VITAMINS_MINERALS -> R.string.lab_panel_vitamins
+    LabPanelCategory.LIVER_KIDNEY -> R.string.lab_panel_liver_kidney
+    LabPanelCategory.LIPIDS_METABOLIC -> R.string.lab_panel_lipids
+    LabPanelCategory.BLOOD_INFLAMMATION -> R.string.lab_panel_blood
 }
 
 private fun metricAccentColor(metric: BodyCompositionMetric): Color = when (metric) {
