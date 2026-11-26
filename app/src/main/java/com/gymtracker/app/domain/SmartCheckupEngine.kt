@@ -1,6 +1,8 @@
 package com.gymtracker.app.domain
 
+import com.gymtracker.app.data.db.DoctorVisitEntity
 import com.gymtracker.app.data.db.LabReportWithMarkers
+import com.gymtracker.app.data.db.MedicalCaseEntity
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import java.time.Instant
 import java.time.LocalDate
@@ -41,7 +43,9 @@ object SmartCheckupEngine {
         readiness: DailyReadinessSnapshot?,
         lastWorkoutAt: Instant?,
         today: LocalDate = LocalDate.now(),
-        now: Instant = Instant.now()
+        now: Instant = Instant.now(),
+        followUpVisits: List<DoctorVisitEntity> = emptyList(),
+        cases: List<MedicalCaseEntity> = emptyList()
     ): CheckupPlan {
         val validReports = reports.filter { it.report.deletedAt == null }
             .sortedByDescending { it.report.reportDate }
@@ -189,6 +193,47 @@ object SmartCheckupEngine {
                 lastTestedDate = dDate
             )
         }
+
+        // 5. Scheduled doctor / medical case follow-ups
+        followUpVisits
+            .filter { it.deletedAt == null && it.followUpDate != null }
+            .forEach { visit ->
+                val fDate = visit.followUpDate ?: return@forEach
+                val daysUntil = ChronoUnit.DAYS.between(today, fDate)
+                if (daysUntil in -30..30) {
+                    val urg = if (daysUntil <= 3) CheckupUrgency.DUE_NOW else CheckupUrgency.SOON_30D
+                    val docLabel = listOfNotNull(visit.specialty.takeIf { it.isNotBlank() }, visit.clinicName).joinToString(" • ")
+                    items += CheckupRecommendation(
+                        id = "followup_visit_${visit.id}",
+                        markerCodes = emptyList(),
+                        urgency = urg,
+                        titleUk = "Повторний прийом ($fDate): $docLabel",
+                        titleEn = "Follow-up visit ($fDate): $docLabel",
+                        reasonUk = visit.diagnosis?.let { "Контроль по діагнозу: $it" } ?: "Запланований контрольний огляд після візиту ${visit.visitDate}.",
+                        reasonEn = visit.diagnosis?.let { "Follow-up for: $it" } ?: "Scheduled follow-up from visit on ${visit.visitDate}.",
+                        lastTestedDate = visit.visitDate
+                    )
+                }
+            }
+
+        cases.filter { it.deletedAt == null && it.followUpDate != null && it.status != com.gymtracker.app.data.db.MedicalCaseStatus.RESOLVED }
+            .forEach { mc ->
+                val fDate = mc.followUpDate ?: return@forEach
+                val daysUntil = ChronoUnit.DAYS.between(today, fDate)
+                if (daysUntil in -30..30 && items.none { it.titleUk.contains(fDate.toString()) }) {
+                    val urg = if (daysUntil <= 3) CheckupUrgency.DUE_NOW else CheckupUrgency.SOON_30D
+                    items += CheckupRecommendation(
+                        id = "followup_case_${mc.id}",
+                        markerCodes = emptyList(),
+                        urgency = urg,
+                        titleUk = "Контроль кейсу ($fDate): ${mc.title}",
+                        titleEn = "Case follow-up ($fDate): ${mc.title}",
+                        reasonUk = mc.summaryNotes ?: "Запланована перевірка статусу кейсу.",
+                        reasonEn = mc.summaryNotes ?: "Scheduled medical case check-in.",
+                        lastTestedDate = mc.startDate
+                    )
+                }
+            }
 
         val sortedItems = items.sortedBy {
             when (it.urgency) {

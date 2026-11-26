@@ -139,3 +139,24 @@ enum class ReportPeriodType {
     WEEKLY,
     MONTHLY
 }
+
+enum class MedicalCaseStatus {
+    ACTIVE,
+    CHRONIC,
+    RESOLVED
+}
+
+enum class AllergyType {
+    DRUG_ALLERGY,
+    INTOLERANCE,
+    SIDE_EFFECT
+}
+
+enum class MealRelation {
+    ANYTIME,
+    BEFORE_MEAL,
+    WITH_MEAL,
+    AFTER_MEAL,
+    EMPTY_STOMACH,
+    BEDTIME
+}

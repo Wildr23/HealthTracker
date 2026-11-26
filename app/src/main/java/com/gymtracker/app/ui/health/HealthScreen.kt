@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
@@ -70,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -86,6 +88,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -94,6 +97,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
 import com.gymtracker.app.data.db.BodyZone
@@ -114,6 +120,7 @@ import com.gymtracker.app.domain.VitalsMetric
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.formatInstantShort
 import com.gymtracker.app.ui.common.isUkrainianLocale
+import com.gymtracker.app.ui.common.openWatchCompanionApp
 import com.gymtracker.app.ui.components.BodyCompositionMetricChart
 import com.gymtracker.app.ui.components.BodyMapCanvas
 import com.gymtracker.app.ui.components.BodyMapMode
@@ -137,20 +144,55 @@ import kotlin.math.roundToInt
 @Composable
 fun HealthScreen(
     onOpenXiaomiScale: () -> Unit = {},
+    sharedEmrPath: String? = null,
+    onSharedEmrPathHandled: () -> Unit = {},
     viewModel: HealthViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val isUk = isUkrainianLocale()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var emrSubMode by rememberSaveable { mutableIntStateOf(0) }
+    var biometricSessionUnlocked by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val savedMsg = stringResource(R.string.health_stats_saved)
     val copiedMsg = stringResource(R.string.health_checkup_copied)
+    val ohealthMissingMsg = stringResource(R.string.ohealth_not_installed)
+    val briefCopiedMsg = stringResource(R.string.health_emr_brief_copied)
+    val rxAddedMsg = stringResource(R.string.health_emr_rx_added_snackbar)
     val scope = rememberCoroutineScope()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.syncVitalsOnResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(sharedEmrPath) {
+        if (!sharedEmrPath.isNullOrBlank()) {
+            selectedTab = 2
+            emrSubMode = 0
+            viewModel.scanVaultFile(sharedEmrPath)
+            onSharedEmrPathHandled()
+        }
+    }
 
     LaunchedEffect(state.savedBannerVisible) {
         if (state.savedBannerVisible) {
             snackbarHostState.showSnackbar(savedMsg)
             viewModel.clearSavedBanner()
+        }
+    }
+
+    LaunchedEffect(state.rxAddedBannerVisible) {
+        if (state.rxAddedBannerVisible) {
+            snackbarHostState.showSnackbar(rxAddedMsg)
+            viewModel.clearRxAddedBanner()
         }
     }
 
@@ -162,22 +204,33 @@ fun HealthScreen(
         ) {
             TabLabel(selectedTab == 0, { selectedTab = 0 }, stringResource(R.string.health_tab_vitals))
             TabLabel(selectedTab == 1, { selectedTab = 1 }, stringResource(R.string.health_tab_labs))
-            TabLabel(selectedTab == 2, { selectedTab = 2 }, stringResource(R.string.health_tab_journal))
+            TabLabel(selectedTab == 2, { selectedTab = 2 }, stringResource(R.string.health_tab_emr))
             TabLabel(selectedTab == 3, { selectedTab = 3 }, stringResource(R.string.health_tab_body))
         }
 
         SnackbarHost(snackbarHostState)
 
-        when (selectedTab) {
-            0 -> VitalsReadinessTab(
+        val isProtectedTabLocked = state.emrBiometricLockEnabled && !biometricSessionUnlocked && (selectedTab == 1 || selectedTab == 2)
+
+        when {
+            isProtectedTabLocked -> EmrBiometricLockCard(
+                onUnlocked = { biometricSessionUnlocked = true },
+                onUnlockError = { err -> scope.launch { snackbarHostState.showSnackbar(err) } }
+            )
+            selectedTab == 0 -> VitalsReadinessTab(
                 state = state,
                 isUk = isUk,
                 onSyncVitals = viewModel::syncVitalsFromWatch,
+                onOpenOHealth = {
+                    if (!openWatchCompanionApp(context, state.watchSourcePackage)) {
+                        scope.launch { snackbarHostState.showSnackbar(ohealthMissingMsg) }
+                    }
+                },
                 onSelectMetric = viewModel::selectVitalsMetric,
                 onSelectDays = viewModel::selectVitalsDays,
                 onOpenLabs = { selectedTab = 1 }
             )
-            1 -> LabsAndCheckupTab(
+            selectedTab == 1 -> LabsAndCheckupTab(
                 state = state,
                 isUk = isUk,
                 onCopyCheckupList = {
@@ -186,15 +239,56 @@ fun HealthScreen(
                 onSaveReport = viewModel::saveLabReport,
                 onDeleteReport = viewModel::deleteLabReport
             )
-            2 -> PainAndJournalTab(
-                state = state,
-                isUk = isUk,
-                onLogPain = viewModel::logBodyPain,
-                onDeletePain = viewModel::deletePainLog,
-                onSaveEvent = viewModel::saveHealthEvent,
-                onCloseEvent = viewModel::closeHealthEvent,
-                onDeleteEvent = viewModel::deleteHealthEvent
-            )
+            selectedTab == 2 -> Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = emrSubMode == 0,
+                        onClick = { emrSubMode = 0 },
+                        label = { Text(stringResource(R.string.health_emr_sub_visits), maxLines = 1) }
+                    )
+                    FilterChip(
+                        selected = emrSubMode == 1,
+                        onClick = { emrSubMode = 1 },
+                        label = { Text(stringResource(R.string.health_emr_sub_pain), maxLines = 1) }
+                    )
+                }
+                if (emrSubMode == 0) {
+                    EmrMedicalCardContent(
+                        state = state,
+                        isUk = isUk,
+                        onScanUri = viewModel::scanPickedUri,
+                        onImportAttachment = viewModel::importAttachmentForVisit,
+                        onOpenAttachment = { path -> viewModel.openAttachment(path) },
+                        onSaveVisit = viewModel::saveVisitWithPrescriptions,
+                        onDeleteVisit = viewModel::deleteVisit,
+                        onUpdateCaseStatus = viewModel::updateMedicalCaseStatus,
+                        onDeleteCase = viewModel::deleteMedicalCase,
+                        onImportRxToStack = viewModel::importPrescriptionToStack,
+                        onDeleteRx = viewModel::deletePrescription,
+                        onSaveAllergy = viewModel::saveAllergy,
+                        onDeleteAllergy = viewModel::deleteAllergy,
+                        onBuildDoctorBrief = { viewModel.buildDoctorBrief(isUk) },
+                        onBriefCopied = { scope.launch { snackbarHostState.showSnackbar(briefCopiedMsg) } },
+                        onEvaluateDraftAlerts = viewModel::evaluateDraftAlerts,
+                        onDismissOcrDraft = viewModel::dismissOcrDraft
+                    )
+                } else {
+                    PainAndJournalTab(
+                        state = state,
+                        isUk = isUk,
+                        onLogPain = viewModel::logBodyPain,
+                        onDeletePain = viewModel::deletePainLog,
+                        onSaveEvent = viewModel::saveHealthEvent,
+                        onCloseEvent = viewModel::closeHealthEvent,
+                        onDeleteEvent = viewModel::deleteHealthEvent
+                    )
+                }
+            }
             else -> BodyHubTab(
                 state = state,
                 onOpenXiaomiScale = onOpenXiaomiScale,
@@ -223,6 +317,7 @@ private fun VitalsReadinessTab(
     state: HealthUiState,
     isUk: Boolean,
     onSyncVitals: () -> Unit,
+    onOpenOHealth: () -> Unit,
     onSelectMetric: (VitalsMetric) -> Unit,
     onSelectDays: (Int) -> Unit,
     onOpenLabs: () -> Unit
@@ -322,6 +417,31 @@ private fun VitalsReadinessTab(
                                 fontWeight = FontWeight.Bold
                             )
                             ScaleBadgePill(text = statusText, color = statusColor)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ElectricBlue.copy(alpha = 0.14f),
+                            onClick = onOpenOHealth
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    tint = ElectricBlue,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.action_open_ohealth),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ElectricBlue,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                         IconButton(onClick = onSyncVitals) {
                             Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.action_refresh))

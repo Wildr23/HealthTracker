@@ -768,4 +768,32 @@
     <string name="stack_apply_creatine_btn">Apply 2 × 5g</string>
     <string name="workout_pain_warning">Active pain (%1$d/10): %2$s — warm up carefully</string>
     <string name="workout_illness_warning">Active illness: %1$s — keep intensity light</string>
+    <string name="action_open_ohealth">OHealth</string>
+    <string name="ohealth_not_installed">OHealth app not found on this device</string>
+
+    <!-- v1.6.5 Personal Medical Card (EMR), Visits, OCR & Biometric Lock -->
+    <string name="stack_course_completed">Course done ✓</string>
+    <string name="health_tab_emr">Med Card</string>
+    <string name="health_emr_sub_visits">Cases &amp; Visits</string>
+    <string name="health_emr_sub_pain">Pain &amp; Events</string>
+    <string name="health_emr_scan_btn">Scan PDF / Photo</string>
+    <string name="health_emr_brief_btn">Doctor Brief</string>
+    <string name="health_emr_add_visit_btn">+ Visit</string>
+    <string name="health_emr_allergies_title">Allergy &amp; Reaction Passport</string>
+    <string name="health_emr_allergies_empty">No drug allergies or intolerances recorded.</string>
+    <string name="health_emr_allergy_add">+ Add Allergy</string>
+    <string name="health_emr_cases_empty">No doctor visits yet. Tap "+ Visit", scan a blank, or Share a PDF from your clinic app.</string>
+    <string name="health_emr_to_stack">+ To Stack</string>
+    <string name="health_emr_in_stack">In Stack ✓</string>
+    <string name="health_emr_rx_added_snackbar">Course added to Stack with reminders ✓</string>
+    <string name="health_emr_brief_title">Patient Brief for Doctor</string>
+    <string name="health_emr_brief_copied">Doctor brief copied to clipboard</string>
+    <string name="health_emr_ocr_scanning">Reading PDF / running offline OCR…</string>
+    <string name="health_emr_ocr_review_title">Review Recognized Visit &amp; Rx</string>
+    <string name="health_emr_ocr_failed">Could not extract text automatically — enter details manually.</string>
+    <string name="health_emr_lock_title">Medical Card Protected</string>
+    <string name="health_emr_lock_desc">Verify fingerprint or device PIN to view Blood Labs and Doctor Visits.</string>
+    <string name="health_emr_unlock_btn">Unlock</string>
+    <string name="settings_emr_biometric_title">Biometric Lock for Medical Card &amp; Labs</string>
+    <string name="settings_emr_biometric_desc">Require fingerprint or PIN before opening Labs and Visits</string>
 </resources>

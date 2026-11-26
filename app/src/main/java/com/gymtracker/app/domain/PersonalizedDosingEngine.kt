@@ -7,6 +7,7 @@ import com.gymtracker.app.data.db.HealthEventEntity
 import com.gymtracker.app.data.db.HealthEventType
 import com.gymtracker.app.data.db.LabMarkerEntity
 import com.gymtracker.app.data.db.LabReportWithMarkers
+import com.gymtracker.app.data.db.MedicalPrescriptionEntity
 import com.gymtracker.app.data.db.SupplementUnit
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import java.time.Duration
@@ -58,7 +59,8 @@ object PersonalizedDosingEngine {
         healthEvents: List<HealthEventEntity>,
         activePainLogs: List<BodyPainLogEntity>,
         lastWorkoutAt: Instant?,
-        now: Instant = Instant.now()
+        now: Instant = Instant.now(),
+        emrPrescriptions: List<MedicalPrescriptionEntity> = emptyList()
     ): List<PersonalizedStackAdvice> {
         val result = mutableListOf<PersonalizedStackAdvice>()
         val safeWeight = weightKg.coerceIn(40.0, 220.0)
@@ -290,25 +292,38 @@ object PersonalizedDosingEngine {
         }
 
         val medEvent = activeEvents.firstOrNull { it.type == HealthEventType.MEDICATION_COURSE }
-        if (medEvent != null) {
-            val combined = "${medEvent.title} ${medEvent.medications.orEmpty()}".lowercase()
-            val isAntibiotic = listOf("антибіот", "antibiot", "амокси", "amoxi", "азитро", "azithro", "докси", "doxy", "ципро", "cipro", "левоф", "levo")
+        val activeRx = emrPrescriptions.filter { rx ->
+            rx.deletedAt == null && (rx.endDate == null || !rx.endDate.isBefore(today))
+        }
+        val activeAntibioticRx = activeRx.firstOrNull { rx ->
+            val str = "${rx.medicationName} ${rx.activeIngredient.orEmpty()}".lowercase()
+            listOf("антибіот", "antibiot", "амокси", "amoxi", "аугментин", "азитро", "azithro", "докси", "doxy", "ципро", "cipro", "левоф", "levo")
+                .any { it in str }
+        }
+        if (medEvent != null || activeRx.isNotEmpty()) {
+            val combined = buildString {
+                if (medEvent != null) append("${medEvent.title} ${medEvent.medications.orEmpty()} ")
+                activeRx.forEach { append("${it.medicationName} ${it.activeIngredient.orEmpty()} ") }
+            }.lowercase()
+            val isAntibiotic = activeAntibioticRx != null || listOf("антибіот", "antibiot", "амокси", "amoxi", "аугментин", "азитро", "azithro", "докси", "doxy", "ципро", "cipro", "левоф", "levo")
                 .any { it in combined }
+            val sourceLabel = activeAntibioticRx?.medicationName ?: medEvent?.medications ?: medEvent?.title ?: activeRx.first().medicationName
+            val sourceSince = activeAntibioticRx?.startDate ?: medEvent?.startDate ?: activeRx.first().startDate
             result += PersonalizedStackAdvice(
                 id = "event_med_spacing",
                 priority = AdvicePriority.HIGH,
                 category = AdviceCategory.HEALTH_EVENT,
                 targetTag = IngredientTag.PROBIOTICS,
                 titleUk = if (isAntibiotic) "Курс антибіотиків: рознеси мінерали на 2–4 год!"
-                else "Курс ліків («${medEvent.title}»): перевір інтервали",
+                else "Курс ліків («$sourceLabel»): перевір інтервали",
                 titleEn = if (isAntibiotic) "Antibiotic course: space minerals 2–4h apart!"
-                else "Medication course («${medEvent.title}»): check timing",
+                else "Medication course («$sourceLabel»): check timing",
                 summaryUk = if (isAntibiotic) "Антибіотики блокуються Цинком, Магнієм, Кальцієм та Залізом і навпаки. Приймай мінерали мінімум за 2–4 год до/після пігулки та додай Пробіотик у проміжку."
                 else "Не змішуй ліки в один прийом із мінералами чи Псиліумом — витримуй паузу ≥ 2 год.",
                 summaryEn = if (isAntibiotic) "Minerals (Zinc, Mg, Calcium, Iron) bind antibiotics and cut efficacy. Separate by 2–4h and add Probiotics between doses."
                 else "Separate medications by ≥2 hours from minerals and fiber supplements.",
-                reasonDataUk = "Активний курс ліків: ${medEvent.medications ?: medEvent.title} з ${medEvent.startDate}.",
-                reasonDataEn = "Active medication course: ${medEvent.medications ?: medEvent.title} since ${medEvent.startDate}."
+                reasonDataUk = "Активний курс ліків: $sourceLabel з $sourceSince.",
+                reasonDataEn = "Active medication course: $sourceLabel since $sourceSince."
             )
         }
 

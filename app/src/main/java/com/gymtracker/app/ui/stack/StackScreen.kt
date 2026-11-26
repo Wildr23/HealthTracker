@@ -1722,6 +1722,10 @@ private fun StackInventoryTab(
                                 text = stringResource(R.string.stack_cycle_off, cyc.dayIndex, cyc.totalDays),
                                 color = GoldPr
                             )
+                            is CyclePhase.Completed -> ScaleBadgePill(
+                                text = stringResource(R.string.stack_course_completed),
+                                color = EmeraldRest
+                            )
                             CyclePhase.None -> Unit
                         }
                     }

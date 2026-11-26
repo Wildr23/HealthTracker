@@ -89,4 +89,13 @@ class Converters {
 
     @TypeConverter fun fromReportPeriodType(v: ReportPeriodType?): String? = v?.name
     @TypeConverter fun toReportPeriodType(v: String?): ReportPeriodType? = v?.let(ReportPeriodType::valueOf)
+
+    @TypeConverter fun fromMedicalCaseStatus(v: MedicalCaseStatus?): String? = v?.name
+    @TypeConverter fun toMedicalCaseStatus(v: String?): MedicalCaseStatus? = v?.let(MedicalCaseStatus::valueOf)
+
+    @TypeConverter fun fromAllergyType(v: AllergyType?): String? = v?.name
+    @TypeConverter fun toAllergyType(v: String?): AllergyType? = v?.let(AllergyType::valueOf)
+
+    @TypeConverter fun fromMealRelation(v: MealRelation?): String? = v?.name
+    @TypeConverter fun toMealRelation(v: String?): MealRelation? = v?.let(MealRelation::valueOf)
 }

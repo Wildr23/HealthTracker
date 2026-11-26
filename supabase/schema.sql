@@ -430,6 +430,86 @@ create table if not exists public.periodic_reports (
 create index if not exists idx_periodic_reports_user_id
   on public.periodic_reports (user_id);
 
+-- 7b. v1.6.5 Personal Medical Card (EMR) Tables
+alter table public.supplement_items add column if not exists end_date date;
+
+create table if not exists public.medical_cases (
+  remote_id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  title text not null,
+  status text not null default 'ACTIVE',
+  diagnosis_code text,
+  start_date date not null,
+  end_date date,
+  follow_up_date date,
+  summary_notes text,
+  updated_at timestamptz not null default now(),
+  deleted_at timestamptz
+);
+
+create index if not exists idx_medical_cases_user_id
+  on public.medical_cases (user_id);
+
+create table if not exists public.doctor_visits (
+  remote_id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  case_remote_id uuid,
+  visit_date date not null,
+  clinic_name text,
+  doctor_name text,
+  specialty text not null,
+  complaints text,
+  diagnosis text,
+  conclusion_notes text,
+  attachment_paths_json text not null default '[]',
+  linked_lab_report_id bigint,
+  follow_up_date date,
+  updated_at timestamptz not null default now(),
+  deleted_at timestamptz
+);
+
+create index if not exists idx_doctor_visits_user_id
+  on public.doctor_visits (user_id);
+
+create table if not exists public.medical_prescriptions (
+  remote_id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  visit_remote_id uuid,
+  case_remote_id uuid,
+  medication_name text not null,
+  active_ingredient text,
+  dose_amount double precision not null default 1.0,
+  unit text not null default 'CAPSULE',
+  times_per_day int not null default 1,
+  meal_relation text not null default 'AFTER_MEAL',
+  duration_days int,
+  start_date date not null,
+  end_date date,
+  instructions text,
+  linked_supplement_remote_id uuid,
+  updated_at timestamptz not null default now(),
+  deleted_at timestamptz
+);
+
+create index if not exists idx_medical_prescriptions_user_id
+  on public.medical_prescriptions (user_id);
+
+create table if not exists public.allergy_records (
+  remote_id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  substance_name text not null,
+  allergy_type text not null default 'DRUG_ALLERGY',
+  reaction text not null,
+  severity int not null default 3,
+  recorded_date date not null,
+  notes text,
+  updated_at timestamptz not null default now(),
+  deleted_at timestamptz
+);
+
+create index if not exists idx_allergy_records_user_id
+  on public.allergy_records (user_id);
+
 -- 8. Row-Level Security & Least-Privilege Grants
 grant usage on schema public to authenticated;
 revoke all on all tables in schema public from anon;
@@ -444,7 +524,8 @@ begin
     'workouts','workout_exercises','workout_sets','workout_hr_streams',
     'body_weights','scale_readings','watch_activities','user_preferences_sync',
     'supplement_items','supplement_schedules','supplement_logs','lab_reports','lab_markers',
-    'daily_vitals','health_events','body_pain_logs','periodic_reports'
+    'daily_vitals','health_events','body_pain_logs','periodic_reports',
+    'medical_cases','doctor_visits','medical_prescriptions','allergy_records'
   ]
   loop
     execute format('alter table public.%I enable row level security;', tbl);

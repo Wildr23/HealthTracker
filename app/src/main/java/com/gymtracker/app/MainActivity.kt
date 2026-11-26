@@ -1,6 +1,8 @@
 package com.gymtracker.app
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,10 +14,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.gymtracker.app.data.db.ExerciseCatalogSeeder
+import com.gymtracker.app.data.health.EmrAttachmentStorage
 import com.gymtracker.app.data.prefs.AppThemeMode
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.ui.navigation.GymTrackerApp
+import com.gymtracker.app.ui.navigation.Routes
 import com.gymtracker.app.ui.theme.GymTrackerTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
@@ -30,12 +34,17 @@ class MainActivity : AppCompatActivity() {
     @Inject
     lateinit var prefsRepo: UserPreferencesRepository
 
+    @Inject
+    lateinit var emrStorage: EmrAttachmentStorage
+
     private var openRouteState by mutableStateOf<String?>(null)
+    private var sharedEmrPathState by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         openRouteState = intent?.getStringExtra(EXTRA_OPEN_ROUTE)
+        handleShareIntentIfPresent(intent)
         lifecycleScope.launch {
             seeder.ensureSeeded()
         }
@@ -49,7 +58,9 @@ class MainActivity : AppCompatActivity() {
             GymTrackerTheme(darkTheme = darkTheme) {
                 GymTrackerApp(
                     openRoute = openRouteState,
-                    onOpenRouteHandled = { openRouteState = null }
+                    onOpenRouteHandled = { openRouteState = null },
+                    sharedEmrPath = sharedEmrPathState,
+                    onSharedEmrPathHandled = { sharedEmrPathState = null }
                 )
             }
         }
@@ -58,7 +69,27 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        openRouteState = intent.getStringExtra(EXTRA_OPEN_ROUTE)
+        intent.getStringExtra(EXTRA_OPEN_ROUTE)?.let { openRouteState = it }
+        handleShareIntentIfPresent(intent)
+    }
+
+    private fun handleShareIntentIfPresent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        } ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+        if (streamUri != null) {
+            lifecycleScope.launch {
+                val vaulted = emrStorage.importUriToVault(streamUri)
+                if (vaulted != null) {
+                    sharedEmrPathState = vaulted
+                    openRouteState = Routes.HEALTH
+                }
+            }
+        }
     }
 
     companion object {

@@ -13,6 +13,7 @@ import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.LabsRepository
+import com.gymtracker.app.data.repo.MedicalRecordsRepository
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.VitalsRepository
 import com.gymtracker.app.data.scale.ScaleReadingsRepository
@@ -126,6 +127,7 @@ class StackViewModel @Inject constructor(
     vitalsRepository: VitalsRepository,
     labsRepository: LabsRepository,
     healthJournalRepository: HealthJournalRepository,
+    medicalRecordsRepository: MedicalRecordsRepository,
     bodyWeightDao: BodyWeightDao,
     scaleReadingsRepository: ScaleReadingsRepository,
     workoutDao: WorkoutDao
@@ -140,12 +142,12 @@ class StackViewModel @Inject constructor(
         vitalsRepository.observeVitals(30),
         labsRepository.observeReportsWithMarkers(),
         healthJournalRepository.observeEvents(),
-        healthJournalRepository.observeActivePainLogs(72),
+        combine(healthJournalRepository.observeActivePainLogs(72), medicalRecordsRepository.observePrescriptions()) { p, rx -> p to rx },
         combine(bodyWeightDao.observeAll(), scaleReadingsRepository.readingsByDate, workoutDao.observeCompletedWorkoutsFull()) { bws, scaleMap, workouts ->
             Triple(bws, scaleMap, workouts)
         }
-    ) { vitals, labs, events, pain, (bws, scaleMap, workouts) ->
-        ContextHealthBundle(vitals, labs, events, pain, bws, scaleMap, workouts)
+    ) { vitals, labs, events, (pain, rxList), (bws, scaleMap, workouts) ->
+        ContextHealthBundle(vitals, labs, events, pain, rxList, bws, scaleMap, workouts)
     }
 
     private val coreStackFlow = combine(
@@ -199,7 +201,7 @@ class StackViewModel @Inject constructor(
             val rec = SupplementInteractionEngine.recommendationFor(sw.item)
             val daysRem = SupplementScheduleEngine.estimateDaysRemaining(sw.item, sw.schedules)
 
-            val matched = if (cyclePhase !is CyclePhase.Off) {
+            val matched = if (cyclePhase !is CyclePhase.Off && cyclePhase !is CyclePhase.Completed) {
                 SupplementScheduleEngine.matchTodayDoses(
                     sw = sw,
                     todayLogs = todayLogs,
@@ -329,7 +331,8 @@ class StackViewModel @Inject constructor(
             healthEvents = ctx.events,
             activePainLogs = ctx.pain,
             lastWorkoutAt = lastWorkoutAt,
-            now = now
+            now = now,
+            emrPrescriptions = ctx.prescriptions
         )
 
         StackUiState(
@@ -541,6 +544,7 @@ class StackViewModel @Inject constructor(
         val labs: List<com.gymtracker.app.data.db.LabReportWithMarkers>,
         val events: List<com.gymtracker.app.data.db.HealthEventEntity>,
         val pain: List<com.gymtracker.app.data.db.BodyPainLogEntity>,
+        val prescriptions: List<com.gymtracker.app.data.db.MedicalPrescriptionEntity>,
         val bws: List<com.gymtracker.app.data.db.BodyWeightEntity>,
         val scaleMap: Map<LocalDate, com.gymtracker.app.data.scale.ScaleReadingSnapshot>,
         val workouts: List<com.gymtracker.app.data.db.WorkoutFull>

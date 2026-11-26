@@ -774,4 +774,32 @@
     <string name="stack_apply_creatine_btn">Застосувати 2 × 5г</string>
     <string name="workout_pain_warning">Біль (%1$d/10): %2$s — обережно з вагою</string>
     <string name="workout_illness_warning">Активна хвороба: %1$s — знизь інтенсивність</string>
+    <string name="action_open_ohealth">OHealth</string>
+    <string name="ohealth_not_installed">Додаток OHealth не знайдено на пристрої</string>
+
+    <!-- v1.6.5 Personal Medical Card (EMR), Visits, OCR & Biometric Lock -->
+    <string name="stack_course_completed">Курс завершено ✓</string>
+    <string name="health_tab_emr">Медкартка</string>
+    <string name="health_emr_sub_visits">Кейси та Візити</string>
+    <string name="health_emr_sub_pain">Біль та Події</string>
+    <string name="health_emr_scan_btn">Скан PDF / Фото</string>
+    <string name="health_emr_brief_btn">Бриф лікаря</string>
+    <string name="health_emr_add_visit_btn">+ Візит</string>
+    <string name="health_emr_allergies_title">Паспорт алергій і побічок</string>
+    <string name="health_emr_allergies_empty">Алергій та побічних реакцій не зафіксовано.</string>
+    <string name="health_emr_allergy_add">+ Додати алергію</string>
+    <string name="health_emr_cases_empty">Візитів ще немає. Натисни «+ Візит», сфотографуй бланк або поділись PDF з кабінету ОН Клінік.</string>
+    <string name="health_emr_to_stack">+ У Стек</string>
+    <string name="health_emr_in_stack">У Стеку ✓</string>
+    <string name="health_emr_rx_added_snackbar">Курс додано у Стек із нагадуваннями ✓</string>
+    <string name="health_emr_brief_title">Бриф пацієнта для лікаря</string>
+    <string name="health_emr_brief_copied">Бриф для лікаря скопійовано</string>
+    <string name="health_emr_ocr_scanning">Читаю PDF / розпізнаю текст (OCR)…</string>
+    <string name="health_emr_ocr_review_title">Перевірка розпізнаного візиту</string>
+    <string name="health_emr_ocr_failed">Не вдалося розпізнати автоматично — заповни поля нижче.</string>
+    <string name="health_emr_lock_title">Медкартка захищена</string>
+    <string name="health_emr_lock_desc">Підтверди відбиток пальця або PIN для перегляду аналізів і візитів.</string>
+    <string name="health_emr_unlock_btn">Розблокувати</string>
+    <string name="settings_emr_biometric_title">Захист Медкартки та Аналізів біометрією</string>
+    <string name="settings_emr_biometric_desc">Вимагати відбиток або PIN перед відкриттям аналізів і візитів</string>
 </resources>

@@ -20,7 +20,9 @@ object DatabaseModule {
             context,
             GymTrackerDatabase::class.java,
             "gym_tracker.db"
-        ).build()
+        )
+            .addMigrations(GymTrackerDatabase.MIGRATION_1_2)
+            .build()
     }
 
     @Provides fun provideExerciseDao(db: GymTrackerDatabase): ExerciseDao = db.exerciseDao()
@@ -33,4 +35,5 @@ object DatabaseModule {
     @Provides fun provideDailyVitalsDao(db: GymTrackerDatabase): DailyVitalsDao = db.dailyVitalsDao()
     @Provides fun provideLabDao(db: GymTrackerDatabase): LabDao = db.labDao()
     @Provides fun provideHealthJournalDao(db: GymTrackerDatabase): HealthJournalDao = db.healthJournalDao()
+    @Provides fun provideMedicalRecordDao(db: GymTrackerDatabase): MedicalRecordDao = db.medicalRecordDao()
 }

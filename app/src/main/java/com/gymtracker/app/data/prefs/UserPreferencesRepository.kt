@@ -75,7 +75,8 @@ data class UserPreferences(
     val supabaseAutoSyncEnabled: Boolean = true,
     val exerciseGoalsKg: Map<Long, Double> = emptyMap(),
     val injuredMuscles: Map<String, String> = emptyMap(),
-    val stackLogScheduleMap: Map<Long, Long> = emptyMap()
+    val stackLogScheduleMap: Map<Long, Long> = emptyMap(),
+    val emrBiometricLockEnabled: Boolean = false
 )
 
 @Singleton
@@ -122,6 +123,7 @@ class UserPreferencesRepository @Inject constructor(
         val EXERCISE_GOALS_JSON = stringPreferencesKey("exercise_goals_json")
         val INJURED_MUSCLES_JSON = stringPreferencesKey("injured_muscles_json")
         val STACK_LOG_SCHEDULE_MAP_JSON = stringPreferencesKey("stack_log_schedule_map_json")
+        val EMR_BIOMETRIC_LOCK = booleanPreferencesKey("emr_biometric_lock_enabled")
     }
 
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -180,7 +182,8 @@ class UserPreferencesRepository @Inject constructor(
             supabaseAutoSyncEnabled = prefs[Keys.SUPABASE_AUTO_SYNC] ?: true,
             exerciseGoalsKg = goalsMap,
             injuredMuscles = injuredMap,
-            stackLogScheduleMap = logScheduleMap
+            stackLogScheduleMap = logScheduleMap,
+            emrBiometricLockEnabled = prefs[Keys.EMR_BIOMETRIC_LOCK] ?: false
         )
     }
 
@@ -387,6 +390,10 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setShowExternalCardio(show: Boolean) {
         context.dataStore.edit { it[Keys.SHOW_EXTERNAL_CARDIO] = show }
+    }
+
+    suspend fun setEmrBiometricLockEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.EMR_BIOMETRIC_LOCK] = enabled }
     }
 
     suspend fun setExerciseGoal(exerciseId: Long, goalKg: Double?) {

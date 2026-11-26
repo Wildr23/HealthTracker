@@ -1,6 +1,8 @@
 package com.gymtracker.app.data.cloud
 
 import androidx.room.withTransaction
+import com.gymtracker.app.data.db.AllergyRecordEntity
+import com.gymtracker.app.data.db.AllergyType
 import com.gymtracker.app.data.db.BodyPainLogEntity
 import com.gymtracker.app.data.db.BodyWeightEntity
 import com.gymtracker.app.data.db.BodyZone
@@ -9,6 +11,7 @@ import com.gymtracker.app.data.db.CalorieKind
 import com.gymtracker.app.data.db.CalorieTier
 import com.gymtracker.app.data.db.DailyVitalsEntity
 import com.gymtracker.app.data.db.DataSource
+import com.gymtracker.app.data.db.DoctorVisitEntity
 import com.gymtracker.app.data.db.ExerciseCatalogSeeder
 import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.ExerciseType
@@ -19,6 +22,10 @@ import com.gymtracker.app.data.db.HealthEventType
 import com.gymtracker.app.data.db.HrSampleEntity
 import com.gymtracker.app.data.db.LabMarkerEntity
 import com.gymtracker.app.data.db.LabReportEntity
+import com.gymtracker.app.data.db.MealRelation
+import com.gymtracker.app.data.db.MedicalCaseEntity
+import com.gymtracker.app.data.db.MedicalCaseStatus
+import com.gymtracker.app.data.db.MedicalPrescriptionEntity
 import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.OneRmFormula
 import com.gymtracker.app.data.db.RoutineDayEntity
@@ -456,7 +463,7 @@ class CloudSyncManager @Inject constructor(
         val suppItemRemoteById = suppItems.associate { it.id to it.remoteId }
         val workoutRemoteByIdMap = workouts.associate { it.id to it.remoteId }
 
-        uploadBatched(auth, "supplement_items", "remote_id", suppItems.map { si ->
+        val suppItemPayloadWithEnd = suppItems.map { si ->
             buildJsonObject {
                 put("remote_id", si.remoteId)
                 put("user_id", auth.userId)
@@ -471,11 +478,37 @@ class CloudSyncManager @Inject constructor(
                 putNullableInt("cycle_days_on", si.cycleDaysOn)
                 putNullableInt("cycle_days_off", si.cycleDaysOff)
                 putNullableString("cycle_start_date", si.cycleStartDate?.toString())
+                putNullableString("end_date", si.endDate?.toString())
                 putNullableString("notes", si.notes)
                 put("updated_at", si.updatedAt.toString())
                 putNullableString("deleted_at", si.deletedAt?.toString())
             }
-        })
+        }
+        val uploadedWithEnd = runCatching {
+            uploadBatched(auth, "supplement_items", "remote_id", suppItemPayloadWithEnd)
+        }.isSuccess
+        if (!uploadedWithEnd) {
+            uploadBatched(auth, "supplement_items", "remote_id", suppItems.map { si ->
+                buildJsonObject {
+                    put("remote_id", si.remoteId)
+                    put("user_id", auth.userId)
+                    put("name_en", si.nameEn)
+                    put("name_uk", si.nameUk)
+                    put("category", si.category.name)
+                    put("default_dose", si.defaultDose)
+                    put("unit", si.unit.name)
+                    putNullableInt("caffeine_mg_per_serving", si.caffeineMgPerServing)
+                    putNullableDouble("servings_remaining", si.servingsRemaining)
+                    putNullableDouble("low_stock_threshold", si.lowStockThreshold)
+                    putNullableInt("cycle_days_on", si.cycleDaysOn)
+                    putNullableInt("cycle_days_off", si.cycleDaysOff)
+                    putNullableString("cycle_start_date", si.cycleStartDate?.toString())
+                    putNullableString("notes", si.notes)
+                    put("updated_at", si.updatedAt.toString())
+                    putNullableString("deleted_at", si.deletedAt?.toString())
+                }
+            })
+        }
 
         val suppSchedules = suppDao.getAllSchedulesOnce()
         runCatching {
@@ -606,6 +639,86 @@ class CloudSyncManager @Inject constructor(
                     putNullableString("deleted_at", p.deletedAt?.toString())
                 }
             })
+
+            // 10. EMR v1.6.5 tables
+            val emrDao = database.medicalRecordDao()
+            val cases = emrDao.getAllCasesOnce()
+            val caseRemoteById = cases.associate { it.id to it.remoteId }
+            uploadBatched(auth, "medical_cases", "remote_id", cases.map { c ->
+                buildJsonObject {
+                    put("remote_id", c.remoteId)
+                    put("user_id", auth.userId)
+                    put("title", c.title)
+                    put("status", c.status.name)
+                    putNullableString("diagnosis_code", c.diagnosisCode)
+                    put("start_date", c.startDate.toString())
+                    putNullableString("end_date", c.endDate?.toString())
+                    putNullableString("follow_up_date", c.followUpDate?.toString())
+                    putNullableString("summary_notes", c.summaryNotes)
+                    put("updated_at", c.updatedAt.toString())
+                    putNullableString("deleted_at", c.deletedAt?.toString())
+                }
+            })
+
+            val visits = emrDao.getAllVisitsOnce()
+            val visitRemoteById = visits.associate { it.id to it.remoteId }
+            uploadBatched(auth, "doctor_visits", "remote_id", visits.map { v ->
+                buildJsonObject {
+                    put("remote_id", v.remoteId)
+                    put("user_id", auth.userId)
+                    putNullableString("case_remote_id", v.caseId?.let { caseRemoteById[it] })
+                    put("visit_date", v.visitDate.toString())
+                    putNullableString("clinic_name", v.clinicName)
+                    putNullableString("doctor_name", v.doctorName)
+                    put("specialty", v.specialty)
+                    putNullableString("complaints", v.complaints)
+                    putNullableString("diagnosis", v.diagnosis)
+                    putNullableString("conclusion_notes", v.conclusionNotes)
+                    put("attachment_paths_json", v.attachmentPathsJson)
+                    putNullableString("follow_up_date", v.followUpDate?.toString())
+                    put("updated_at", v.updatedAt.toString())
+                    putNullableString("deleted_at", v.deletedAt?.toString())
+                }
+            })
+
+            val rxs = emrDao.getAllPrescriptionsOnce()
+            uploadBatched(auth, "medical_prescriptions", "remote_id", rxs.map { rx ->
+                buildJsonObject {
+                    put("remote_id", rx.remoteId)
+                    put("user_id", auth.userId)
+                    putNullableString("visit_remote_id", rx.visitId?.let { visitRemoteById[it] })
+                    putNullableString("case_remote_id", rx.caseId?.let { caseRemoteById[it] })
+                    put("medication_name", rx.medicationName)
+                    putNullableString("active_ingredient", rx.activeIngredient)
+                    put("dose_amount", rx.doseAmount)
+                    put("unit", rx.unit.name)
+                    put("times_per_day", rx.timesPerDay)
+                    put("meal_relation", rx.mealRelation.name)
+                    putNullableInt("duration_days", rx.durationDays)
+                    put("start_date", rx.startDate.toString())
+                    putNullableString("end_date", rx.endDate?.toString())
+                    putNullableString("instructions", rx.instructions)
+                    putNullableString("linked_supplement_remote_id", rx.linkedSupplementId?.let { suppItemRemoteById[it] })
+                    put("updated_at", rx.updatedAt.toString())
+                    putNullableString("deleted_at", rx.deletedAt?.toString())
+                }
+            })
+
+            val allergies = emrDao.getAllAllergiesOnce()
+            uploadBatched(auth, "allergy_records", "remote_id", allergies.map { a ->
+                buildJsonObject {
+                    put("remote_id", a.remoteId)
+                    put("user_id", auth.userId)
+                    put("substance_name", a.substanceName)
+                    put("allergy_type", a.type.name)
+                    put("reaction", a.reaction)
+                    put("severity", a.severity1To5)
+                    put("recorded_date", a.recordedDate.toString())
+                    putNullableString("notes", a.notes)
+                    put("updated_at", a.updatedAt.toString())
+                    putNullableString("deleted_at", a.deletedAt?.toString())
+                }
+            })
         }
 
         prefsRepo.setSupabaseLastSync(Instant.now().epochSecond)
@@ -655,6 +768,18 @@ class CloudSyncManager @Inject constructor(
         }.getOrDefault(emptyList())
         val remotePainLogs = runCatching {
             http.selectAllRows(auth.url, auth.key, auth.accessToken, "body_pain_logs")
+        }.getOrDefault(emptyList())
+        val remoteMedCases = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "medical_cases")
+        }.getOrDefault(emptyList())
+        val remoteVisits = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "doctor_visits")
+        }.getOrDefault(emptyList())
+        val remotePrescriptions = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "medical_prescriptions")
+        }.getOrDefault(emptyList())
+        val remoteAllergies = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "allergy_records")
         }.getOrDefault(emptyList())
 
         val restoredWorkoutIds = mutableListOf<Long>()
@@ -966,6 +1091,9 @@ class CloudSyncManager @Inject constructor(
                     cycleStartDate = row.str("cycle_start_date")?.let { raw ->
                         runCatching { LocalDate.parse(raw) }.getOrNull()
                     },
+                    endDate = row.str("end_date")?.let { raw ->
+                        runCatching { LocalDate.parse(raw) }.getOrNull()
+                    },
                     notes = row.str("notes"),
                     remoteId = rId,
                     updatedAt = row.instant("updated_at") ?: Instant.now(),
@@ -1155,6 +1283,115 @@ class CloudSyncManager @Inject constructor(
                     syncState = SyncState.SYNCED
                 )
                 if (existing == null) journalDao.insertPainLog(entity) else journalDao.updatePainLog(entity)
+            }
+
+            // Restore EMR v1.6.5 entities
+            val emrDao = database.medicalRecordDao()
+            val caseLocalByRemote = mutableMapOf<String, Long>()
+            for (row in remoteMedCases) {
+                val rId = row.str("remote_id") ?: continue
+                val sDate = row.str("start_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: continue
+                val existing = emrDao.findCaseByRemoteId(rId)
+                val entity = MedicalCaseEntity(
+                    id = existing?.id ?: 0L,
+                    title = row.str("title") ?: "Medical Case",
+                    status = row.enum("status", MedicalCaseStatus.ACTIVE),
+                    diagnosisCode = row.str("diagnosis_code"),
+                    startDate = sDate,
+                    endDate = row.str("end_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() },
+                    followUpDate = row.str("follow_up_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() },
+                    summaryNotes = row.str("summary_notes"),
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                val localId = if (existing == null) emrDao.insertCase(entity) else {
+                    emrDao.updateCase(entity)
+                    existing.id
+                }
+                caseLocalByRemote[rId] = localId
+            }
+
+            val visitLocalByRemote = mutableMapOf<String, Long>()
+            for (row in remoteVisits) {
+                val rId = row.str("remote_id") ?: continue
+                val vDate = row.str("visit_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: continue
+                val caseRid = row.str("case_remote_id")
+                val localCaseId = caseRid?.let { caseLocalByRemote[it] ?: emrDao.findCaseByRemoteId(it)?.id }
+                val existing = emrDao.findVisitByRemoteId(rId)
+                val entity = DoctorVisitEntity(
+                    id = existing?.id ?: 0L,
+                    caseId = localCaseId,
+                    visitDate = vDate,
+                    clinicName = row.str("clinic_name"),
+                    doctorName = row.str("doctor_name"),
+                    specialty = row.str("specialty") ?: "Consultation",
+                    complaints = row.str("complaints"),
+                    diagnosis = row.str("diagnosis"),
+                    conclusionNotes = row.str("conclusion_notes"),
+                    attachmentPathsJson = row.str("attachment_paths_json") ?: "[]",
+                    followUpDate = row.str("follow_up_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() },
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                val localId = if (existing == null) emrDao.insertVisit(entity) else {
+                    emrDao.updateVisit(entity)
+                    existing.id
+                }
+                visitLocalByRemote[rId] = localId
+            }
+
+            for (row in remotePrescriptions) {
+                val rId = row.str("remote_id") ?: continue
+                val sDate = row.str("start_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: continue
+                val visitRid = row.str("visit_remote_id")
+                val caseRid = row.str("case_remote_id")
+                val suppRid = row.str("linked_supplement_remote_id")
+                val existing = emrDao.findPrescriptionByRemoteId(rId)
+                val entity = MedicalPrescriptionEntity(
+                    id = existing?.id ?: 0L,
+                    visitId = visitRid?.let { visitLocalByRemote[it] ?: emrDao.findVisitByRemoteId(it)?.id },
+                    caseId = caseRid?.let { caseLocalByRemote[it] ?: emrDao.findCaseByRemoteId(it)?.id },
+                    medicationName = row.str("medication_name") ?: continue,
+                    activeIngredient = row.str("active_ingredient"),
+                    doseAmount = row.double("dose_amount") ?: 1.0,
+                    unit = row.enum("unit", SupplementUnit.CAPSULE),
+                    timesPerDay = row.int("times_per_day") ?: 1,
+                    mealRelation = row.enum("meal_relation", MealRelation.AFTER_MEAL),
+                    durationDays = row.int("duration_days"),
+                    startDate = sDate,
+                    endDate = row.str("end_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() },
+                    instructions = row.str("instructions"),
+                    linkedSupplementId = suppRid?.let { suppLocalIdByRemoteId[it] ?: suppDao.findItemByRemoteId(it)?.id },
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                if (existing == null) emrDao.insertPrescription(entity) else emrDao.updatePrescription(entity)
+            }
+
+            for (row in remoteAllergies) {
+                val rId = row.str("remote_id") ?: continue
+                val recDate = row.str("recorded_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: continue
+                val existing = emrDao.findAllergyByRemoteId(rId)
+                val entity = AllergyRecordEntity(
+                    id = existing?.id ?: 0L,
+                    substanceName = row.str("substance_name") ?: continue,
+                    type = row.enum("allergy_type", AllergyType.DRUG_ALLERGY),
+                    reaction = row.str("reaction") ?: "",
+                    severity1To5 = (row.int("severity") ?: 3).coerceIn(1, 5),
+                    recordedDate = recDate,
+                    notes = row.str("notes"),
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                if (existing == null) emrDao.insertAllergy(entity) else emrDao.updateAllergy(entity)
             }
         }
 

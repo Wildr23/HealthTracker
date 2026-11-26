@@ -27,6 +27,7 @@ sealed interface CyclePhase {
     data object None : CyclePhase
     data class On(val dayIndex: Int, val totalDays: Int) : CyclePhase
     data class Off(val dayIndex: Int, val totalDays: Int) : CyclePhase
+    data class Completed(val endDate: LocalDate) : CyclePhase
 }
 
 data class DoseMatchResult(
@@ -38,23 +39,36 @@ data class DoseMatchResult(
 object SupplementScheduleEngine {
 
     fun computeCycleStatus(item: SupplementItemEntity, today: LocalDate): CyclePhase {
-        val onDays = item.cycleDaysOn ?: return CyclePhase.None
-        val offDays = item.cycleDaysOff ?: return CyclePhase.None
-        if (onDays <= 0 || offDays <= 0) return CyclePhase.None
-
-        val start = item.cycleStartDate ?: today
-        val period = onDays + offDays
-        val daysSince = ChronoUnit.DAYS.between(start, today)
-        val mod = ((daysSince % period) + period) % period
-        return if (mod < onDays) {
-            CyclePhase.On(dayIndex = (mod + 1).toInt(), totalDays = onDays)
-        } else {
-            CyclePhase.Off(dayIndex = (mod - onDays + 1).toInt(), totalDays = offDays)
+        val end = item.endDate
+        if (end != null && today.isAfter(end)) {
+            return CyclePhase.Completed(end)
         }
+        val onDays = item.cycleDaysOn
+        val offDays = item.cycleDaysOff
+        if (onDays != null && offDays != null && onDays > 0 && offDays > 0) {
+            val start = item.cycleStartDate ?: today
+            val period = onDays + offDays
+            val daysSince = ChronoUnit.DAYS.between(start, today)
+            val mod = ((daysSince % period) + period) % period
+            return if (mod < onDays) {
+                CyclePhase.On(dayIndex = (mod + 1).toInt(), totalDays = onDays)
+            } else {
+                CyclePhase.Off(dayIndex = (mod - onDays + 1).toInt(), totalDays = offDays)
+            }
+        }
+        if (end != null) {
+            val start = item.cycleStartDate ?: today
+            val totalDays = (ChronoUnit.DAYS.between(start, end).toInt() + 1).coerceAtLeast(1)
+            val dayIdx = (ChronoUnit.DAYS.between(start, today).toInt() + 1).coerceIn(1, totalDays)
+            return CyclePhase.On(dayIndex = dayIdx, totalDays = totalDays)
+        }
+        return CyclePhase.None
     }
 
-    fun isCycleActiveOnDate(item: SupplementItemEntity, date: LocalDate): Boolean =
-        computeCycleStatus(item, date) !is CyclePhase.Off
+    fun isCycleActiveOnDate(item: SupplementItemEntity, date: LocalDate): Boolean {
+        val st = computeCycleStatus(item, date)
+        return st !is CyclePhase.Off && st !is CyclePhase.Completed
+    }
 
     fun isScheduleDueOnDate(schedule: SupplementScheduleEntity, date: LocalDate): Boolean {
         if (!schedule.enabled || schedule.deletedAt != null) return false

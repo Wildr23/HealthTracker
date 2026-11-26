@@ -382,6 +382,7 @@ data class SupplementItemEntity(
     val cycleDaysOn: Int? = null,
     val cycleDaysOff: Int? = null,
     val cycleStartDate: LocalDate? = null,
+    val endDate: LocalDate? = null,
     val notes: String? = null,
     val remoteId: String = UUID.randomUUID().toString(),
     val updatedAt: Instant = Instant.now(),
@@ -544,6 +545,111 @@ data class PeriodicReportEntity(
     val aiSummaryMarkdown: String,
     val actionItemsJson: String,
     val createdAt: Instant = Instant.now(),
+    val remoteId: String = UUID.randomUUID().toString(),
+    val updatedAt: Instant = Instant.now(),
+    val deletedAt: Instant? = null,
+    val syncState: SyncState = SyncState.PENDING_UPLOAD
+)
+
+// =========================================================================
+// v1.6.5 Personal Medical Card (EMR) Entities
+// =========================================================================
+
+@Entity(tableName = "medical_cases")
+data class MedicalCaseEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val status: MedicalCaseStatus = MedicalCaseStatus.ACTIVE,
+    val diagnosisCode: String? = null,
+    val startDate: LocalDate,
+    val endDate: LocalDate? = null,
+    val followUpDate: LocalDate? = null,
+    val summaryNotes: String? = null,
+    val remoteId: String = UUID.randomUUID().toString(),
+    val updatedAt: Instant = Instant.now(),
+    val deletedAt: Instant? = null,
+    val syncState: SyncState = SyncState.PENDING_UPLOAD
+)
+
+@Entity(
+    tableName = "doctor_visits",
+    foreignKeys = [
+        ForeignKey(
+            entity = MedicalCaseEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["caseId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [Index(value = ["caseId"])]
+)
+data class DoctorVisitEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val caseId: Long? = null,
+    val visitDate: LocalDate,
+    val clinicName: String? = null,
+    val doctorName: String? = null,
+    val specialty: String,
+    val complaints: String? = null,
+    val diagnosis: String? = null,
+    val conclusionNotes: String? = null,
+    val attachmentPathsJson: String = "[]",
+    val linkedLabReportId: Long? = null,
+    val followUpDate: LocalDate? = null,
+    val remoteId: String = UUID.randomUUID().toString(),
+    val updatedAt: Instant = Instant.now(),
+    val deletedAt: Instant? = null,
+    val syncState: SyncState = SyncState.PENDING_UPLOAD
+)
+
+@Entity(
+    tableName = "medical_prescriptions",
+    foreignKeys = [
+        ForeignKey(
+            entity = DoctorVisitEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["visitId"],
+            onDelete = ForeignKey.SET_NULL
+        ),
+        ForeignKey(
+            entity = MedicalCaseEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["caseId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [Index(value = ["visitId"]), Index(value = ["caseId"])]
+)
+data class MedicalPrescriptionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val visitId: Long? = null,
+    val caseId: Long? = null,
+    val medicationName: String,
+    val activeIngredient: String? = null,
+    val doseAmount: Double = 1.0,
+    val unit: SupplementUnit = SupplementUnit.CAPSULE,
+    val timesPerDay: Int = 1,
+    val mealRelation: MealRelation = MealRelation.AFTER_MEAL,
+    val durationDays: Int? = null,
+    val startDate: LocalDate,
+    val endDate: LocalDate? = null,
+    val instructions: String? = null,
+    val linkedSupplementId: Long? = null,
+    val remoteId: String = UUID.randomUUID().toString(),
+    val updatedAt: Instant = Instant.now(),
+    val deletedAt: Instant? = null,
+    val syncState: SyncState = SyncState.PENDING_UPLOAD
+)
+
+@Entity(tableName = "allergy_records")
+data class AllergyRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val substanceName: String,
+    val type: AllergyType = AllergyType.DRUG_ALLERGY,
+    val reaction: String,
+    val severity1To5: Int = 3,
+    val recordedDate: LocalDate,
+    val notes: String? = null,
     val remoteId: String = UUID.randomUUID().toString(),
     val updatedAt: Instant = Instant.now(),
     val deletedAt: Instant? = null,

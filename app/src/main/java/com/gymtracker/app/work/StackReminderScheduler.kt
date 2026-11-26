@@ -64,8 +64,10 @@ class StackReminderScheduler @Inject constructor(
             .filter { it.item.notes != SupplementRepository.QUICK_CAFFEINE_TAG }
         val bedtimeMin = ((prefs.bedtimeMinutesOfDay % 1440) + 1440) % 1440
 
+        val today = ZonedDateTime.now().toLocalDate()
         val targetsByMin = linkedMapOf<Int, Int>()
         for (sw in stack) {
+            if (sw.item.endDate != null && today.isAfter(sw.item.endDate)) continue
             val activeSchedules = sw.schedules.filter { it.enabled && it.deletedAt == null }
             for (s in activeSchedules) {
                 val minOfDay = SupplementScheduleEngine.targetMinuteOfDay(s, bedtimeMin) ?: continue
@@ -113,7 +115,9 @@ class StackReminderScheduler @Inject constructor(
         val slotNamesEn = linkedMapOf<Int, MutableList<String>>()
         val slotMasks = linkedMapOf<Int, Int>()
 
+        val today = ZonedDateTime.now().toLocalDate()
         for (sw in stack) {
+            if (sw.item.endDate != null && today.isAfter(sw.item.endDate)) continue
             val activeSchedules = sw.schedules.filter { it.enabled && it.deletedAt == null }
             for (s in activeSchedules) {
                 val minOfDay = SupplementScheduleEngine.targetMinuteOfDay(s, bedtimeMin) ?: continue

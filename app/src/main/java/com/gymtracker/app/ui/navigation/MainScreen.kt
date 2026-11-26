@@ -72,7 +72,9 @@ private val TOP_TABS = listOf(
 @Composable
 fun GymTrackerApp(
     openRoute: String? = null,
-    onOpenRouteHandled: () -> Unit = {}
+    onOpenRouteHandled: () -> Unit = {},
+    sharedEmrPath: String? = null,
+    onSharedEmrPathHandled: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -196,7 +198,11 @@ fun GymTrackerApp(
             }
             composable(Routes.STACK) { StackScreen() }
             composable(Routes.HEALTH) {
-                HealthScreen(onOpenXiaomiScale = { navController.navigate(Routes.XIAOMI_SCALE) })
+                HealthScreen(
+                    onOpenXiaomiScale = { navController.navigate(Routes.XIAOMI_SCALE) },
+                    sharedEmrPath = sharedEmrPath,
+                    onSharedEmrPathHandled = onSharedEmrPathHandled
+                )
             }
             composable(Routes.XIAOMI_SCALE) {
                 XiaomiScaleScreen(onBack = { navController.popBackStack() })

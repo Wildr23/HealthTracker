@@ -101,6 +101,10 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setEmrBiometricLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setEmrBiometricLockEnabled(enabled) }
+    }
+
     fun setDailyStepGoal(goal: Int) {
         viewModelScope.launch { prefsRepo.setDailyStepGoal(goal) }
     }

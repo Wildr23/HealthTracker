@@ -1,24 +1,34 @@
 package com.gymtracker.app.ui.health
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gymtracker.app.data.db.AllergyRecordEntity
 import com.gymtracker.app.data.db.BodyPainLogEntity
 import com.gymtracker.app.data.db.BodyWeightDao
 import com.gymtracker.app.data.db.BodyWeightEntity
 import com.gymtracker.app.data.db.BodyZone
 import com.gymtracker.app.data.db.DailyVitalsEntity
 import com.gymtracker.app.data.db.DataSource
+import com.gymtracker.app.data.db.DoctorVisitEntity
 import com.gymtracker.app.data.db.HealthEventEntity
 import com.gymtracker.app.data.db.HealthEventType
 import com.gymtracker.app.data.db.LabMarkerEntity
 import com.gymtracker.app.data.db.LabReportEntity
 import com.gymtracker.app.data.db.LabReportWithMarkers
+import com.gymtracker.app.data.db.MedicalCaseEntity
+import com.gymtracker.app.data.db.MedicalCaseStatus
+import com.gymtracker.app.data.db.MedicalPrescriptionEntity
 import com.gymtracker.app.data.db.Muscle
+import com.gymtracker.app.data.db.SupplementWithSchedules
+import com.gymtracker.app.data.health.EmrAttachmentStorage
 import com.gymtracker.app.data.health.HealthDataSource
+import com.gymtracker.app.data.health.MedicalDocumentOcrEngine
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.LabsRepository
+import com.gymtracker.app.data.repo.MedicalRecordsRepository
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.VitalsRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
@@ -30,6 +40,11 @@ import com.gymtracker.app.domain.BodyMetricSeries
 import com.gymtracker.app.domain.BodyMetricSeriesResult
 import com.gymtracker.app.domain.CheckupPlan
 import com.gymtracker.app.domain.DailyReadinessSnapshot
+import com.gymtracker.app.domain.DoctorBriefGenerator
+import com.gymtracker.app.domain.MedicalSafetyAlert
+import com.gymtracker.app.domain.MedicalSafetyEngine
+import com.gymtracker.app.domain.ParsedVisitDraft
+import com.gymtracker.app.domain.PrescriptionTextParser
 import com.gymtracker.app.domain.ReadinessEngine
 import com.gymtracker.app.domain.ReadinessStatus
 import com.gymtracker.app.domain.SmartCheckupEngine
@@ -64,12 +79,25 @@ data class HealthUiState(
     val selectedVitalsMetric: VitalsMetric = VitalsMetric.SLEEP_HOURS,
     val selectedVitalsDays: Int = 30,
     val isSyncingVitals: Boolean = false,
+    val watchSourcePackage: String? = null,
     val labReports: List<LabReportWithMarkers> = emptyList(),
     val checkupPlan: CheckupPlan = CheckupPlan(emptyList(), 0, emptyList(), emptyList(), "", ""),
     val healthEvents: List<HealthEventEntity> = emptyList(),
     val painLogs: List<BodyPainLogEntity> = emptyList(),
     val activePain72h: List<BodyPainLogEntity> = emptyList(),
     val painMuscleIntensity: Map<Muscle, Float> = emptyMap(),
+    val medicalCases: List<MedicalCaseEntity> = emptyList(),
+    val doctorVisits: List<DoctorVisitEntity> = emptyList(),
+    val prescriptions: List<MedicalPrescriptionEntity> = emptyList(),
+    val allergies: List<AllergyRecordEntity> = emptyList(),
+    val activeStack: List<SupplementWithSchedules> = emptyList(),
+    val rxSafetyAlerts: Map<Long, List<MedicalSafetyAlert>> = emptyMap(),
+    val emrBiometricLockEnabled: Boolean = false,
+    val isOcrScanning: Boolean = false,
+    val pendingOcrDraft: ParsedVisitDraft? = null,
+    val pendingOcrAttachmentPath: String? = null,
+    val pendingOcrError: String? = null,
+    val rxAddedBannerVisible: Boolean = false,
     val bodyWeights: List<BodyWeightEntity> = emptyList(),
     val latestStats: BodyWeightEntity? = null,
     val heightCm: Int = 182,
@@ -103,6 +131,9 @@ class HealthViewModel @Inject constructor(
     private val labsRepository: LabsRepository,
     private val healthJournalRepository: HealthJournalRepository,
     private val supplementRepository: SupplementRepository,
+    private val medicalRecordsRepository: MedicalRecordsRepository,
+    private val emrAttachmentStorage: EmrAttachmentStorage,
+    private val medicalDocumentOcrEngine: MedicalDocumentOcrEngine,
     private val healthDataSource: HealthDataSource
 ) : ViewModel() {
 
@@ -113,6 +144,23 @@ class HealthViewModel @Inject constructor(
     private val selectedVitalsMetric = MutableStateFlow(VitalsMetric.SLEEP_HOURS)
     private val selectedVitalsDays = MutableStateFlow(30)
     private val syncingVitals = MutableStateFlow(false)
+    private var lastVitalsSyncFinishedMs: Long = 0L
+
+    private val ocrScanning = MutableStateFlow(false)
+    private val pendingOcrDraftFlow = MutableStateFlow<ParsedVisitDraft?>(null)
+    private val pendingOcrPathFlow = MutableStateFlow<String?>(null)
+    private val pendingOcrErrFlow = MutableStateFlow<String?>(null)
+    private val rxAddedFlag = MutableStateFlow(false)
+
+    private val ocrStateFlow = combine(
+        ocrScanning,
+        pendingOcrDraftFlow,
+        pendingOcrPathFlow,
+        pendingOcrErrFlow,
+        rxAddedFlag
+    ) { scanning, draft, path, err, added ->
+        OcrUiBundle(scanning, draft, path, err, added)
+    }
 
     private val uiControlsFlow = combine(
         savedFlag,
@@ -124,14 +172,25 @@ class HealthViewModel @Inject constructor(
         ControlsBundle(saved, metric, range, overlay, vTriple.first, vTriple.second, vTriple.third)
     }
 
+    private val emrFlow = combine(
+        medicalRecordsRepository.observeCases(),
+        medicalRecordsRepository.observeVisits(),
+        medicalRecordsRepository.observePrescriptions(),
+        medicalRecordsRepository.observeAllergies()
+    ) { cases, visits, rxs, allergies ->
+        EmrBundle(cases, visits, rxs, allergies)
+    }
+
     private val healthPlusFlow = combine(
         vitalsRepository.observeVitals(90),
         labsRepository.observeReportsWithMarkers(),
         healthJournalRepository.observeEvents(),
         healthJournalRepository.observeAllPainLogs(),
-        supplementRepository.observeVisibleStack()
-    ) { vitals, labs, events, pain, stack ->
-        HealthPlusBundle(vitals, labs, events, pain, stack)
+        combine(supplementRepository.observeVisibleStack(), emrFlow, ocrStateFlow) { stack, emr, ocr ->
+            Triple(stack, emr, ocr)
+        }
+    ) { vitals, labs, events, pain, (stack, emr, ocr) ->
+        HealthPlusBundle(vitals, labs, events, pain, stack, emr, ocr)
     }
 
     val uiState: StateFlow<HealthUiState> = combine(
@@ -169,8 +228,14 @@ class HealthViewModel @Inject constructor(
             weightKg = currentWeightKg,
             readiness = readiness,
             lastWorkoutAt = lastWorkoutAt,
-            today = today
+            today = today,
+            followUpVisits = hp.emr.visits,
+            cases = hp.emr.cases
         )
+
+        val rxAlerts = hp.emr.prescriptions.associate { rx ->
+            rx.id to MedicalSafetyEngine.evaluatePrescription(rx, hp.emr.allergies, hp.stack)
+        }
 
         val cutoff72h = Instant.now().minusSeconds(72 * 3600L)
         val activePain72h = hp.pain.filter { it.deletedAt == null && !it.loggedAt.isBefore(cutoff72h) }
@@ -189,12 +254,25 @@ class HealthViewModel @Inject constructor(
             selectedVitalsMetric = ctrl.vitalsMetric,
             selectedVitalsDays = ctrl.vitalsDays,
             isSyncingVitals = ctrl.syncingVitals,
+            watchSourcePackage = prefs.watchSourcePackage,
             labReports = hp.labs,
             checkupPlan = checkupPlan,
             healthEvents = hp.events,
             painLogs = hp.pain,
             activePain72h = activePain72h,
             painMuscleIntensity = painIntensity,
+            medicalCases = hp.emr.cases,
+            doctorVisits = hp.emr.visits,
+            prescriptions = hp.emr.prescriptions,
+            allergies = hp.emr.allergies,
+            activeStack = hp.stack,
+            rxSafetyAlerts = rxAlerts,
+            emrBiometricLockEnabled = prefs.emrBiometricLockEnabled,
+            isOcrScanning = hp.ocr.scanning,
+            pendingOcrDraft = hp.ocr.draft,
+            pendingOcrAttachmentPath = hp.ocr.attachmentPath,
+            pendingOcrError = hp.ocr.error,
+            rxAddedBannerVisible = hp.ocr.rxAdded,
             bodyWeights = list,
             latestStats = valid,
             heightCm = prefs.heightCm,
@@ -215,6 +293,7 @@ class HealthViewModel @Inject constructor(
     }
 
     fun syncVitalsFromWatch() {
+        if (syncingVitals.value) return
         viewModelScope.launch {
             syncingVitals.value = true
             runCatching {
@@ -223,8 +302,14 @@ class HealthViewModel @Inject constructor(
                     vitalsRepository.syncFromHealthConnect(60)
                 }
             }
+            lastVitalsSyncFinishedMs = System.currentTimeMillis()
             syncingVitals.value = false
         }
+    }
+
+    fun syncVitalsOnResume() {
+        if (syncingVitals.value || System.currentTimeMillis() - lastVitalsSyncFinishedMs < 1500L) return
+        syncVitalsFromWatch()
     }
 
     fun selectVitalsMetric(metric: VitalsMetric) {
@@ -348,6 +433,132 @@ class HealthViewModel @Inject constructor(
         savedFlag.value = false
     }
 
+    fun clearRxAddedBanner() {
+        rxAddedFlag.value = false
+    }
+
+    fun saveMedicalCase(entity: MedicalCaseEntity) {
+        viewModelScope.launch { medicalRecordsRepository.saveCase(entity) }
+    }
+
+    fun updateMedicalCaseStatus(caseId: Long, status: MedicalCaseStatus) {
+        viewModelScope.launch { medicalRecordsRepository.updateCaseStatus(caseId, status) }
+    }
+
+    fun deleteMedicalCase(caseId: Long) {
+        viewModelScope.launch { medicalRecordsRepository.deleteCase(caseId) }
+    }
+
+    fun saveVisitWithPrescriptions(
+        visit: DoctorVisitEntity,
+        prescriptions: List<MedicalPrescriptionEntity>,
+        createCaseTitleIfMissing: String? = null
+    ) {
+        viewModelScope.launch {
+            medicalRecordsRepository.saveVisitWithPrescriptions(visit, prescriptions, createCaseTitleIfMissing)
+        }
+    }
+
+    fun deleteVisit(visitId: Long) {
+        viewModelScope.launch { medicalRecordsRepository.deleteVisit(visitId) }
+    }
+
+    fun deletePrescription(rxId: Long) {
+        viewModelScope.launch { medicalRecordsRepository.deletePrescription(rxId) }
+    }
+
+    fun saveAllergy(entity: AllergyRecordEntity) {
+        viewModelScope.launch { medicalRecordsRepository.saveAllergy(entity) }
+    }
+
+    fun deleteAllergy(id: Long) {
+        viewModelScope.launch { medicalRecordsRepository.deleteAllergy(id) }
+    }
+
+    fun importPrescriptionToStack(rxId: Long) {
+        viewModelScope.launch {
+            val id = medicalRecordsRepository.importPrescriptionToStack(rxId)
+            if (id != null) rxAddedFlag.value = true
+        }
+    }
+
+    fun scanPickedUri(uri: Uri) {
+        viewModelScope.launch {
+            ocrScanning.value = true
+            pendingOcrErrFlow.value = null
+            val path = emrAttachmentStorage.importUriToVault(uri)
+            if (path == null) {
+                ocrScanning.value = false
+                pendingOcrErrFlow.value = "Не вдалося імпортувати файл"
+                return@launch
+            }
+            runOcrOnVaultFile(path)
+        }
+    }
+
+    fun scanVaultFile(path: String) {
+        viewModelScope.launch {
+            ocrScanning.value = true
+            pendingOcrErrFlow.value = null
+            runOcrOnVaultFile(path)
+        }
+    }
+
+    private suspend fun runOcrOnVaultFile(path: String) {
+        val result = medicalDocumentOcrEngine.extractText(path)
+        val draft = PrescriptionTextParser.parse(result.text)
+        pendingOcrPathFlow.value = path
+        pendingOcrDraftFlow.value = draft
+        pendingOcrErrFlow.value = if (result.text.isBlank()) result.errorMessage ?: "Empty OCR result" else null
+        ocrScanning.value = false
+    }
+
+    fun dismissOcrDraft() {
+        pendingOcrDraftFlow.value = null
+        pendingOcrPathFlow.value = null
+        pendingOcrErrFlow.value = null
+    }
+
+    fun importAttachmentForVisit(uri: Uri, onImported: (String) -> Unit) {
+        viewModelScope.launch {
+            val path = emrAttachmentStorage.importUriToVault(uri)
+            if (path != null) onImported(path)
+        }
+    }
+
+    fun openAttachment(path: String): Boolean = emrAttachmentStorage.openAttachment(path)
+
+    fun buildDoctorBrief(isUk: Boolean): String {
+        val s = uiState.value
+        val weightKg = s.latestStats?.kg ?: s.latestScaleReading?.weightKg ?: 105.0
+        val fat = s.latestScaleReading?.fatPercent ?: s.latestStats?.fatPercent
+        val lbm = s.latestScaleReading?.leanBodyMassKg
+        return DoctorBriefGenerator.generate(
+            isUk = isUk,
+            weightKg = weightKg,
+            heightCm = s.heightCm,
+            birthYear = s.birthYear,
+            fatPercent = fat,
+            leanBodyMassKg = lbm,
+            readiness = s.readiness,
+            allergies = s.allergies,
+            activeCases = s.medicalCases,
+            prescriptions = s.prescriptions,
+            stack = s.activeStack,
+            latestLabs = s.labReports
+        )
+    }
+
+    fun evaluateDraftAlerts(medName: String, ingredient: String?): List<MedicalSafetyAlert> {
+        val s = uiState.value
+        return MedicalSafetyEngine.evaluatePrescription(
+            medicationName = medName,
+            activeIngredient = ingredient,
+            allergies = s.allergies,
+            stack = s.activeStack
+        )
+    }
+
     private data class ControlsBundle(
         val saved: Boolean,
         val metric: BodyCompositionMetric,
@@ -358,11 +569,28 @@ class HealthViewModel @Inject constructor(
         val syncingVitals: Boolean
     )
 
+    private data class EmrBundle(
+        val cases: List<MedicalCaseEntity>,
+        val visits: List<DoctorVisitEntity>,
+        val prescriptions: List<MedicalPrescriptionEntity>,
+        val allergies: List<AllergyRecordEntity>
+    )
+
+    private data class OcrUiBundle(
+        val scanning: Boolean,
+        val draft: ParsedVisitDraft?,
+        val attachmentPath: String?,
+        val error: String?,
+        val rxAdded: Boolean
+    )
+
     private data class HealthPlusBundle(
         val vitals: List<DailyVitalsEntity>,
         val labs: List<LabReportWithMarkers>,
         val events: List<HealthEventEntity>,
         val pain: List<BodyPainLogEntity>,
-        val stack: List<com.gymtracker.app.data.db.SupplementWithSchedules>
+        val stack: List<com.gymtracker.app.data.db.SupplementWithSchedules>,
+        val emr: EmrBundle,
+        val ocr: OcrUiBundle
     )
 }

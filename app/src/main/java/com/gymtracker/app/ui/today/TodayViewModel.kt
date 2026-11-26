@@ -14,6 +14,7 @@ import com.gymtracker.app.data.health.WatchActivityRepository
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.SupplementRepository
+import com.gymtracker.app.data.repo.VitalsRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
 import com.gymtracker.app.domain.CaffeineDose
 import com.gymtracker.app.domain.CaffeineHalfLifeEngine
@@ -46,6 +47,7 @@ data class TodayUiState(
     val pendingHcCount: Int = 0,
     val permissionState: HcPermissionState? = null,
     val todaySummary: HcTodaySummary? = null,
+    val watchSourcePackage: String? = null,
     val dailyStepGoal: Int = 10000,
     val tookPreWorkout: Boolean = false,
     val recentPreWorkoutMinAgo: Long? = null,
@@ -68,6 +70,7 @@ class TodayViewModel @Inject constructor(
     private val healthSyncRepository: HealthSyncRepository,
     private val watchActivityRepository: WatchActivityRepository,
     private val supplementRepository: SupplementRepository,
+    private val vitalsRepository: VitalsRepository,
     prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
 
@@ -75,6 +78,7 @@ class TodayViewModel @Inject constructor(
     private val todaySummary = MutableStateFlow<HcTodaySummary?>(null)
     private val preWorkoutOverride = MutableStateFlow<Boolean?>(null)
     private val refreshing = MutableStateFlow(false)
+    private var lastHcSyncFinishedMs: Long = 0L
 
     private val stackSummaryFlow = combine(
         supplementRepository.observeAllActiveStack(),
@@ -169,6 +173,7 @@ class TodayViewModel @Inject constructor(
             pendingHcCount = pending,
             permissionState = extra.p,
             todaySummary = extra.s,
+            watchSourcePackage = extra.prefs.watchSourcePackage,
             dailyStepGoal = extra.prefs.dailyStepGoal,
             tookPreWorkout = effectivePre,
             recentPreWorkoutMinAgo = preMinAgo,
@@ -188,6 +193,7 @@ class TodayViewModel @Inject constructor(
     }
 
     fun refreshHealth() {
+        if (refreshing.value) return
         viewModelScope.launch {
             refreshing.value = true
             runCatching {
@@ -195,11 +201,19 @@ class TodayViewModel @Inject constructor(
                 permState.value = p
                 if (p.coreReadGranted) {
                     todaySummary.value = healthSyncRepository.getTodaySummary()
-                    watchActivityRepository.syncLastDays(30)
+                    runCatching { vitalsRepository.syncFromHealthConnect(14) }
+                    runCatching { watchActivityRepository.syncLastDays(30) }
+                    runCatching { healthSyncRepository.syncPendingWorkouts() }
                 }
             }
+            lastHcSyncFinishedMs = System.currentTimeMillis()
             refreshing.value = false
         }
+    }
+
+    fun refreshHealthOnResume() {
+        if (refreshing.value || System.currentTimeMillis() - lastHcSyncFinishedMs < 1500L) return
+        refreshHealth()
     }
 
     fun syncPendingNow() {

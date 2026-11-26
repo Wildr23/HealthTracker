@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.6.5 — Personal Medical Card (EMR), Doctor Visits, Offline PDF/OCR & Auto-Sync Watch UX
+- **Personal Medical Card (`Медкартка` inside `Здоров'я+`, zero extra bottom tabs)**:
+  - **Medical Cases & Doctor Visits (`medical_cases`, `doctor_visits`)**: Group consultations (presets for *ОН Клінік Одеса*, *Одрекс*, *Інто-Сана*), complaints, diagnoses, follow-up dates, and private-vault PDF/photo attachments (`FileProvider`, never public gallery).
+  - **Prescriptions → 1-Tap Import to `Stack` (`medical_prescriptions`, `endDate`)**: Add prescribed drug courses directly into the daily Stack with meal-timed alarms and **automatic course completion (`CyclePhase.Completed`)** when `endDate` passes.
+  - **Offline PDF & Cyrillic/Latin OCR + Android Share Target**: Share a clinic PDF or photo straight to Health Tracker (`ACTION_SEND`) or pick from inside the app — extracts text via PdfBox / `PdfRenderer` + Tesseract (`ukr+eng`) and pre-fills an editable review draft (`PrescriptionTextParser`).
+  - **Safety & Privacy**: **Allergy & Reaction Passport** (`allergy_records`) cross-checks drug names & classes (including penicillin cross-reactivity) plus Stack conflicts (`MedicalSafetyEngine`); 1-click **Doctor Brief** generator (`DoctorBriefGenerator`); optional **Biometric Lock** (`androidx.biometric`) protecting Labs & Medical Card.
+  - **Smart Integration**: Scheduled follow-up visits appear in `SmartCheckupEngine`; active EMR antibiotics trigger mineral-spacing guidance in `PersonalizedDosingEngine`.
+- **OHealth Watch UX Improvements**:
+  - Automatic Health Connect sync on `ON_RESUME` across Today and Health Vitals tabs plus 1-tap `OHealth` launcher pill.
+- **Database & Cloud**: Lossless Room `MIGRATION_1_2` preserving all workouts/logs + Supabase upload & restore across all 4 EMR tables.
+
 ## v1.6.0 — Health+ (Vitals Trends, Blood Labs, Pain Map, Context-Aware Stack Dosing & Checkup Planner)
 - **Health+ 4-Tab Hub (`Vitals`, `Labs`, `Journal`, `Body`)**:
   - **Vitals & Morning Readiness**: Multi-day (`7/30/90D`) Health Connect ingestion (`sleepMinutes`, `restingHr`, `hrvMs`, `spo2Avg`, `wristTempDeltaC`, `steps`, `activeKcal`) into `daily_vitals` with 14-day baseline scoring (`ReadinessEngine`) and early fever/illness detection.

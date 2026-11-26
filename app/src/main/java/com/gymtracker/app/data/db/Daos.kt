@@ -646,3 +646,78 @@ interface HealthJournalDao {
     @Update
     suspend fun updatePainLog(log: BodyPainLogEntity)
 }
+
+@Dao
+interface MedicalRecordDao {
+    @Query("SELECT * FROM medical_cases WHERE deletedAt IS NULL ORDER BY startDate DESC, id DESC")
+    fun observeCases(): Flow<List<MedicalCaseEntity>>
+
+    @Query("SELECT * FROM medical_cases ORDER BY startDate DESC, id DESC")
+    suspend fun getAllCasesOnce(): List<MedicalCaseEntity>
+
+    @Query("SELECT * FROM medical_cases WHERE id = :id LIMIT 1")
+    suspend fun getCaseById(id: Long): MedicalCaseEntity?
+
+    @Query("SELECT * FROM medical_cases WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findCaseByRemoteId(remoteId: String): MedicalCaseEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertCase(entity: MedicalCaseEntity): Long
+
+    @Update
+    suspend fun updateCase(entity: MedicalCaseEntity)
+
+    @Query("SELECT * FROM doctor_visits WHERE deletedAt IS NULL ORDER BY visitDate DESC, id DESC")
+    fun observeVisits(): Flow<List<DoctorVisitEntity>>
+
+    @Query("SELECT * FROM doctor_visits ORDER BY visitDate DESC, id DESC")
+    suspend fun getAllVisitsOnce(): List<DoctorVisitEntity>
+
+    @Query("SELECT * FROM doctor_visits WHERE id = :id LIMIT 1")
+    suspend fun getVisitById(id: Long): DoctorVisitEntity?
+
+    @Query("SELECT * FROM doctor_visits WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findVisitByRemoteId(remoteId: String): DoctorVisitEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertVisit(entity: DoctorVisitEntity): Long
+
+    @Update
+    suspend fun updateVisit(entity: DoctorVisitEntity)
+
+    @Query("SELECT * FROM medical_prescriptions WHERE deletedAt IS NULL ORDER BY startDate DESC, id DESC")
+    fun observePrescriptions(): Flow<List<MedicalPrescriptionEntity>>
+
+    @Query("SELECT * FROM medical_prescriptions ORDER BY startDate DESC, id DESC")
+    suspend fun getAllPrescriptionsOnce(): List<MedicalPrescriptionEntity>
+
+    @Query("SELECT * FROM medical_prescriptions WHERE id = :id LIMIT 1")
+    suspend fun getPrescriptionById(id: Long): MedicalPrescriptionEntity?
+
+    @Query("SELECT * FROM medical_prescriptions WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findPrescriptionByRemoteId(remoteId: String): MedicalPrescriptionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPrescription(entity: MedicalPrescriptionEntity): Long
+
+    @Update
+    suspend fun updatePrescription(entity: MedicalPrescriptionEntity)
+
+    @Query("SELECT * FROM allergy_records WHERE deletedAt IS NULL ORDER BY severity1To5 DESC, recordedDate DESC")
+    fun observeAllergies(): Flow<List<AllergyRecordEntity>>
+
+    @Query("SELECT * FROM allergy_records ORDER BY id ASC")
+    suspend fun getAllAllergiesOnce(): List<AllergyRecordEntity>
+
+    @Query("SELECT * FROM allergy_records WHERE id = :id LIMIT 1")
+    suspend fun getAllergyById(id: Long): AllergyRecordEntity?
+
+    @Query("SELECT * FROM allergy_records WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findAllergyByRemoteId(remoteId: String): AllergyRecordEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllergy(entity: AllergyRecordEntity): Long
+
+    @Update
+    suspend fun updateAllergy(entity: AllergyRecordEntity)
+}

@@ -3,6 +3,9 @@ package com.gymtracker.app.data.db
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.gymtracker.app.data.health.FakeHealthDataSource
 import com.gymtracker.app.data.health.HcDailyVitals
@@ -12,6 +15,7 @@ import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.JefitImportRepository
 import com.gymtracker.app.data.repo.LabsRepository
+import com.gymtracker.app.data.repo.MedicalRecordsRepository
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.VitalsRepository
 import com.gymtracker.app.data.repo.WorkoutMetricsRecomputer
@@ -26,10 +30,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [34])
@@ -246,5 +255,100 @@ class GymTrackerDatabaseTest {
         assertTrue(evId > 0L && painId > 0L)
         assertEquals(1, journalRepo.observeEvents().first().size)
         assertEquals(1, journalRepo.observeAllPainLogs().first().size)
+    }
+
+    @Test
+    fun `emr visit, prescriptions, 1-tap stack import and lossless v1 to v2 migration`() = runTest {
+        val prefs = UserPreferencesRepository(context)
+        val scheduler = StackReminderScheduler(context, db.supplementDao(), prefs)
+        val emrRepo = MedicalRecordsRepository(db, db.medicalRecordDao(), db.supplementDao(), scheduler)
+        val today = LocalDate.of(2026, 11, 26)
+
+        val visitId = emrRepo.saveVisitWithPrescriptions(
+            visit = DoctorVisitEntity(
+                visitDate = today,
+                clinicName = "ОН Клінік Одеса",
+                specialty = "ЛОР",
+                diagnosis = "Риносинусит",
+                followUpDate = today.plusDays(7)
+            ),
+            prescriptions = listOf(
+                MedicalPrescriptionEntity(
+                    medicationName = "Аугментин 875 мг",
+                    activeIngredient = "Амоксицилін",
+                    doseAmount = 1.0,
+                    unit = SupplementUnit.CAPSULE,
+                    timesPerDay = 2,
+                    mealRelation = MealRelation.AFTER_MEAL,
+                    durationDays = 7,
+                    startDate = today
+                )
+            ),
+            createCaseTitleIfMissing = "Риносинусит (листопад)"
+        )
+        assertTrue(visitId > 0L)
+        val rx = db.medicalRecordDao().getAllPrescriptionsOnce().first()
+        val suppId = emrRepo.importPrescriptionToStack(rx.id)!!
+        assertTrue(suppId > 0L)
+
+        val suppItem = db.supplementDao().getItemById(suppId)!!
+        assertEquals(SupplementCategory.MEDICATION, suppItem.category)
+        assertEquals(today.plusDays(6), suppItem.endDate)
+        assertEquals(14.0, suppItem.servingsRemaining!!, 0.01)
+        assertEquals(2, db.supplementDao().getSchedulesForItem(suppId).size)
+        // Idempotent second call
+        assertEquals(suppId, emrRepo.importPrescriptionToStack(rx.id))
+
+        // Real SQLite v1 -> v2 schema & data preservation validation using exported 1.json
+        val schemaFile = listOf(
+            File("schemas/com.gymtracker.app.data.db.GymTrackerDatabase/1.json"),
+            File("app/schemas/com.gymtracker.app.data.db.GymTrackerDatabase/1.json")
+        ).first { it.exists() }
+        val rootJson = Json.parseToJsonElement(schemaFile.readText()).jsonObject["database"]!!.jsonObject
+        val v1Entities = rootJson["entities"]!!.jsonArray
+        val dbName = "migration_1_2_test.db"
+        context.deleteDatabase(dbName)
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(1) {
+                    override fun onCreate(db1: SupportSQLiteDatabase) {
+                        for (ent in v1Entities) {
+                            val obj = ent.jsonObject
+                            val tableName = obj["tableName"]!!.jsonPrimitive.content
+                            val createSql = obj["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", tableName)
+                            db1.execSQL(createSql)
+                            obj["indices"]?.jsonArray?.forEach { idx ->
+                                val idxSql = idx.jsonObject["createSql"]!!.jsonPrimitive.content
+                                    .replace("\${TABLE_NAME}", tableName)
+                                db1.execSQL(idxSql)
+                            }
+                        }
+                        db1.execSQL(
+                            "INSERT INTO `workouts` (`id`,`startedAt`,`endedAt`,`routineDayId`,`title`,`source`,`externalId`,`notes`,`tookPreWorkout`,`excludedFromStats`,`isInProgress`,`hcStatus`,`remoteId`,`updatedAt`,`deletedAt`,`syncState`) VALUES (42, 1700000000000, 1700003600000, NULL, 'Chest Day', 'APP', NULL, NULL, 0, 0, 0, 'NOT_ATTEMPTED', 'w-42', 1700003600000, NULL, 'SYNCED')"
+                        )
+                    }
+
+                    override fun onUpgrade(db1: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        helper.writableDatabase.close()
+        helper.close()
+
+        val migratedDb = Room.databaseBuilder(context, GymTrackerDatabase::class.java, dbName)
+            .addMigrations(GymTrackerDatabase.MIGRATION_1_2)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val workouts = migratedDb.workoutDao().getAllWorkoutsOnce()
+            assertEquals(1, workouts.size)
+            assertEquals("Chest Day", workouts.first().title)
+            assertTrue(migratedDb.medicalRecordDao().getAllCasesOnce().isEmpty())
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
     }
 }
