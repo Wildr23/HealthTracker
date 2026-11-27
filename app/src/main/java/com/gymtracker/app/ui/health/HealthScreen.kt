@@ -296,6 +296,7 @@ fun HealthScreen(
                 onOpenAttachment = { path -> viewModel.openAttachment(path) },
                 onDismissLabDraft = viewModel::dismissLabDraft,
                 onSwitchDraftToVisit = viewModel::switchPendingLabDraftToVisit,
+                onEnhanceLabDraftWithGemini = viewModel::enhanceLabDraftWithGeminiVision,
                 onConfirmArchiveImport = { drafts -> viewModel.confirmImportLabArchive(drafts, isUk) },
                 onDismissArchiveImport = viewModel::dismissLabArchiveDrafts
             )
@@ -336,7 +337,8 @@ fun HealthScreen(
                         onBriefCopied = { scope.launch { snackbarHostState.showSnackbar(briefCopiedMsg) } },
                         onEvaluateDraftAlerts = viewModel::evaluateDraftAlerts,
                         onDismissOcrDraft = viewModel::dismissOcrDraft,
-                        onSwitchDraftToLab = viewModel::switchPendingVisitDraftToLab
+                        onSwitchDraftToLab = viewModel::switchPendingVisitDraftToLab,
+                        onEnhanceOcrWithGemini = viewModel::enhanceVisitDraftWithGeminiVision
                     )
                 } else {
                     PainAndJournalTab(
@@ -413,7 +415,6 @@ private fun VitalsReadinessTab(
             val value = when (state.selectedVitalsMetric) {
                 VitalsMetric.SLEEP_HOURS -> v.sleepMinutes?.let { it / 60.0 }
                 VitalsMetric.RESTING_HR -> v.restingHr?.toDouble()
-                VitalsMetric.HRV_MS -> v.hrvMs
                 VitalsMetric.SPO2_PCT -> v.spo2Avg
                 VitalsMetric.WRIST_TEMP_C -> v.wristTempDeltaC
             } ?: return@mapNotNull null
@@ -423,20 +424,17 @@ private fun VitalsReadinessTab(
     val baseline = when (state.selectedVitalsMetric) {
         VitalsMetric.SLEEP_HOURS -> readiness.avgSleep7dMinutes?.let { it / 60.0 }
         VitalsMetric.RESTING_HR -> readiness.baselineRhr14d
-        VitalsMetric.HRV_MS -> readiness.baselineHrv14d
         else -> null
     }
     val unitStr = when (state.selectedVitalsMetric) {
         VitalsMetric.SLEEP_HOURS -> "h"
         VitalsMetric.RESTING_HR -> "bpm"
-        VitalsMetric.HRV_MS -> "ms"
         VitalsMetric.SPO2_PCT -> "%"
         VitalsMetric.WRIST_TEMP_C -> "°C"
     }
     val metricColor = when (state.selectedVitalsMetric) {
         VitalsMetric.SLEEP_HOURS -> ElectricBlue
         VitalsMetric.RESTING_HR -> CoralEnergy
-        VitalsMetric.HRV_MS -> EmeraldRest
         VitalsMetric.SPO2_PCT -> TealAccent
         VitalsMetric.WRIST_TEMP_C -> GoldPr
     }
@@ -578,17 +576,22 @@ private fun VitalsReadinessTab(
                             lineColor = metricColor,
                             unitLabel = unitStr
                         )
+                        if (state.selectedVitalsMetric == VitalsMetric.RESTING_HR && state.isRhrEstimated) {
+                            Text(
+                                text = stringResource(R.string.health_vitals_rhr_estimated_note),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     } else {
                         val hcPerm = state.hcPermState
                         val missingSpecificPerm = hcPerm != null && when (state.selectedVitalsMetric) {
-                            VitalsMetric.HRV_MS -> !hcPerm.hrvReadGranted
                             VitalsMetric.WRIST_TEMP_C -> !hcPerm.skinTempReadGranted && !hcPerm.bodyTempReadGranted
                             else -> !hcPerm.coreReadGranted
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             val noteText = when {
                                 missingSpecificPerm -> stringResource(R.string.health_vitals_perm_missing_note)
-                                state.selectedVitalsMetric == VitalsMetric.HRV_MS -> stringResource(R.string.health_vitals_hrv_ohealth_note)
                                 state.selectedVitalsMetric == VitalsMetric.WRIST_TEMP_C -> stringResource(R.string.health_vitals_temp_ohealth_note)
                                 else -> stringResource(R.string.health_vitals_no_data)
                             }
@@ -659,6 +662,7 @@ private fun LabsAndCheckupTab(
     onOpenAttachment: (String) -> Unit,
     onDismissLabDraft: () -> Unit,
     onSwitchDraftToVisit: () -> Unit,
+    onEnhanceLabDraftWithGemini: () -> Unit = {},
     onConfirmArchiveImport: (List<ParsedLabReportDraft>) -> Unit,
     onDismissArchiveImport: () -> Unit
 ) {
@@ -924,9 +928,11 @@ private fun LabsAndCheckupTab(
             ocrDraft = pendingLabDraft,
             ocrAttachmentPath = state.pendingLabAttachmentPath,
             ocrError = state.pendingOcrError,
+            hasGeminiApiKey = state.hasGeminiApiKey,
             isUk = isUk,
             onImportAttachment = onImportAttachment,
             onScanUri = onScanLabUri,
+            onEnhanceWithGemini = onEnhanceLabDraftWithGemini,
             onSwitchToVisit = if (pendingLabDraft != null && pendingLabDraft.rawText.isNotBlank()) {
                 onSwitchDraftToVisit
             } else null,
@@ -1013,9 +1019,11 @@ private fun LabReportEditorDialog(
     ocrDraft: ParsedLabReportDraft?,
     ocrAttachmentPath: String?,
     ocrError: String?,
+    hasGeminiApiKey: Boolean = false,
     isUk: Boolean,
     onImportAttachment: (Uri, (String) -> Unit) -> Unit,
     onScanUri: (Uri) -> Unit,
+    onEnhanceWithGemini: () -> Unit = {},
     onSwitchToVisit: (() -> Unit)?,
     onDismiss: () -> Unit,
     onSave: (LabReportEntity, List<LabMarkerEntity>) -> Unit
@@ -1181,6 +1189,13 @@ private fun LabReportEditorDialog(
                         text = stringResource(R.string.health_emr_ocr_failed),
                         style = MaterialTheme.typography.bodySmall,
                         color = GoldPr
+                    )
+                }
+
+                if (hasGeminiApiKey && !attachmentPath.isNullOrBlank()) {
+                    AssistChip(
+                        onClick = onEnhanceWithGemini,
+                        label = { Text(stringResource(R.string.health_ocr_gemini_btn)) }
                     )
                 }
 
@@ -2154,7 +2169,6 @@ private fun bodyZoneLabel(zone: BodyZone, isUk: Boolean): String = when (zone) {
 private fun vitalsMetricLabelRes(vm: VitalsMetric): Int = when (vm) {
     VitalsMetric.SLEEP_HOURS -> R.string.health_vitals_sleep
     VitalsMetric.RESTING_HR -> R.string.health_vitals_rhr
-    VitalsMetric.HRV_MS -> R.string.health_vitals_hrv
     VitalsMetric.SPO2_PCT -> R.string.health_vitals_spo2
     VitalsMetric.WRIST_TEMP_C -> R.string.health_vitals_temp
 }

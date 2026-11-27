@@ -232,6 +232,40 @@ class ActiveWorkoutViewModel @Inject constructor(
         }
     }
 
+    fun saveSetAndComplete(
+        workoutExerciseId: Long,
+        exerciseId: Long,
+        set: WorkoutSetEntity,
+        weightKg: Double?,
+        reps: Int?,
+        setType: SetType
+    ) {
+        viewModelScope.launch {
+            if (set.completedAt == null) {
+                val hits = workoutRepository.toggleSetCompleted(
+                    workoutId = workoutId,
+                    workoutExerciseId = workoutExerciseId,
+                    exerciseId = exerciseId,
+                    set = set,
+                    weightKg = weightKg,
+                    reps = reps,
+                    rpe = set.rpe,
+                    setType = setType
+                )
+                val rest = uiState.value.exerciseRestSecMap[exerciseId] ?: uiState.value.defaultRestSec
+                val endMs = System.currentTimeMillis() + rest * 1000L
+                restEndMillis.value = endMs
+                restRemainingSec.value = rest
+                WorkoutTimerService.updateRest(context, endMs)
+                if (hits.isNotEmpty()) {
+                    livePrHits.value = hits
+                }
+            } else {
+                workoutRepository.updateSetValues(set, weightKg, reps, setType, set.rpe)
+            }
+        }
+    }
+
     fun updateCardioSet(set: WorkoutSetEntity, durationSec: Int?, distanceKm: Double?, calories: Double?) {
         viewModelScope.launch {
             val updated = set.copy(

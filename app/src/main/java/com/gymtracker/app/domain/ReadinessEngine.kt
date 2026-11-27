@@ -14,7 +14,6 @@ enum class ReadinessStatus {
 enum class VitalsMetric {
     SLEEP_HOURS,
     RESTING_HR,
-    HRV_MS,
     SPO2_PCT,
     WRIST_TEMP_C
 }
@@ -35,8 +34,6 @@ data class DailyReadinessSnapshot(
     val avgSleep7dMinutes: Int?,
     val latestRhr: Int?,
     val baselineRhr14d: Double?,
-    val latestHrvMs: Double?,
-    val baselineHrv14d: Double?,
     val latestSpo2: Double?,
     val latestTempDeltaC: Double?,
     val signals: List<ReadinessSignal>
@@ -46,7 +43,6 @@ data class DailyReadinessSnapshot(
             if (latestSleepMinutes != null) add(if (isUk) "Сон" else "Sleep")
             if (latestRhr != null) add(if (isUk) "ЧСС спокою" else "Resting HR")
             if (latestSpo2 != null) add("SpO₂")
-            if (latestHrvMs != null) add("HRV")
             if (latestTempDeltaC != null) add(if (isUk) "Температура" else "Temp")
         }
         return if (parts.isEmpty()) {
@@ -68,7 +64,6 @@ object ReadinessEngine {
         val latest = sorted.lastOrNull()
         val latestSleep = sorted.lastOrNull { it.sleepMinutes != null }?.sleepMinutes
         val latestRhr = sorted.lastOrNull { it.restingHr != null }?.restingHr
-        val latestHrv = sorted.lastOrNull { it.hrvMs != null }?.hrvMs
         val latestSpo2 = sorted.lastOrNull { it.spo2Avg != null }?.spo2Avg
         val latestTemp = sorted.lastOrNull { it.wristTempDeltaC != null }?.wristTempDeltaC
 
@@ -77,7 +72,6 @@ object ReadinessEngine {
 
         val priorWindow = if (sorted.size > 1) sorted.dropLast(1).takeLast(14) else emptyList()
         val baselineRhr = priorWindow.mapNotNull { it.restingHr?.toDouble() }.takeIf { it.size >= 3 }?.average()
-        val baselineHrv = priorWindow.mapNotNull { it.hrvMs }.takeIf { it.size >= 3 }?.average()
 
         var score = 82.0
         val signals = mutableListOf<ReadinessSignal>()
@@ -124,23 +118,6 @@ object ReadinessEngine {
                 )
             } else if (diff <= -3.0) {
                 score += 4.0
-            }
-        }
-
-        if (latestHrv != null && baselineHrv != null && baselineHrv > 0.0) {
-            val ratio = latestHrv / baselineHrv
-            if (ratio <= 0.80) {
-                score -= 16.0
-                signals += ReadinessSignal(
-                    id = "hrv_drop",
-                    isWarning = true,
-                    titleUk = "Просадка HRV (${latestHrv.roundToInt()} мс vs ${baselineHrv.roundToInt()})",
-                    titleEn = "Low HRV (${latestHrv.roundToInt()} ms vs ${baselineHrv.roundToInt()})",
-                    detailUk = "Вегетативна система не відновилась на 100% — зменш інтенсивність або зроби легке кардіо.",
-                    detailEn = "Autonomic recovery is suppressed — consider lighter volume or active recovery."
-                )
-            } else if (ratio >= 1.10) {
-                score += 6.0
             }
         }
 
@@ -206,8 +183,6 @@ object ReadinessEngine {
             avgSleep7dMinutes = avgSleep7d,
             latestRhr = latestRhr,
             baselineRhr14d = baselineRhr,
-            latestHrvMs = latestHrv,
-            baselineHrv14d = baselineHrv,
             latestSpo2 = latestSpo2,
             latestTempDeltaC = latestTemp,
             signals = signals

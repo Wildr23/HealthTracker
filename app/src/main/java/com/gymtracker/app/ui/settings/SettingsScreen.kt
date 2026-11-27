@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
@@ -315,6 +316,99 @@ fun SettingsScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+            }
+
+            // Gemini AI Coach (BYOK, encrypted at rest, Zero-PII)
+            item {
+                var apiKeyText by remember(state.prefs.geminiApiKey) {
+                    mutableStateOf(state.prefs.geminiApiKey.orEmpty())
+                }
+                var selectedModel by remember(state.prefs.geminiModel) {
+                    mutableStateOf(state.prefs.geminiModel)
+                }
+                val isGeminiConfigured = !state.prefs.geminiApiKey.isNullOrBlank()
+                val models = listOf("gemini-2.5-flash", "gemini-2.5-pro")
+
+                SectionLabel(stringResource(R.string.settings_ai_section))
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = if (isGeminiConfigured) GoldPr else ElectricBlue
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_ai_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = stringResource(
+                                        if (isGeminiConfigured) R.string.settings_ai_connected
+                                        else R.string.settings_ai_offline
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isGeminiConfigured) EmeraldRest else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(R.string.settings_ai_privacy_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = apiKeyText,
+                            onValueChange = { apiKeyText = it },
+                            label = { Text(stringResource(R.string.settings_ai_key_label)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            models.forEach { m ->
+                                FilterChip(
+                                    selected = selectedModel == m,
+                                    onClick = { selectedModel = m },
+                                    label = { Text(m, maxLines = 1) }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { viewModel.saveGeminiConfig(apiKeyText, selectedModel) },
+                                enabled = apiKeyText.isNotBlank(),
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.action_save), maxLines = 1)
+                            }
+                            if (isGeminiConfigured) {
+                                OutlinedButton(
+                                    onClick = {
+                                        apiKeyText = ""
+                                        viewModel.clearGeminiApiKey()
+                                    },
+                                    shape = RoundedCornerShape(20.dp)
+                                ) {
+                                    Text(stringResource(R.string.settings_ai_clear), maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
             }

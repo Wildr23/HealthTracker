@@ -28,6 +28,14 @@ data class BackfillProgress(
     val noData: Int
 )
 
+data class WorkoutSpo2Summary(
+    val avgPercent: Double,
+    val minPercent: Double,
+    val maxPercent: Double,
+    val sampleCount: Int,
+    val isDayFallback: Boolean
+)
+
 @Singleton
 class HealthSyncRepository @Inject constructor(
     private val database: GymTrackerDatabase,
@@ -49,6 +57,50 @@ class HealthSyncRepository @Inject constructor(
     suspend fun getTodaySummary(date: LocalDate = LocalDate.now()): HcTodaySummary {
         val origin = resolveWatchOrigin()
         return healthDataSource.readTodaySummary(date, origin)
+    }
+
+    suspend fun readWorkoutSpo2(workoutId: Long): WorkoutSpo2Summary? = withContext(Dispatchers.IO) {
+        val permState = healthDataSource.getPermissionState()
+        if (!permState.coreReadGranted) return@withContext null
+        val workout = database.workoutDao().getWorkoutById(workoutId) ?: return@withContext null
+        val origin = resolveWatchOrigin()
+        val wStart = workout.startedAt
+        val wEnd = workout.endedAt ?: wStart.plusSeconds(60 * 60L)
+
+        val windowSamples = healthDataSource.readSpo2Samples(
+            start = wStart.minusSeconds(15 * 60L),
+            end = wEnd.plusSeconds(30 * 60L),
+            originPackage = origin
+        )
+        if (windowSamples.isNotEmpty()) {
+            val pcts = windowSamples.map { it.percent }
+            return@withContext WorkoutSpo2Summary(
+                avgPercent = pcts.average(),
+                minPercent = pcts.min(),
+                maxPercent = pcts.max(),
+                sampleCount = pcts.size,
+                isDayFallback = false
+            )
+        }
+
+        val zone = java.time.ZoneId.systemDefault()
+        val day = wStart.atZone(zone).toLocalDate()
+        val dayStart = day.atStartOfDay(zone).toInstant()
+        val dayEnd = day.plusDays(1).atStartOfDay(zone).toInstant()
+        val daySamples = healthDataSource.readSpo2Samples(
+            start = dayStart.minusSeconds(6 * 3600L),
+            end = dayEnd,
+            originPackage = origin
+        )
+        if (daySamples.isEmpty()) return@withContext null
+        val pcts = daySamples.map { it.percent }
+        WorkoutSpo2Summary(
+            avgPercent = pcts.average(),
+            minPercent = pcts.min(),
+            maxPercent = pcts.max(),
+            sampleCount = pcts.size,
+            isDayFallback = true
+        )
     }
 
     suspend fun listCandidateSessions(workoutId: Long): List<HcSession> = withContext(Dispatchers.IO) {
@@ -100,15 +152,25 @@ class HealthSyncRepository @Inject constructor(
         val wStart = workout.startedAt
         val wEnd = workout.endedAt ?: wStart.plusSeconds(45 * 60L)
 
-        val candidates = healthDataSource.readExerciseSessions(
+        val rawCandidates = healthDataSource.readExerciseSessions(
             start = wStart.minusSeconds(3 * 3600L),
             end = wEnd.plusSeconds(3 * 3600L),
             originPackage = origin
         )
+        val candidates = if (rawCandidates.isNotEmpty() || origin == null) rawCandidates else {
+            healthDataSource.readExerciseSessions(
+                start = wStart.minusSeconds(3 * 3600L),
+                end = wEnd.plusSeconds(3 * 3600L),
+                originPackage = null
+            )
+        }
 
         val rawWinStart = wStart.minusSeconds(60)
         val rawWinEnd = wEnd.plusSeconds(180)
-        val initialHr = healthDataSource.readHeartRateSamples(rawWinStart, rawWinEnd, origin)
+        val rawHr = healthDataSource.readHeartRateSamples(rawWinStart, rawWinEnd, origin)
+        val initialHr = if (rawHr.isNotEmpty() || origin == null) rawHr else {
+            healthDataSource.readHeartRateSamples(rawWinStart, rawWinEnd, null)
+        }
 
         val outcome = if (manualSessionId != null) {
             val chosen = candidates.firstOrNull { it.id == manualSessionId }

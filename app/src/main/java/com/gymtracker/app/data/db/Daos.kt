@@ -709,3 +709,27 @@ interface MedicalRecordDao {
     @Update
     suspend fun updateAllergy(entity: AllergyRecordEntity)
 }
+
+@Dao
+interface PeriodicReportDao {
+    @Query("SELECT * FROM periodic_reports WHERE deletedAt IS NULL ORDER BY createdAt DESC, id DESC")
+    fun observeAll(): Flow<List<PeriodicReportEntity>>
+
+    @Query("SELECT * FROM periodic_reports ORDER BY createdAt DESC, id DESC")
+    suspend fun getAllOnce(): List<PeriodicReportEntity>
+
+    @Query("SELECT * FROM periodic_reports WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): PeriodicReportEntity?
+
+    @Query("SELECT * FROM periodic_reports WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): PeriodicReportEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(entity: PeriodicReportEntity): Long
+
+    @Update
+    suspend fun update(entity: PeriodicReportEntity)
+
+    @Query("UPDATE periodic_reports SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :id")
+    suspend fun softDelete(id: Long, now: Instant)
+}

@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.7.0 — Partial Workout Fix, HR + SpO₂ Summary, Offline Insights & Gemini AI Coach
+- **Partial Workout Completion Fix (`WorkoutSetFilter`, `WorkoutRepository.finishWorkout`, `WorkoutMetricsRecomputer`, `MuscleRecoveryEngine`, `BodyMap`, `ActiveWorkoutScreen`):**
+  - Uncompleted routine placeholder sets (`completedAt == null`) and skipped exercises are now unconditionally pruned on `finishWorkout()` (and defensively filtered via `WorkoutSetFilter.isCompletedForStats` across metrics recomputation, muscle recovery, and anatomical `BodyMap` breakdowns without affecting historical Jefit imports).
+  - Updated `ActiveWorkoutScreen` finish confirmation with completed/total exercises, sets, tonnage, explicit partial-workout discard warning, empty-workout discard protection, and one-tap **Save & Done ✓** in `SetEditBottomSheet`.
+- **Health Connect Strict 3-Metric HR + Post-Workout HR & SpO₂ Summary (`HealthConnectDataSource`, `HealthSyncRepository`, `WorkoutSummaryViewModel`, `WorkoutSummaryScreen`):**
+  - Removed HRV (`HeartRateVariabilityRmssdRecord` / `READ_HEART_RATE_VARIABILITY`) completely; implemented strict `HeartRateRecord` sample & daily `BPM_AVG/MIN/MAX`, `RestingHeartRateRecord` + 5th-percentile night/daily fallback (`~bpm (est.)`), and `ExerciseSessionRecord` window aggregation.
+  - Added `readSpo2Samples` / `readWorkoutSpo2` (`OxygenSaturationRecord`), auto-sync of recent completed workouts on opening `WorkoutSummaryScreen`, and an always-visible **Cardio & Blood Oxygen (`Avg HR`, `Min/Max HR`, `SpO₂ %`, `TRIMP`, HR Chart & Zones)** card.
+- **v1.7.0 Offline Analytics, Periodic Reports & Gemini AI Coach (`TrainingInsightsEngine`, `AiPayloadBuilder`, `GeminiApiClient`, `AiCoachRepository`, `PeriodicReportDao`, `InsightsScreen`, `SettingsScreen`, `HealthViewModel`):**
+  - Built 100% offline `TrainingInsightsEngine` computing weekly/monthly muscle-group volume vs `MEV / MAV / MRV`, `e1RM` progression vs `>=3`-session plateau detection, and cross-module correlations (`Sleep <-> Tonnage`, `RHR <-> Workout HR`, `Pre-workout/Caffeine <-> Performance & Sleep`, `Xiaomi LBM <-> Relative Strength`).
+  - Added `PeriodicReportDao` (zero DB migration, using existing `periodic_reports` v2 table), encrypted BYOK Gemini API key & model settings (`SecureTokenCipher`), strictly zero-PII JSON payload builder, pre-workout briefings, weekly/monthly coach reports, and Level-2 Gemini Vision OCR fallback with mandatory Review Draft.
+- **Verification:** Added `WorkoutPartialCompletionTest`, `TrainingInsightsEngineTest`, and `AiPayloadBuilderTest`.
+
 ## v1.6.7 — Security, Biometric Re-Lock, Theme & Audit Hardening
 - **Security & Data Privacy (`AndroidManifest.xml`, `SecureTokenCipher`, `SupabaseHttpClient`, `UserPreferencesRepository`, `EmrAttachmentStorage`, `LabDocumentTextParser`, `MainActivity`):**
   - Disabled cloud/device backup of sensitive app data (`android:allowBackup="false"`, `data_extraction_rules.xml`, `backup_rules.xml`) and disabled cleartext HTTP (`network_security_config.xml` + `https://` enforcement in `SupabaseHttpClient`).

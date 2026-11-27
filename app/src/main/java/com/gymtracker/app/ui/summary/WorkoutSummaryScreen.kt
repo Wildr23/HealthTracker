@@ -66,9 +66,12 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
+import com.gymtracker.app.data.db.DataSource
 import com.gymtracker.app.data.db.ExerciseType
 import com.gymtracker.app.data.db.HcStatus
+import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.domain.PrEngine
+import com.gymtracker.app.domain.WorkoutSetFilter
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.formatDurationMinSec
 import com.gymtracker.app.ui.common.formatInstantShort
@@ -146,7 +149,17 @@ fun WorkoutSummaryScreen(
     ) { padding ->
         if (wf == null) return@Scaffold
 
-        val orderedExercises = wf.exercises.sortedBy { it.workoutExercise.orderIndex }
+        val orderedExercises = remember(wf) {
+            wf.exercises
+                .sortedBy { it.workoutExercise.orderIndex }
+                .mapNotNull { ex ->
+                    val countedSets = ex.sets
+                        .filter { WorkoutSetFilter.isCompletedForStats(wf.workout, it) }
+                        .sortedBy { it.setIndex }
+                    if (countedSets.isEmpty() && wf.workout.source == DataSource.APP) null
+                    else ex.copy(sets = countedSets)
+                }
+        }
         val setTimes = orderedExercises.flatMap { ex -> ex.sets.mapNotNull { it.completedAt } }
         val blocks = orderedExercises.mapNotNull { ex ->
             val start = ex.blockMetrics?.startTime ?: return@mapNotNull null
@@ -154,8 +167,9 @@ fun WorkoutSummaryScreen(
             ChartExerciseBlock(start, end, ex.exercise.localizedName(isUk))
         }
         val m = wf.metrics
-        val (muscleIntensity, muscleBreakdown) = remember(orderedExercises) {
-            computeWorkoutMuscleBreakdown(orderedExercises)
+        val onlyCompletedMuscles = wf.workout.source == DataSource.APP || wf.workout.isInProgress
+        val (muscleIntensity, muscleBreakdown) = remember(orderedExercises, onlyCompletedMuscles) {
+            computeWorkoutMuscleBreakdown(orderedExercises, onlyCompleted = onlyCompletedMuscles)
         }
         val startTimeStr = remember(wf.workout.startedAt) {
             DateTimeFormatter.ofPattern("HH:mm").format(wf.workout.startedAt.atZone(ZoneId.systemDefault()))
@@ -388,13 +402,18 @@ fun WorkoutSummaryScreen(
                 }
             }
 
-            // Heart Rate Chart + Zones Card
-            if (state.hrSamples.isNotEmpty() || m?.avgHr != null) {
-                item {
-                    ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+            // Heart Rate, Zones & Blood Oxygen (SpO2) Card
+            item {
+                val spo2 = state.spo2Summary
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Favorite, contentDescription = null, tint = CoralEnergy)
@@ -404,54 +423,77 @@ fun WorkoutSummaryScreen(
                                     style = MaterialTheme.typography.titleMedium
                                 )
                             }
-                            if (m != null) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                            if (state.hrSamples.isEmpty() && m?.avgHr == null && spo2 == null && !state.isSyncingHc) {
+                                TextButton(
+                                    onClick = { viewModel.refreshWatchSync() },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    StatCol(stringResource(R.string.summary_avg_hr), m.avgHr?.let { "$it bpm" } ?: "—")
-                                    StatCol(stringResource(R.string.summary_max_hr), m.maxHr?.let { "$it bpm" } ?: "—")
-                                    StatCol(stringResource(R.string.summary_trimp), String.format(Locale.US, "%.1f", m.edwardsTrimp))
+                                    Text(stringResource(R.string.action_refresh))
                                 }
                             }
-                            if (state.hrSamples.isNotEmpty()) {
-                                WorkoutHrChart(
-                                    samples = state.hrSamples,
-                                    setTimes = setTimes,
-                                    blocks = blocks,
-                                    hrMax = state.hrMax
-                                )
-                            }
-                            if (m != null && m.zoneSeconds.sum() > 0) {
-                                val totalZ = m.zoneSeconds.sum().toFloat()
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(10.dp)
-                                        .clip(RoundedCornerShape(5.dp))
-                                ) {
-                                    m.zoneSeconds.forEachIndexed { idx, sec ->
-                                        if (sec > 0) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(sec / totalZ)
-                                                    .height(10.dp)
-                                                    .background(HrZoneColors[idx])
-                                            )
-                                        }
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    m.zoneSeconds.forEachIndexed { idx, sec ->
-                                        Text(
-                                            text = "Z${idx + 1}:${sec / 60}m",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = HrZoneColors[idx]
+                        }
+
+                        val hrRangeValue = when {
+                            m?.minHr != null && m.maxHr != null -> "${m.minHr}–${m.maxHr}"
+                            m?.maxHr != null -> "${m.maxHr} bpm"
+                            else -> "—"
+                        }
+                        val spo2Text = spo2?.let { s ->
+                            val avgPct = s.avgPercent.roundToInt()
+                            if (s.isDayFallback) "$avgPct% (${stringResource(R.string.summary_spo2_day_tag)})"
+                            else "$avgPct%"
+                        } ?: "—"
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            StatCol(stringResource(R.string.summary_avg_hr), m?.avgHr?.let { "$it bpm" } ?: "—")
+                            StatCol(stringResource(R.string.summary_hr_min_max), hrRangeValue)
+                            StatCol(stringResource(R.string.today_spo2), spo2Text)
+                            StatCol(
+                                stringResource(R.string.summary_trimp),
+                                if ((m?.edwardsTrimp ?: 0.0) > 0.0) String.format(Locale.US, "%.1f", m!!.edwardsTrimp) else "—"
+                            )
+                        }
+
+                        if (state.hrSamples.isNotEmpty()) {
+                            WorkoutHrChart(
+                                samples = state.hrSamples,
+                                setTimes = setTimes,
+                                blocks = blocks,
+                                hrMax = state.hrMax
+                            )
+                        }
+                        if (m != null && m.zoneSeconds.sum() > 0) {
+                            val totalZ = m.zoneSeconds.sum().toFloat()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(10.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                            ) {
+                                m.zoneSeconds.forEachIndexed { idx, sec ->
+                                    if (sec > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(sec / totalZ)
+                                                .height(10.dp)
+                                                .background(HrZoneColors[idx])
                                         )
                                     }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                m.zoneSeconds.forEachIndexed { idx, sec ->
+                                    Text(
+                                        text = "Z${idx + 1}:${sec / 60}m",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = HrZoneColors[idx]
+                                    )
                                 }
                             }
                         }
@@ -472,6 +514,10 @@ fun WorkoutSummaryScreen(
                 val block = exWithSets.blockMetrics
                 val sortedSets = exWithSets.sets.sortedBy { it.setIndex }
                 val bestE1rm = sortedSets.mapNotNull { state.setMetricsById[it.id]?.e1rmEpley }.maxOrNull()
+                val exWorkSets = sortedSets.count { it.setType != SetType.WARMUP }
+                val exVolumeKg = sortedSets
+                    .filter { it.setType != SetType.WARMUP }
+                    .sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
 
                 val curSuperset = exWithSets.workoutExercise.supersetGroup ?: state.inferredSupersetsByExId[ex.id]
                 val nextItem = orderedExercises.getOrNull(exIdx + 1)
@@ -503,11 +549,20 @@ fun WorkoutSummaryScreen(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                block?.maxHr?.let { maxB ->
+                                val subParts = buildList {
+                                    if (ex.type != ExerciseType.CARDIO && exWorkSets > 0) {
+                                        val volPart = if (exVolumeKg > 0.0) " • ${exVolumeKg.roundToInt()} ${stringResource(R.string.unit_kg)}" else ""
+                                        add("$exWorkSets ${stringResource(R.string.summary_sets_short)}$volPart")
+                                    }
+                                    block?.maxHr?.let { maxB ->
+                                        add("♥ ${block.avgHr ?: "—"}/$maxB bpm")
+                                    }
+                                }
+                                if (subParts.isNotEmpty()) {
                                     Text(
-                                        text = "♥ ${block.avgHr ?: "—"}/$maxB bpm",
+                                        text = subParts.joinToString(" • "),
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = CoralEnergy
+                                        color = if (block?.maxHr != null) CoralEnergy else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }

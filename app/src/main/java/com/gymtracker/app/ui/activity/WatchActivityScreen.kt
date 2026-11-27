@@ -346,8 +346,11 @@ private fun WatchSessionRowCard(session: CachedWatchActivity) {
                         )
                     }
                     session.avgHr?.let { hr ->
+                        val minPart = session.minHr?.let { min ->
+                            session.maxHr?.let { max -> " ($min–$max)" } ?: " (min $min)"
+                        } ?: session.maxHr?.let { "/$it" }.orEmpty()
                         ScaleBadgePill(
-                            text = "♥ $hr${session.maxHr?.let { "/$it" }.orEmpty()}",
+                            text = "♥ $hr$minPart",
                             color = GoldPr
                         )
                     }

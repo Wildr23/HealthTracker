@@ -17,14 +17,13 @@ class ReadinessEngineTest {
     }
 
     @Test
-    fun `peak sleep and strong HRV produce PEAK readiness`() {
+    fun `peak sleep and lower resting HR produce PEAK readiness`() {
         val baseDate = LocalDate.of(2026, 11, 1)
         val rows = (0..6).map { offset ->
             DailyVitalsEntity(
                 date = baseDate.plusDays(offset.toLong()),
                 sleepMinutes = 470,
                 restingHr = if (offset == 6) 50 else 54,
-                hrvMs = if (offset == 6) 68.0 else 55.0,
                 spo2Avg = 98.0,
                 wristTempDeltaC = 0.0
             )
@@ -36,14 +35,13 @@ class ReadinessEngineTest {
     }
 
     @Test
-    fun `elevated resting HR, HRV drop, temp spike and low sleep flag early illness and LOW readiness`() {
+    fun `elevated resting HR, temp spike and low sleep flag early illness and LOW readiness`() {
         val baseDate = LocalDate.of(2026, 11, 1)
         val baseline = (0..4).map { offset ->
             DailyVitalsEntity(
                 date = baseDate.plusDays(offset.toLong()),
                 sleepMinutes = 460,
                 restingHr = 54,
-                hrvMs = 60.0,
                 spo2Avg = 98.0,
                 wristTempDeltaC = 0.0
             )
@@ -52,7 +50,6 @@ class ReadinessEngineTest {
             date = baseDate.plusDays(5),
             sleepMinutes = 310,
             restingHr = 64,
-            hrvMs = 38.0,
             spo2Avg = 94.0,
             wristTempDeltaC = 0.7
         )
@@ -62,7 +59,6 @@ class ReadinessEngineTest {
         val ids = snap.signals.map { it.id }.toSet()
         assertTrue("sleep_low" in ids)
         assertTrue("rhr_elevated" in ids)
-        assertTrue("hrv_drop" in ids)
         assertTrue("temp_spike" in ids)
         assertTrue("spo2_low" in ids)
     }
@@ -72,8 +68,7 @@ class ReadinessEngineTest {
         val row = DailyVitalsEntity(
             date = LocalDate.of(2026, 11, 20),
             sleepMinutes = 430,
-            restingHr = 56,
-            hrvMs = 52.0
+            restingHr = 56
         )
         val snap = ReadinessEngine.computeReadiness(listOf(row), hasActiveIllness = true)
         assertTrue(snap.signals.any { it.id == "active_illness" && it.isWarning })

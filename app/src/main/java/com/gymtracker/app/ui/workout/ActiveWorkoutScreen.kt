@@ -477,6 +477,17 @@ fun ActiveWorkoutScreen(
                 viewModel.updateSetDraft(set, w, r, st, set.rpe)
                 editingSetTarget = null
             },
+            onSaveAndDone = { w, r, st ->
+                viewModel.saveSetAndComplete(
+                    workoutExerciseId = exItem.workoutExercise.id,
+                    exerciseId = exItem.exercise.id,
+                    set = set,
+                    weightKg = w,
+                    reps = r,
+                    setType = st
+                )
+                editingSetTarget = null
+            },
             onOpenPlates = { w ->
                 editingSetTarget = null
                 viewModel.showPlateCalculator(w)
@@ -610,20 +621,64 @@ fun ActiveWorkoutScreen(
     }
 
     if (showFinishDialog) {
-        AlertDialog(
-            onDismissRequest = { showFinishDialog = false },
-            title = { Text(stringResource(R.string.workout_finish_confirm_title)) },
-            text = { Text(stringResource(R.string.workout_finish_confirm_body)) },
-            confirmButton = {
-                Button(onClick = {
-                    showFinishDialog = false
-                    viewModel.finishWorkout(onWorkoutFinished)
-                }) { Text(stringResource(R.string.action_finish)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showFinishDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+        val completedSetsCount = orderedExercises.sumOf { ex ->
+            ex.sets.count { it.deletedAt == null && it.completedAt != null }
+        }
+        val totalSetsCount = orderedExercises.sumOf { ex ->
+            ex.sets.count { it.deletedAt == null }
+        }
+        val completedExercisesCount = orderedExercises.count { ex ->
+            ex.sets.any { it.deletedAt == null && it.completedAt != null }
+        }
+        val totalExercisesCount = orderedExercises.size
+
+        if (completedSetsCount == 0) {
+            AlertDialog(
+                onDismissRequest = { showFinishDialog = false },
+                title = { Text(stringResource(R.string.workout_finish_empty_title)) },
+                text = { Text(stringResource(R.string.workout_finish_empty_body)) },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showFinishDialog = false
+                            viewModel.discardWorkout(onNavigateBack)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    ) { Text(stringResource(R.string.action_delete)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showFinishDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+                }
+            )
+        } else {
+            val statsSummary = stringResource(
+                R.string.workout_finish_stats_summary,
+                completedExercisesCount,
+                totalExercisesCount,
+                completedSetsCount,
+                totalSetsCount,
+                completedVolume.roundToInt()
+            )
+            val bodyText = if (completedSetsCount < totalSetsCount) {
+                "$statsSummary\n\n${stringResource(R.string.workout_finish_partial_note)}"
+            } else {
+                statsSummary
             }
-        )
+            AlertDialog(
+                onDismissRequest = { showFinishDialog = false },
+                title = { Text(stringResource(R.string.workout_finish_confirm_title)) },
+                text = { Text(bodyText) },
+                confirmButton = {
+                    Button(onClick = {
+                        showFinishDialog = false
+                        viewModel.finishWorkout(onWorkoutFinished)
+                    }) { Text(stringResource(R.string.action_finish)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showFinishDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+                }
+            )
+        }
     }
 
     if (showDiscardDialog) {
@@ -1148,6 +1203,7 @@ private fun SetEditBottomSheet(
     isBodyweight: Boolean,
     set: WorkoutSetEntity,
     onSave: (Double?, Int?, SetType) -> Unit,
+    onSaveAndDone: (Double?, Int?, SetType) -> Unit,
     onOpenPlates: (Double) -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit
@@ -1252,15 +1308,42 @@ private fun SetEditBottomSheet(
                 }
                 Button(
                     onClick = {
+                        val w = weightText.replace(',', '.').toDoubleOrNull()
+                        val r = repsText.toIntOrNull()
+                        if (set.completedAt == null) {
+                            onSaveAndDone(w, r, setType)
+                        } else {
+                            onSave(w, r, setType)
+                        }
+                    },
+                    colors = if (set.completedAt == null) {
+                        ButtonDefaults.buttonColors(containerColor = EmeraldRest)
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
+                    modifier = Modifier.weight(1f).height(48.dp)
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (set.completedAt == null) R.string.active_save_and_done else R.string.action_save
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+            if (set.completedAt == null) {
+                TextButton(
+                    onClick = {
                         onSave(
                             weightText.replace(',', '.').toDoubleOrNull(),
                             repsText.toIntOrNull(),
                             setType
                         )
                     },
-                    modifier = Modifier.weight(1f).height(48.dp)
+                    modifier = Modifier.align(Alignment.End)
                 ) {
-                    Text(stringResource(R.string.action_save), fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.active_save_draft_only))
                 }
             }
             Spacer(Modifier.height(16.dp))

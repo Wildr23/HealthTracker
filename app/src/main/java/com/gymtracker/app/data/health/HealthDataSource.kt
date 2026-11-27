@@ -18,7 +18,6 @@ data class HcPermissionState(
     val backgroundGranted: Boolean,
     val backgroundSupported: Boolean,
     val distanceReadGranted: Boolean = false,
-    val hrvReadGranted: Boolean = false,
     val skinTempReadGranted: Boolean = false,
     val bodyTempReadGranted: Boolean = false,
     val scaleWriteGranted: Boolean = false
@@ -57,6 +56,11 @@ data class HcHrSample(
     val bpm: Int
 )
 
+data class HcSpo2Sample(
+    val time: Instant,
+    val percent: Double
+)
+
 data class HcCalorieSlice(
     val startTime: Instant,
     val endTime: Instant,
@@ -73,6 +77,10 @@ data class HcTodaySummary(
     val sleepMinutes: Long?,
     val latestSpo2Percent: Double?,
     val latestRestingHr: Int?,
+    val isRestingHrEstimated: Boolean = false,
+    val dailyHrAvg: Int? = null,
+    val dailyHrMin: Int? = null,
+    val dailyHrMax: Int? = null,
     val latestWeightKg: Double?
 )
 
@@ -88,7 +96,7 @@ data class HcDailyVitals(
     val date: LocalDate,
     val sleepMinutes: Int?,
     val restingHr: Int?,
-    val hrvMs: Double?,
+    val isRestingHrEstimated: Boolean = false,
     val spo2Avg: Double?,
     val wristTempDeltaC: Double?,
     val steps: Int?,
@@ -107,6 +115,7 @@ data class HcWatchActivity(
     val activeKcal: Double?,
     val totalKcal: Double?,
     val avgHr: Int?,
+    val minHr: Int? = null,
     val maxHr: Int?,
     val steps: Long?
 )
@@ -119,6 +128,7 @@ interface HealthDataSource {
     suspend fun discoverOrigins(daysBack: Long = 30): List<HcOriginInfo>
     suspend fun readExerciseSessions(start: Instant, end: Instant, originPackage: String?): List<HcSession>
     suspend fun readHeartRateSamples(start: Instant, end: Instant, originPackage: String?): List<HcHrSample>
+    suspend fun readSpo2Samples(start: Instant, end: Instant, originPackage: String?): List<HcSpo2Sample> = emptyList()
     suspend fun readCalorieBuckets(start: Instant, end: Instant, originPackage: String?): List<HcCalorieSlice>
     suspend fun readTodaySummary(date: LocalDate, originPackage: String?): HcTodaySummary
     suspend fun readDailyActivityHistory(days: Int = 30, originPackage: String?): List<HcDailyActivity>

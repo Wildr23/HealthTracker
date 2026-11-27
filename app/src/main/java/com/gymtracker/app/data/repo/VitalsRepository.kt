@@ -7,6 +7,9 @@ import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
@@ -19,6 +22,8 @@ class VitalsRepository @Inject constructor(
     private val healthDataSource: HealthDataSource,
     private val prefsRepo: UserPreferencesRepository
 ) {
+    private val _estimatedRhrDates = MutableStateFlow<Set<LocalDate>>(emptySet())
+    val estimatedRhrDates: StateFlow<Set<LocalDate>> = _estimatedRhrDates.asStateFlow()
 
     fun observeVitals(days: Int = 90): Flow<List<DailyVitalsEntity>> {
         val fromDate = LocalDate.now().minusDays((days - 1).coerceAtLeast(0).toLong())
@@ -32,13 +37,16 @@ class VitalsRepository @Inject constructor(
     suspend fun syncFromHealthConnect(days: Int = 60): Int = withContext(Dispatchers.IO) {
         val prefs = prefsRepo.getOnce()
         val records = healthDataSource.readDailyVitalsHistory(days, prefs.watchSourcePackage)
+        _estimatedRhrDates.value = records
+            .filter { it.isRestingHrEstimated && it.restingHr != null }
+            .map { it.date }
+            .toSet()
         var syncedCount = 0
         val now = Instant.now()
 
         for (item in records) {
             val hasAnyData = item.sleepMinutes != null ||
                 item.restingHr != null ||
-                item.hrvMs != null ||
                 item.spo2Avg != null ||
                 item.wristTempDeltaC != null ||
                 (item.steps ?: 0) > 0 ||
@@ -52,7 +60,6 @@ class VitalsRepository @Inject constructor(
                         date = item.date,
                         sleepMinutes = item.sleepMinutes,
                         restingHr = item.restingHr,
-                        hrvMs = item.hrvMs,
                         spo2Avg = item.spo2Avg,
                         wristTempDeltaC = item.wristTempDeltaC,
                         steps = item.steps,
@@ -65,7 +72,6 @@ class VitalsRepository @Inject constructor(
             } else {
                 val mergedSleep = item.sleepMinutes ?: existing.sleepMinutes
                 val mergedRhr = item.restingHr ?: existing.restingHr
-                val mergedHrv = item.hrvMs ?: existing.hrvMs
                 val mergedSpo2 = item.spo2Avg ?: existing.spo2Avg
                 val mergedTemp = item.wristTempDeltaC ?: existing.wristTempDeltaC
                 val mergedSteps = item.steps?.takeIf { it > 0 } ?: existing.steps
@@ -73,7 +79,6 @@ class VitalsRepository @Inject constructor(
 
                 val changed = mergedSleep != existing.sleepMinutes ||
                     mergedRhr != existing.restingHr ||
-                    mergedHrv != existing.hrvMs ||
                     mergedSpo2 != existing.spo2Avg ||
                     mergedTemp != existing.wristTempDeltaC ||
                     mergedSteps != existing.steps ||
@@ -85,7 +90,6 @@ class VitalsRepository @Inject constructor(
                         existing.copy(
                             sleepMinutes = mergedSleep,
                             restingHr = mergedRhr,
-                            hrvMs = mergedHrv,
                             spo2Avg = mergedSpo2,
                             wristTempDeltaC = mergedTemp,
                             steps = mergedSteps,

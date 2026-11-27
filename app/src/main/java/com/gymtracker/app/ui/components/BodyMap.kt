@@ -134,7 +134,8 @@ fun muscleIntensityForExercise(exercise: ExerciseEntity): Map<Muscle, Float> {
 }
 
 fun computeWorkoutMuscleBreakdown(
-    exercises: List<WorkoutExerciseWithSets>
+    exercises: List<WorkoutExerciseWithSets>,
+    onlyCompleted: Boolean = false
 ): Pair<Map<Muscle, Float>, List<MuscleBreakdownItem>> {
     val weights = mutableMapOf<Muscle, Double>()
     val setCounts = mutableMapOf<Muscle, Int>()
@@ -142,7 +143,11 @@ fun computeWorkoutMuscleBreakdown(
 
     for (item in exercises) {
         if (item.exercise.type == ExerciseType.CARDIO || item.exercise.primaryMuscle == Muscle.CARDIO) continue
-        val workSets = item.sets.filter { it.setType != SetType.WARMUP }
+        val workSets = item.sets.filter {
+            it.setType != SetType.WARMUP &&
+                it.deletedAt == null &&
+                (!onlyCompleted || it.completedAt != null)
+        }
         val count = workSets.size
         if (count == 0) continue
 

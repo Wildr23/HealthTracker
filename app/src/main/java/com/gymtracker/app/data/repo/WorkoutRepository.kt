@@ -295,24 +295,50 @@ class WorkoutRepository @Inject constructor(
     suspend fun finishWorkout(workoutId: Long): Long = withContext(Dispatchers.IO) {
         val full = database.workoutDao().getWorkoutFullOnce(workoutId) ?: return@withContext workoutId
         val now = Instant.now()
-        val hasAnyCompleted = full.exercises.any { ex -> ex.sets.any { it.completedAt != null } }
+        val hasAnyCompleted = full.exercises.any { ex ->
+            ex.sets.any { it.deletedAt == null && it.completedAt != null }
+        }
 
         database.withTransaction {
-            // Remove uncompleted placeholder sets if user completed at least one set; otherwise keep workout cleanly
-            if (hasAnyCompleted) {
-                for (ex in full.exercises) {
-                    val uncompleted = ex.sets.filter { it.completedAt == null }
-                    uncompleted.forEach { database.workoutDao().deleteWorkoutSetById(it.id) }
-                    if (ex.sets.all { it.completedAt == null }) {
-                        database.workoutDao().deleteWorkoutExerciseById(ex.workoutExercise.id)
+            var nextExOrder = 0
+            for (ex in full.exercises.sortedBy { it.workoutExercise.orderIndex }) {
+                val uncompleted = ex.sets.filter { it.completedAt == null }
+                uncompleted.forEach { database.workoutDao().deleteWorkoutSetById(it.id) }
+                val completedSets = ex.sets
+                    .filter { it.deletedAt == null && it.completedAt != null }
+                    .sortedBy { it.setIndex }
+                if (completedSets.isEmpty()) {
+                    database.workoutDao().deleteWorkoutExerciseById(ex.workoutExercise.id)
+                } else {
+                    if (ex.workoutExercise.orderIndex != nextExOrder) {
+                        database.workoutDao().updateWorkoutExercise(
+                            ex.workoutExercise.copy(
+                                orderIndex = nextExOrder,
+                                updatedAt = now,
+                                syncState = SyncState.PENDING_UPLOAD
+                            )
+                        )
                     }
+                    completedSets.forEachIndexed { idx, s ->
+                        if (s.setIndex != idx) {
+                            database.workoutDao().updateWorkoutSet(
+                                s.copy(
+                                    setIndex = idx,
+                                    updatedAt = now,
+                                    syncState = SyncState.PENDING_UPLOAD
+                                )
+                            )
+                        }
+                    }
+                    nextExOrder++
                 }
             }
             database.workoutDao().updateWorkout(
                 full.workout.copy(
                     endedAt = now,
                     isInProgress = false,
-                    hcStatus = HcStatus.PENDING,
+                    excludedFromStats = !hasAnyCompleted || full.workout.excludedFromStats,
+                    hcStatus = if (hasAnyCompleted) HcStatus.PENDING else HcStatus.NOT_ATTEMPTED,
                     updatedAt = now,
                     syncState = SyncState.PENDING_UPLOAD
                 )
@@ -320,7 +346,9 @@ class WorkoutRepository @Inject constructor(
         }
 
         metricsRecomputer.recompute(workoutId)
-        MergeWorker.enqueueForWorkout(context, workoutId, initialDelayMinutes = 2)
+        if (hasAnyCompleted) {
+            MergeWorker.enqueueForWorkout(context, workoutId, initialDelayMinutes = 2)
+        }
         workoutId
     }
 

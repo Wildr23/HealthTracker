@@ -411,14 +411,13 @@ object MuscleRecoveryEngine {
     ): WorkoutDoseAccum {
         val groupMap = mutableMapOf<RecoveryMuscleGroup, GroupAccum>()
         val subMap = mutableMapOf<Muscle, Double>()
-        val inProgress = wf.workout.isInProgress
 
         for (we in wf.exercises) {
             val ex = we.exercise
             if (ex.type == ExerciseType.CARDIO || ex.primaryMuscle == Muscle.CARDIO) continue
 
             val workSets = we.sets.filter {
-                it.setType != SetType.WARMUP && (!inProgress || it.completedAt != null)
+                it.setType != SetType.WARMUP && WorkoutSetFilter.isCompletedForStats(wf.workout, it)
             }
             if (workSets.isEmpty()) continue
 
@@ -506,7 +505,7 @@ object MuscleRecoveryEngine {
             for (we in wf.exercises) {
                 if (we.exercise.type != ExerciseType.WEIGHTED) continue
                 for (s in we.sets) {
-                    if (s.setType == SetType.WARMUP) continue
+                    if (s.setType == SetType.WARMUP || !WorkoutSetFilter.isCompletedForStats(wf.workout, s)) continue
                     val w = s.weightKg ?: continue
                     val r = s.reps ?: continue
                     if (w <= 0.0 || r !in 1..15) continue

@@ -189,7 +189,8 @@ fun EmrMedicalCardContent(
     onBriefCopied: () -> Unit,
     onEvaluateDraftAlerts: (String, String?) -> List<MedicalSafetyAlert>,
     onDismissOcrDraft: () -> Unit,
-    onSwitchDraftToLab: () -> Unit = {}
+    onSwitchDraftToLab: () -> Unit = {},
+    onEnhanceOcrWithGemini: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showAddAllergyDialog by remember { mutableStateOf(false) }
@@ -667,9 +668,11 @@ fun EmrMedicalCardContent(
             initialDraft = ocrDraft,
             initialAttachmentPath = state.pendingOcrAttachmentPath,
             ocrError = state.pendingOcrError,
+            hasGeminiApiKey = state.hasGeminiApiKey,
             isUk = isUk,
             onImportAttachment = onImportAttachment,
             onEvaluateAlerts = onEvaluateDraftAlerts,
+            onEnhanceWithGemini = onEnhanceOcrWithGemini,
             onSwitchToLab = if (ocrDraft != null && ocrDraft.rawText.isNotBlank()) {
                 {
                     showManualVisitSheet = false
@@ -737,9 +740,11 @@ private fun VisitEditorDialog(
     initialDraft: ParsedVisitDraft?,
     initialAttachmentPath: String?,
     ocrError: String?,
+    hasGeminiApiKey: Boolean = false,
     isUk: Boolean,
     onImportAttachment: (Uri, (String) -> Unit) -> Unit,
     onEvaluateAlerts: (String, String?) -> List<MedicalSafetyAlert>,
+    onEnhanceWithGemini: () -> Unit = {},
     onSwitchToLab: (() -> Unit)?,
     onDismiss: () -> Unit,
     onSave: (DoctorVisitEntity, List<MedicalPrescriptionEntity>, String?) -> Unit
@@ -864,6 +869,13 @@ private fun VisitEditorDialog(
                         text = stringResource(R.string.health_emr_ocr_failed),
                         style = MaterialTheme.typography.bodySmall,
                         color = GoldPr
+                    )
+                }
+
+                if (hasGeminiApiKey && !attachedPaths.isEmpty()) {
+                    AssistChip(
+                        onClick = onEnhanceWithGemini,
+                        label = { Text(stringResource(R.string.health_ocr_gemini_btn)) }
                     )
                 }
 

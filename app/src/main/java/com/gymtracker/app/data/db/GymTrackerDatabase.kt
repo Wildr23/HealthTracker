@@ -52,6 +52,7 @@ abstract class GymTrackerDatabase : RoomDatabase() {
     abstract fun labDao(): LabDao
     abstract fun healthJournalDao(): HealthJournalDao
     abstract fun medicalRecordDao(): MedicalRecordDao
+    abstract fun periodicReportDao(): PeriodicReportDao
 
     companion object {
         /** Lossless additive migration from v1 to v2 adding EMR tables & finite course endDate. */

@@ -207,7 +207,12 @@ fun GymTrackerApp(
             composable(Routes.XIAOMI_SCALE) {
                 XiaomiScaleScreen(onBack = { navController.popBackStack() })
             }
-            composable(Routes.INSIGHTS) { InsightsScreen() }
+            composable(Routes.INSIGHTS) {
+                InsightsScreen(
+                    onOpenExerciseDetail = { exId -> navController.navigate(Routes.exerciseDetail(exId)) },
+                    onOpenSettings = { navController.navigate(Routes.SETTINGS) }
+                )
+            }
             composable(Routes.SETTINGS) {
                 SettingsScreen(
                     onBack = { navController.popBackStack() },

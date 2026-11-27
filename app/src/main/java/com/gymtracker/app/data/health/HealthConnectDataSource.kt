@@ -14,7 +14,6 @@ import androidx.health.connect.client.records.BoneMassRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
-import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
@@ -62,7 +61,6 @@ class HealthConnectDataSource @Inject constructor(
         HealthPermission.getReadPermission(ExerciseSessionRecord::class),
         HealthPermission.getReadPermission(HeartRateRecord::class),
         HealthPermission.getReadPermission(RestingHeartRateRecord::class),
-        HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class),
         HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
         HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
         HealthPermission.getReadPermission(StepsRecord::class),
@@ -100,6 +98,7 @@ class HealthConnectDataSource @Inject constructor(
         }
         val client = if (status == HcSdkAvailability.AVAILABLE) HealthConnectClient.getOrCreate(context) else null
         if (client == null) {
+            Log.w(TAG, "HealthConnect SDK unavailable: status=$status")
             return@withContext HcPermissionState(
                 sdkAvailability = status,
                 coreReadGranted = false,
@@ -110,7 +109,10 @@ class HealthConnectDataSource @Inject constructor(
             )
         }
 
-        val granted = runCatching { client.permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
+        val granted = runCatching { client.permissionController.getGrantedPermissions() }
+            .onFailure { Log.w(TAG, "getGrantedPermissions failed", it) }
+            .getOrDefault(emptySet())
+        Log.i(TAG, "HC granted permissions (${granted.size}): ${granted.sorted()}")
         val essential = setOf(
             HealthPermission.getReadPermission(ExerciseSessionRecord::class),
             HealthPermission.getReadPermission(HeartRateRecord::class),
@@ -133,7 +135,6 @@ class HealthConnectDataSource @Inject constructor(
             backgroundGranted = HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND in granted,
             backgroundSupported = bgSupported,
             distanceReadGranted = HealthPermission.getReadPermission(DistanceRecord::class) in granted,
-            hrvReadGranted = HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class) in granted,
             skinTempReadGranted = HealthPermission.getReadPermission(SkinTemperatureRecord::class) in granted,
             bodyTempReadGranted = HealthPermission.getReadPermission(BodyTemperatureRecord::class) in granted,
             scaleWriteGranted = HealthPermission.getWritePermission(WeightRecord::class) in granted
@@ -274,19 +275,24 @@ class HealthConnectDataSource @Inject constructor(
         val client = clientOrNull() ?: return@withContext emptyList()
         val filter = originPackage?.let { setOf(DataOrigin(it)) } ?: emptySet()
         runCatching {
-            readPaged(client, ExerciseSessionRecord::class, start, end, filter)
+            val raw = readPaged(client, ExerciseSessionRecord::class, start, end, filter)
                 .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
-                .map { rec ->
-                    HcSession(
-                        id = rec.metadata.id,
-                        startTime = rec.startTime,
-                        endTime = rec.endTime,
-                        title = rec.title,
-                        exerciseTypeName = exerciseTypeLabel(rec.exerciseType),
-                        originPackage = rec.metadata.dataOrigin.packageName
-                    )
-                }
-        }.getOrDefault(emptyList())
+            val resolved = if (raw.isNotEmpty() || filter.isEmpty()) raw else {
+                readPaged(client, ExerciseSessionRecord::class, start, end, emptySet())
+                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            }
+            Log.i(TAG, "readExerciseSessions: count=${resolved.size} (originFilter=${originPackage ?: "ALL"})")
+            resolved.map { rec ->
+                HcSession(
+                    id = rec.metadata.id,
+                    startTime = rec.startTime,
+                    endTime = rec.endTime,
+                    title = rec.title,
+                    exerciseTypeName = exerciseTypeLabel(rec.exerciseType),
+                    originPackage = rec.metadata.dataOrigin.packageName
+                )
+            }
+        }.onFailure { Log.w(TAG, "readExerciseSessions failed", it) }.getOrDefault(emptyList())
     }
 
     override suspend fun readHeartRateSamples(
@@ -297,8 +303,13 @@ class HealthConnectDataSource @Inject constructor(
         val client = clientOrNull() ?: return@withContext emptyList()
         val filter = originPackage?.let { setOf(DataOrigin(it)) } ?: emptySet()
         runCatching {
-            readPaged(client, HeartRateRecord::class, start, end, filter)
+            val raw = readPaged(client, HeartRateRecord::class, start, end, filter)
                 .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            val resolved = if (raw.isNotEmpty() || filter.isEmpty()) raw else {
+                readPaged(client, HeartRateRecord::class, start, end, emptySet())
+                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            }
+            val samples = resolved
                 .flatMap { rec ->
                     rec.samples.map { s ->
                         HcHrSample(time = s.time, bpm = s.beatsPerMinute.toInt())
@@ -307,7 +318,33 @@ class HealthConnectDataSource @Inject constructor(
                 .filter { !it.time.isBefore(start) && !it.time.isAfter(end) }
                 .sortedBy { it.time }
                 .distinctBy { it.time }
-        }.getOrDefault(emptyList())
+            Log.i(TAG, "readHeartRateSamples: records=${resolved.size}, samples=${samples.size} (originFilter=${originPackage ?: "ALL"})")
+            samples
+        }.onFailure { Log.w(TAG, "readHeartRateSamples failed", it) }.getOrDefault(emptyList())
+    }
+
+    override suspend fun readSpo2Samples(
+        start: Instant,
+        end: Instant,
+        originPackage: String?
+    ): List<HcSpo2Sample> = withContext(Dispatchers.IO) {
+        val client = clientOrNull() ?: return@withContext emptyList()
+        val filter = originPackage?.let { setOf(DataOrigin(it)) } ?: emptySet()
+        runCatching {
+            val raw = readPaged(client, OxygenSaturationRecord::class, start, end, filter)
+                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            val resolved = if (raw.isNotEmpty() || filter.isEmpty()) raw else {
+                readPaged(client, OxygenSaturationRecord::class, start, end, emptySet())
+                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            }
+            val samples = resolved
+                .map { rec -> HcSpo2Sample(time = rec.time, percent = rec.percentage.value) }
+                .filter { it.percent in 70.0..100.0 && !it.time.isBefore(start) && !it.time.isAfter(end) }
+                .sortedBy { it.time }
+                .distinctBy { it.time }
+            Log.i(TAG, "readSpo2Samples: records=${resolved.size}, samples=${samples.size}")
+            samples
+        }.onFailure { Log.w(TAG, "readSpo2Samples failed", it) }.getOrDefault(emptyList())
     }
 
     override suspend fun readCalorieBuckets(
@@ -329,7 +366,7 @@ class HealthConnectDataSource @Inject constructor(
                         kind = CalorieKind.TOTAL
                     )
                 }
-        }
+        }.onFailure { Log.w(TAG, "readCalorieBuckets total failed", it) }
         runCatching {
             readPaged(client, ActiveCaloriesBurnedRecord::class, start, end, filter)
                 .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
@@ -341,7 +378,7 @@ class HealthConnectDataSource @Inject constructor(
                         kind = CalorieKind.ACTIVE
                     )
                 }
-        }
+        }.onFailure { Log.w(TAG, "readCalorieBuckets active failed", it) }
         result.sortedBy { it.startTime }
     }
 
@@ -363,6 +400,7 @@ class HealthConnectDataSource @Inject constructor(
         val dayStart = date.atStartOfDay(zone).toInstant()
         val dayEnd = date.plusDays(1).atStartOfDay(zone).toInstant()
         val sleepStart = date.minusDays(1).atTime(18, 0).atZone(zone).toInstant()
+        val hrReadStart = dayStart.minus(Duration.ofHours(6))
         val filter = originPackage?.let { setOf(DataOrigin(it)) } ?: emptySet()
 
         val aggDay = runCatching {
@@ -378,7 +416,7 @@ class HealthConnectDataSource @Inject constructor(
                     dataOriginFilter = filter
                 )
             )
-        }.getOrNull()
+        }.onFailure { Log.w(TAG, "readTodaySummary aggDay failed", it) }.getOrNull()
 
         val sleepDurationMin = runCatching {
             val sleepAgg = client.aggregate(
@@ -389,7 +427,7 @@ class HealthConnectDataSource @Inject constructor(
                 )
             )
             sleepAgg[SleepSessionRecord.SLEEP_DURATION_TOTAL]?.toMinutes()
-        }.getOrNull()
+        }.onFailure { Log.w(TAG, "readTodaySummary sleepAgg failed", it) }.getOrNull()
 
         val latestSpo2 = runCatching {
             readPaged(client, OxygenSaturationRecord::class, dayStart.minus(Duration.ofHours(12)), dayEnd, filter)
@@ -400,60 +438,78 @@ class HealthConnectDataSource @Inject constructor(
                         .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
                         .maxByOrNull { it.time }?.percentage?.value
                 } else null
-        }.getOrNull()
+        }.onFailure { Log.w(TAG, "readTodaySummary spo2 failed", it) }.getOrNull()
 
-        var latestRhr = runCatching {
-            readPaged(client, RestingHeartRateRecord::class, dayStart.minus(Duration.ofDays(3)), dayEnd, filter)
+        // 3A: General HeartRateRecord aggregate + samples
+        val dayHrAgg = runCatching {
+            client.aggregate(
+                AggregateRequest(
+                    metrics = setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX),
+                    timeRangeFilter = TimeRangeFilter.between(dayStart, dayEnd),
+                    dataOriginFilter = emptySet()
+                )
+            )
+        }.onFailure { Log.w(TAG, "readTodaySummary HR aggregate failed", it) }.getOrNull()
+
+        val hrRecords = runCatching {
+            readPaged(client, HeartRateRecord::class, hrReadStart, dayEnd, emptySet())
                 .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
-                .maxByOrNull { it.time }?.beatsPerMinute?.toInt()
-                ?: if (filter.isNotEmpty()) {
-                    readPaged(client, RestingHeartRateRecord::class, dayStart.minus(Duration.ofDays(3)), dayEnd, emptySet())
-                        .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
-                        .maxByOrNull { it.time }?.beatsPerMinute?.toInt()
-                } else null
-        }.getOrNull()
+        }.onFailure { Log.w(TAG, "readTodaySummary HeartRateRecord read failed", it) }.getOrDefault(emptyList())
+        val hrSamples = hrRecords.flatMap { rec ->
+            rec.samples.map { s -> s.time to s.beatsPerMinute.toInt() }
+        }
+        val todayHrBpms = hrSamples
+            .filter { (t, bpm) -> !t.isBefore(dayStart) && !t.isAfter(dayEnd) && bpm in 35..220 }
+            .map { it.second }
+        val dailyHrAvg = dayHrAgg?.get(HeartRateRecord.BPM_AVG)?.toInt()
+            ?: todayHrBpms.takeIf { it.isNotEmpty() }?.average()?.toInt()
+        val dailyHrMin = dayHrAgg?.get(HeartRateRecord.BPM_MIN)?.toInt()
+            ?: todayHrBpms.minOrNull()
+        val dailyHrMax = dayHrAgg?.get(HeartRateRecord.BPM_MAX)?.toInt()
+            ?: todayHrBpms.maxOrNull()
+
+        // 3B: RestingHeartRateRecord -> fallback to 5th percentile night/daily HeartRateRecord samples
+        val rhrRecords = runCatching {
+            val primary = readPaged(client, RestingHeartRateRecord::class, dayStart.minus(Duration.ofDays(3)), dayEnd, filter)
+                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            if (primary.isNotEmpty() || filter.isEmpty()) primary else {
+                readPaged(client, RestingHeartRateRecord::class, dayStart.minus(Duration.ofDays(3)), dayEnd, emptySet())
+                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            }
+        }.onFailure { Log.w(TAG, "readTodaySummary RestingHeartRateRecord failed", it) }.getOrDefault(emptyList())
+
+        val directRhr = rhrRecords.maxByOrNull { it.time }?.beatsPerMinute?.toInt()
+        var isRhrEstimated = false
+        var latestRhr = directRhr
+
+        val todaySleepRecords = runCatching {
+            readPaged(client, SleepSessionRecord::class, sleepStart, dayEnd, emptySet())
+                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+        }.onFailure { Log.w(TAG, "readTodaySummary SleepSessionRecord failed", it) }.getOrDefault(emptyList())
+        val todaySessions = runCatching {
+            readPaged(client, ExerciseSessionRecord::class, dayStart, dayEnd, emptySet())
+                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+        }.onFailure { Log.w(TAG, "readTodaySummary ExerciseSessionRecord failed", it) }.getOrDefault(emptyList())
 
         if (latestRhr == null) {
-            val todaySleep = runCatching {
-                readPaged(client, SleepSessionRecord::class, sleepStart, dayEnd, emptySet())
-                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
-                    .maxByOrNull { Duration.between(it.startTime, it.endTime).seconds }
-            }.getOrNull()
-            val sleepAgg = todaySleep?.let { s ->
-                runCatching {
-                    client.aggregate(
-                        AggregateRequest(
-                            metrics = setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN),
-                            timeRangeFilter = TimeRangeFilter.between(s.startTime, s.endTime),
-                            dataOriginFilter = emptySet()
-                        )
-                    )
-                }.getOrNull()
-            }
-            val dayAgg = runCatching {
-                client.aggregate(
-                    AggregateRequest(
-                        metrics = setOf(HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_AVG),
-                        timeRangeFilter = TimeRangeFilter.between(dayStart.minus(Duration.ofHours(12)), dayEnd),
-                        dataOriginFilter = emptySet()
-                    )
+            val sleepWindows = todaySleepRecords.map { it.startTime to it.endTime }
+            val fallbackRhr = computeRestingHrFallbackFromSamples(hrSamples, sleepWindows, zone)
+                ?: deriveRestingHrFromDailyAgg(
+                    sleepAvgBpm = null,
+                    sleepMinBpm = null,
+                    dailyMinBpm = dailyHrMin?.toLong(),
+                    dailyAvgBpm = dailyHrAvg?.toLong()
                 )
-            }.getOrNull()
-            latestRhr = deriveRestingHrFromDailyAgg(
-                sleepAvgBpm = sleepAgg?.get(HeartRateRecord.BPM_AVG),
-                sleepMinBpm = sleepAgg?.get(HeartRateRecord.BPM_MIN),
-                dailyMinBpm = dayAgg?.get(HeartRateRecord.BPM_MIN),
-                dailyAvgBpm = dayAgg?.get(HeartRateRecord.BPM_AVG)
-            ) ?: runCatching {
-                readPaged(client, HeartRateRecord::class, dayStart.minus(Duration.ofHours(12)), dayEnd, emptySet())
-                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
-                    .flatMap { it.samples }
-                    .maxByOrNull { it.time }
-                    ?.beatsPerMinute
-                    ?.toInt()
-                    ?.takeIf { it in 35..130 }
-            }.getOrNull()
+            if (fallbackRhr != null) {
+                latestRhr = fallbackRhr
+                isRhrEstimated = true
+            }
         }
+
+        Log.i(
+            TAG,
+            "readTodaySummary($date): HeartRateRecord=${hrRecords.size} (samples=${hrSamples.size}, todayAvg=$dailyHrAvg, min=$dailyHrMin, max=$dailyHrMax), RestingHeartRateRecord=${rhrRecords.size} (rhr=$latestRhr, estimated=$isRhrEstimated), ExerciseSessionRecord=${todaySessions.size}"
+        )
 
         val latestWeight = runCatching {
             readPaged(client, WeightRecord::class, dayStart.minus(Duration.ofDays(30)), dayEnd, emptySet())
@@ -469,6 +525,10 @@ class HealthConnectDataSource @Inject constructor(
             sleepMinutes = sleepDurationMin,
             latestSpo2Percent = latestSpo2,
             latestRestingHr = latestRhr,
+            isRestingHrEstimated = isRhrEstimated,
+            dailyHrAvg = dailyHrAvg,
+            dailyHrMin = dailyHrMin,
+            dailyHrMax = dailyHrMax,
             latestWeightKg = latestWeight
         )
     }
@@ -502,7 +562,7 @@ class HealthConnectDataSource @Inject constructor(
                     dataOriginFilter = filter
                 )
             ).associateBy { it.startTime.toLocalDate() }
-        }.getOrDefault(emptyMap())
+        }.onFailure { Log.w(TAG, "readDailyActivityHistory failed", it) }.getOrDefault(emptyMap())
 
         (0 until effectiveDays).map { offset ->
             val d = startDate.plusDays(offset.toLong())
@@ -522,7 +582,8 @@ class HealthConnectDataSource @Inject constructor(
         originPackage: String?
     ): List<HcDailyVitals> = withContext(Dispatchers.IO) {
         val client = clientOrNull() ?: return@withContext emptyList()
-        val hasHistory = historyGranted(client)
+        val granted = runCatching { client.permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
+        val hasHistory = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted
         val safeDays = days.coerceIn(1, 90)
         val effectiveDays = if (hasHistory) safeDays else minOf(safeDays, 29)
         val zone = ZoneId.systemDefault()
@@ -546,18 +607,46 @@ class HealthConnectDataSource @Inject constructor(
                         sleepWindowsByDate.getOrPut(d) { mutableListOf() }.add(rec.startTime to rec.endTime)
                     }
                 }
-        }
+        }.onFailure { Log.w(TAG, "readDailyVitalsHistory SleepSessionRecord failed", it) }
 
-        val rhrByDate = mutableMapOf<LocalDate, MutableList<Int>>()
-        runCatching {
+        val rhrRecords = runCatching {
             readPaged(client, RestingHeartRateRecord::class, rangeStart, rangeEnd, emptySet())
                 .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
-                .forEach { rec ->
-                    val d = rec.time.atZone(zone).toLocalDate()
-                    rhrByDate.getOrPut(d) { mutableListOf() }.add(rec.beatsPerMinute.toInt())
-                }
+        }.onFailure { Log.w(TAG, "readDailyVitalsHistory RestingHeartRateRecord failed", it) }.getOrDefault(emptyList())
+
+        val rhrByDate = mutableMapOf<LocalDate, MutableList<Int>>()
+        rhrRecords.forEach { rec ->
+            val d = rec.time.atZone(zone).toLocalDate()
+            rhrByDate.getOrPut(d) { mutableListOf() }.add(rec.beatsPerMinute.toInt())
         }
 
+        // Read HeartRateRecord samples for fallback Resting HR + daily logging
+        val hrRecords = runCatching {
+            readPaged(client, HeartRateRecord::class, rangeStart, rangeEnd, emptySet())
+                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+        }.onFailure { Log.w(TAG, "readDailyVitalsHistory HeartRateRecord failed", it) }.getOrDefault(emptyList())
+
+        val hrSamplesByDate = mutableMapOf<LocalDate, MutableList<Pair<Instant, Int>>>()
+        var totalHrSamples = 0
+        hrRecords.forEach { rec ->
+            rec.samples.forEach { s ->
+                totalHrSamples++
+                val d = s.time.atZone(zone).toLocalDate()
+                hrSamplesByDate.getOrPut(d) { mutableListOf() }.add(s.time to s.beatsPerMinute.toInt())
+            }
+        }
+
+        val sessionCount = runCatching {
+            readPaged(client, ExerciseSessionRecord::class, rangeStart, rangeEnd, emptySet())
+                .count { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+        }.onFailure { Log.w(TAG, "readDailyVitalsHistory ExerciseSessionRecord count failed", it) }.getOrDefault(0)
+
+        Log.i(
+            TAG,
+            "readDailyVitalsHistory($effectiveDays d, history=$hasHistory): permissions=${granted.sorted()}, HeartRateRecord=${hrRecords.size} (samples=$totalHrSamples), RestingHeartRateRecord=${rhrRecords.size}, ExerciseSessionRecord=$sessionCount"
+        )
+
+        val estimatedDates = mutableSetOf<LocalDate>()
         val missingRhrDates = (0 until effectiveDays)
             .map { startDate.plusDays(it.toLong()) }
             .filter { rhrByDate[it].isNullOrEmpty() }
@@ -574,42 +663,30 @@ class HealthConnectDataSource @Inject constructor(
                         dataOriginFilter = emptySet()
                     )
                 ).associateBy { it.startTime.toLocalDate() }
-            }.getOrDefault(emptyMap())
+            }.onFailure { Log.w(TAG, "readDailyVitalsHistory HR aggregate failed", it) }.getOrDefault(emptyMap())
 
             for (d in missingRhrDates) {
-                val longestSleep = sleepWindowsByDate[d]
-                    ?.maxByOrNull { (s, e) -> Duration.between(s, e).seconds }
-                val sleepAgg = longestSleep?.let { (sStart, sEnd) ->
-                    runCatching {
-                        client.aggregate(
-                            AggregateRequest(
-                                metrics = setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN),
-                                timeRangeFilter = TimeRangeFilter.between(sStart, sEnd),
-                                dataOriginFilter = emptySet()
-                            )
-                        )
-                    }.getOrNull()
+                val prevEveCutoff = d.minusDays(1).atTime(22, 0).atZone(zone).toInstant()
+                val prevEveSamples = hrSamplesByDate[d.minusDays(1)].orEmpty()
+                    .filter { (t, _) -> !t.isBefore(prevEveCutoff) }
+                val combinedSamples = prevEveSamples + hrSamplesByDate[d].orEmpty()
+                val sleepWindows = sleepWindowsByDate[d].orEmpty()
+
+                val sampleFallback = computeRestingHrFallbackFromSamples(combinedSamples, sleepWindows, zone)
+                val derived = sampleFallback ?: run {
+                    val dailyAgg = hrBucketsByDate[d]?.result
+                    deriveRestingHrFromDailyAgg(
+                        sleepAvgBpm = null,
+                        sleepMinBpm = null,
+                        dailyMinBpm = dailyAgg?.get(HeartRateRecord.BPM_MIN),
+                        dailyAvgBpm = dailyAgg?.get(HeartRateRecord.BPM_AVG)
+                    )
                 }
-                val dailyAgg = hrBucketsByDate[d]?.result
-                deriveRestingHrFromDailyAgg(
-                    sleepAvgBpm = sleepAgg?.get(HeartRateRecord.BPM_AVG),
-                    sleepMinBpm = sleepAgg?.get(HeartRateRecord.BPM_MIN),
-                    dailyMinBpm = dailyAgg?.get(HeartRateRecord.BPM_MIN),
-                    dailyAvgBpm = dailyAgg?.get(HeartRateRecord.BPM_AVG)
-                )?.let { derived ->
+                if (derived != null) {
                     rhrByDate.getOrPut(d) { mutableListOf() }.add(derived)
+                    estimatedDates += d
                 }
             }
-        }
-
-        val hrvByDate = mutableMapOf<LocalDate, MutableList<Double>>()
-        runCatching {
-            readPaged(client, HeartRateVariabilityRmssdRecord::class, rangeStart, rangeEnd, emptySet())
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
-                .forEach { rec ->
-                    val d = rec.time.atZone(zone).toLocalDate()
-                    hrvByDate.getOrPut(d) { mutableListOf() }.add(rec.heartRateVariabilityMillis)
-                }
         }
 
         val spo2ByDate = mutableMapOf<LocalDate, MutableList<Double>>()
@@ -620,7 +697,7 @@ class HealthConnectDataSource @Inject constructor(
                     val d = rec.time.atZone(zone).toLocalDate()
                     spo2ByDate.getOrPut(d) { mutableListOf() }.add(rec.percentage.value)
                 }
-        }
+        }.onFailure { Log.w(TAG, "readDailyVitalsHistory SpO2 failed", it) }
 
         val tempDeltaByDate = mutableMapOf<LocalDate, MutableList<Double>>()
         runCatching {
@@ -632,7 +709,7 @@ class HealthConnectDataSource @Inject constructor(
                         tempDeltaByDate.getOrPut(d) { mutableListOf() }.add(delta.delta.inCelsius)
                     }
                 }
-        }
+        }.onFailure { Log.w(TAG, "readDailyVitalsHistory SkinTemperature failed", it) }
         runCatching {
             val bodyTemps = readPaged(client, BodyTemperatureRecord::class, rangeStart, rangeEnd, emptySet())
                 .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
@@ -647,7 +724,7 @@ class HealthConnectDataSource @Inject constructor(
                         }
                     }
             }
-        }
+        }.onFailure { Log.w(TAG, "readDailyVitalsHistory BodyTemperature failed", it) }
 
         val activityByDate = readDailyActivityHistory(effectiveDays, originPackage).associateBy { it.date }
 
@@ -658,7 +735,7 @@ class HealthConnectDataSource @Inject constructor(
                 date = d,
                 sleepMinutes = sleepByDate[d]?.coerceAtMost(1440),
                 restingHr = rhrByDate[d]?.let { list -> list.average().toInt() },
-                hrvMs = hrvByDate[d]?.let { list -> list.average() },
+                isRestingHrEstimated = d in estimatedDates,
                 spo2Avg = spo2ByDate[d]?.let { list -> list.average() },
                 wristTempDeltaC = tempDeltaByDate[d]?.let { list -> list.average() },
                 steps = act?.steps?.toInt()?.takeIf { it > 0 },
@@ -673,13 +750,23 @@ class HealthConnectDataSource @Inject constructor(
         originPackage: String?
     ): List<HcWatchActivity> = withContext(Dispatchers.IO) {
         val client = clientOrNull() ?: return@withContext emptyList()
+        val hasHistory = historyGranted(client)
+        val historyFloor = Instant.now().minus(Duration.ofDays(29))
+        val effectiveStart = if (hasHistory) start else maxOf(start, historyFloor)
         val filter = originPackage?.let { setOf(DataOrigin(it)) } ?: emptySet()
         val sessions = runCatching {
-            readPaged(client, ExerciseSessionRecord::class, start, end, filter)
+            val primary = readPaged(client, ExerciseSessionRecord::class, effectiveStart, end, filter)
                 .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
-        }.getOrDefault(emptyList())
+            if (primary.isNotEmpty() || filter.isEmpty()) primary else {
+                readPaged(client, ExerciseSessionRecord::class, effectiveStart, end, emptySet())
+                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            }
+        }.onFailure { Log.w(TAG, "readWatchActivities ExerciseSessionRecord failed", it) }.getOrDefault(emptyList())
+
+        Log.i(TAG, "readWatchActivities: ExerciseSessionRecord=${sessions.size} (originFilter=${originPackage ?: "ALL"})")
 
         sessions.sortedByDescending { it.startTime }.map { rec ->
+            val sessionRange = TimeRangeFilter.between(rec.startTime, rec.endTime)
             val agg = runCatching {
                 client.aggregate(
                     AggregateRequest(
@@ -689,13 +776,52 @@ class HealthConnectDataSource @Inject constructor(
                             TotalCaloriesBurnedRecord.ENERGY_TOTAL,
                             StepsRecord.COUNT_TOTAL,
                             HeartRateRecord.BPM_AVG,
+                            HeartRateRecord.BPM_MIN,
                             HeartRateRecord.BPM_MAX
                         ),
-                        timeRangeFilter = TimeRangeFilter.between(rec.startTime, rec.endTime),
+                        timeRangeFilter = sessionRange,
                         dataOriginFilter = setOf(rec.metadata.dataOrigin)
                     )
                 )
-            }.getOrNull()
+            }.onFailure { Log.w(TAG, "readWatchActivities aggregate origin failed", it) }.getOrNull()
+
+            var avgHr = agg?.get(HeartRateRecord.BPM_AVG)?.toInt()
+            var minHr = agg?.get(HeartRateRecord.BPM_MIN)?.toInt()
+            var maxHr = agg?.get(HeartRateRecord.BPM_MAX)?.toInt()
+
+            // Fallback: aggregate HeartRateRecord across all origins or read raw HeartRateRecord samples in session window
+            if (avgHr == null) {
+                val allOriginsHr = runCatching {
+                    client.aggregate(
+                        AggregateRequest(
+                            metrics = setOf(
+                                HeartRateRecord.BPM_AVG,
+                                HeartRateRecord.BPM_MIN,
+                                HeartRateRecord.BPM_MAX
+                            ),
+                            timeRangeFilter = sessionRange,
+                            dataOriginFilter = emptySet()
+                        )
+                    )
+                }.getOrNull()
+                avgHr = allOriginsHr?.get(HeartRateRecord.BPM_AVG)?.toInt()
+                minHr = minHr ?: allOriginsHr?.get(HeartRateRecord.BPM_MIN)?.toInt()
+                maxHr = maxHr ?: allOriginsHr?.get(HeartRateRecord.BPM_MAX)?.toInt()
+            }
+            if (avgHr == null) {
+                val rawBpms = runCatching {
+                    readPaged(client, HeartRateRecord::class, rec.startTime, rec.endTime, emptySet())
+                        .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+                        .flatMap { it.samples }
+                        .filter { s -> !s.time.isBefore(rec.startTime) && !s.time.isAfter(rec.endTime) }
+                        .map { s -> s.beatsPerMinute.toInt() }
+                }.getOrDefault(emptyList())
+                if (rawBpms.isNotEmpty()) {
+                    avgHr = rawBpms.average().toInt()
+                    minHr = minHr ?: rawBpms.minOrNull()
+                    maxHr = maxHr ?: rawBpms.maxOrNull()
+                }
+            }
 
             HcWatchActivity(
                 id = rec.metadata.id,
@@ -708,8 +834,9 @@ class HealthConnectDataSource @Inject constructor(
                 distanceKm = agg?.get(DistanceRecord.DISTANCE_TOTAL)?.inKilometers?.takeIf { it > 0.005 },
                 activeKcal = agg?.get(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)?.inKilocalories?.takeIf { it > 0.5 },
                 totalKcal = agg?.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL)?.inKilocalories?.takeIf { it > 0.5 },
-                avgHr = agg?.get(HeartRateRecord.BPM_AVG)?.toInt(),
-                maxHr = agg?.get(HeartRateRecord.BPM_MAX)?.toInt(),
+                avgHr = avgHr,
+                minHr = minHr,
+                maxHr = maxHr,
                 steps = agg?.get(StepsRecord.COUNT_TOTAL)?.takeIf { it > 0L }
             )
         }
@@ -752,6 +879,25 @@ class HealthConnectDataSource @Inject constructor(
                 ?: sleepMinBpm?.toInt()?.takeIf { it in 35..115 }
                 ?: dailyMinBpm?.toInt()?.takeIf { it in 38..115 }
                 ?: dailyAvgBpm?.toInt()?.takeIf { it in 40..120 }
+
+        fun computeRestingHrFallbackFromSamples(
+            samples: List<Pair<Instant, Int>>,
+            nightWindows: List<Pair<Instant, Instant>>,
+            zone: ZoneId
+        ): Int? {
+            val valid = samples.filter { it.second in 35..220 }
+            if (valid.isEmpty()) return null
+            val nightSamples = valid.filter { (t, _) ->
+                val inSleep = nightWindows.any { (s, e) -> !t.isBefore(s) && !t.isAfter(e) }
+                val h = t.atZone(zone).hour
+                inSleep || h >= 22 || h < 8
+            }
+            val pool = (if (nightSamples.size >= 3) nightSamples else valid)
+                .map { it.second }
+                .sorted()
+            val idx = ((pool.size - 1) * 0.05).toInt().coerceIn(0, pool.lastIndex)
+            return pool[idx].takeIf { it in 35..130 }
+        }
 
         fun isIgnoredOrigin(pkg: String): Boolean {
             val lower = pkg.lowercase()

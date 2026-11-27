@@ -76,8 +76,14 @@ data class UserPreferences(
     val exerciseGoalsKg: Map<Long, Double> = emptyMap(),
     val injuredMuscles: Map<String, String> = emptyMap(),
     val stackLogScheduleMap: Map<Long, Long> = emptyMap(),
-    val emrBiometricLockEnabled: Boolean = false
-)
+    val emrBiometricLockEnabled: Boolean = false,
+    val geminiApiKey: String? = null,
+    val geminiModel: String = DEFAULT_GEMINI_MODEL
+) {
+    companion object {
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+    }
+}
 
 @Singleton
 class UserPreferencesRepository @Inject constructor(
@@ -124,6 +130,8 @@ class UserPreferencesRepository @Inject constructor(
         val INJURED_MUSCLES_JSON = stringPreferencesKey("injured_muscles_json")
         val STACK_LOG_SCHEDULE_MAP_JSON = stringPreferencesKey("stack_log_schedule_map_json")
         val EMR_BIOMETRIC_LOCK = booleanPreferencesKey("emr_biometric_lock_enabled")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key_enc")
+        val GEMINI_MODEL = stringPreferencesKey("gemini_model")
     }
 
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -183,7 +191,10 @@ class UserPreferencesRepository @Inject constructor(
             exerciseGoalsKg = goalsMap,
             injuredMuscles = injuredMap,
             stackLogScheduleMap = logScheduleMap,
-            emrBiometricLockEnabled = prefs[Keys.EMR_BIOMETRIC_LOCK] ?: false
+            emrBiometricLockEnabled = prefs[Keys.EMR_BIOMETRIC_LOCK] ?: false,
+            geminiApiKey = SecureTokenCipher.decrypt(prefs[Keys.GEMINI_API_KEY])?.takeIf { it.isNotBlank() },
+            geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() }
+                ?: UserPreferences.DEFAULT_GEMINI_MODEL
         )
     }
 
@@ -394,6 +405,24 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setEmrBiometricLockEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.EMR_BIOMETRIC_LOCK] = enabled }
+    }
+
+    suspend fun setGeminiApiKey(apiKey: String?) {
+        context.dataStore.edit { prefs ->
+            val trimmed = apiKey?.trim().orEmpty()
+            if (trimmed.isEmpty()) {
+                prefs.remove(Keys.GEMINI_API_KEY)
+            } else {
+                prefs[Keys.GEMINI_API_KEY] = SecureTokenCipher.encrypt(trimmed)
+            }
+        }
+    }
+
+    suspend fun setGeminiModel(model: String) {
+        context.dataStore.edit { prefs ->
+            val clean = model.trim().ifBlank { UserPreferences.DEFAULT_GEMINI_MODEL }
+            prefs[Keys.GEMINI_MODEL] = clean
+        }
     }
 
     suspend fun setExerciseGoal(exerciseId: Long, goalKg: Double?) {

@@ -18,6 +18,7 @@ import com.gymtracker.app.domain.SetHrInput
 import com.gymtracker.app.domain.SmartCalorieEngine
 import com.gymtracker.app.domain.SmartCalorieSetInput
 import com.gymtracker.app.domain.WatchCalorieBucket
+import com.gymtracker.app.domain.WorkoutSetFilter
 import java.time.Duration
 import java.time.Instant
 import javax.inject.Inject
@@ -52,8 +53,13 @@ class WorkoutMetricsRecomputer @Inject constructor(
             ?.sumOf { it.kcal }
 
         val orderedExercises = full.exercises.sortedBy { it.workoutExercise.orderIndex }
+        val completedSetsByExId = orderedExercises.associate { ex ->
+            ex.workoutExercise.id to ex.sets
+                .filter { WorkoutSetFilter.isCompletedForStats(full.workout, it) }
+                .sortedBy { it.setIndex }
+        }
         val allOrderedSets = orderedExercises.flatMap { ex ->
-            ex.sets.sortedBy { it.setIndex }.map { s -> ex to s }
+            completedSetsByExId[ex.workoutExercise.id].orEmpty().map { s -> ex to s }
         }
 
         val zonesTrimp = HrAnalyticsEngine.computeZonesAndTrimp(hrPoints, prefs.hrMax)
@@ -74,7 +80,7 @@ class WorkoutMetricsRecomputer @Inject constructor(
         val e1rmEstimateByWorkoutEx = mutableMapOf<Long, Double>()
         for (ex in orderedExercises) {
             if (ex.exercise.type == ExerciseType.WEIGHTED) {
-                val maxE1rm = ex.sets
+                val maxE1rm = completedSetsByExId[ex.workoutExercise.id].orEmpty()
                     .filter { it.setType != SetType.WARMUP && (it.weightKg ?: 0.0) > 0.0 && (it.reps ?: 0) in 1..15 }
                     .mapNotNull { OneRmEngine.calculate(it.weightKg!!, it.reps!!, OneRmFormula.EPLEY, it.rpe)?.e1rmKg }
                     .maxOrNull()

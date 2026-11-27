@@ -46,6 +46,7 @@ data class CachedWatchActivity(
     val activeKcal: Double? = null,
     val totalKcal: Double? = null,
     val avgHr: Int? = null,
+    val minHr: Int? = null,
     val maxHr: Int? = null,
     val steps: Long? = null
 )
@@ -163,6 +164,7 @@ class WatchActivityRepository @Inject constructor(
                 activeKcal = s.activeKcal,
                 totalKcal = s.totalKcal,
                 avgHr = s.avgHr,
+                minHr = s.minHr,
                 maxHr = s.maxHr,
                 steps = s.steps
             )

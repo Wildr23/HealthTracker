@@ -59,6 +59,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
+import com.gymtracker.app.data.db.DataSource
 import com.gymtracker.app.domain.CaffeineSleepStatus
 import com.gymtracker.app.ui.common.formatDurationMinSec
 import com.gymtracker.app.ui.common.formatInstantShort
@@ -414,15 +415,33 @@ fun TodayScreen(
                                 .clip(RoundedCornerShape(3.dp))
                         )
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                         MetricTile(
                             label = stringResource(R.string.today_spo2),
                             value = sum?.latestSpo2Percent?.let { "${it.roundToInt()}%" } ?: "—"
                         )
                         MetricTile(
                             label = stringResource(R.string.today_rhr),
-                            value = sum?.latestRestingHr?.let { "$it ${stringResource(R.string.unit_bpm)}" } ?: "—"
+                            value = sum?.latestRestingHr?.let { rhr ->
+                                if (sum.isRestingHrEstimated) {
+                                    "~$rhr ${stringResource(R.string.unit_bpm)} (${stringResource(R.string.today_rhr_estimated_suffix)})"
+                                } else {
+                                    "$rhr ${stringResource(R.string.unit_bpm)}"
+                                }
+                            } ?: "—"
                         )
+                        if (sum?.dailyHrAvg != null || sum?.dailyHrMin != null || sum?.dailyHrMax != null) {
+                            val hrText = when {
+                                sum.dailyHrAvg != null && sum.dailyHrMin != null && sum.dailyHrMax != null ->
+                                    "${sum.dailyHrAvg} (${sum.dailyHrMin}–${sum.dailyHrMax})"
+                                sum.dailyHrAvg != null -> "${sum.dailyHrAvg} ${stringResource(R.string.unit_bpm)}"
+                                else -> "${sum.dailyHrMin ?: "—"}–${sum.dailyHrMax ?: "—"}"
+                            }
+                            MetricTile(
+                                label = stringResource(R.string.today_hr_daily),
+                                value = hrText
+                            )
+                        }
                     }
                 }
             }
@@ -586,7 +605,10 @@ fun TodayScreen(
                     }
                 }
             } else {
-                val (muscles, _) = computeWorkoutMuscleBreakdown(last.exercises)
+                val (muscles, _) = computeWorkoutMuscleBreakdown(
+                    exercises = last.exercises,
+                    onlyCompleted = last.workout.source == DataSource.APP || last.workout.isInProgress
+                )
                 ObsidianCard(
                     onClick = { onOpenWorkoutSummary(last.workout.id) },
                     modifier = Modifier.fillMaxWidth()

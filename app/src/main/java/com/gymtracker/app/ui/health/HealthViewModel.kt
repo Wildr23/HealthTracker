@@ -27,6 +27,7 @@ import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.data.health.MedicalDocumentOcrEngine
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.data.repo.AiCoachRepository
 import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.LabsRepository
 import com.gymtracker.app.data.repo.MedicalRecordsRepository
@@ -75,12 +76,11 @@ data class HealthUiState(
         avgSleep7dMinutes = null,
         latestRhr = null,
         baselineRhr14d = null,
-        latestHrvMs = null,
-        baselineHrv14d = null,
         latestSpo2 = null,
         latestTempDeltaC = null,
         signals = emptyList()
     ),
+    val isRhrEstimated: Boolean = false,
     val selectedVitalsMetric: VitalsMetric = VitalsMetric.SLEEP_HOURS,
     val selectedVitalsDays: Int = 30,
     val isSyncingVitals: Boolean = false,
@@ -101,6 +101,7 @@ data class HealthUiState(
     val emrBiometricLockEnabled: Boolean = false,
     val emrSessionUnlocked: Boolean = false,
     val isOcrScanning: Boolean = false,
+    val hasGeminiApiKey: Boolean = false,
     val pendingOcrDraft: ParsedVisitDraft? = null,
     val pendingOcrAttachmentPath: String? = null,
     val pendingOcrError: String? = null,
@@ -146,7 +147,8 @@ class HealthViewModel @Inject constructor(
     private val medicalRecordsRepository: MedicalRecordsRepository,
     private val emrAttachmentStorage: EmrAttachmentStorage,
     private val medicalDocumentOcrEngine: MedicalDocumentOcrEngine,
-    private val healthDataSource: HealthDataSource
+    private val healthDataSource: HealthDataSource,
+    private val aiCoachRepository: AiCoachRepository
 ) : ViewModel() {
 
     private val savedFlag = MutableStateFlow(false)
@@ -198,8 +200,14 @@ class HealthViewModel @Inject constructor(
         selectedMetric,
         selectedRange,
         weightOverlay,
-        combine(selectedVitalsMetric, selectedVitalsDays, syncingVitals, hcPermStateFlow) { vm, vd, sv, hc ->
-            VitalsUiBundle(vm, vd, sv, hc)
+        combine(
+            selectedVitalsMetric,
+            selectedVitalsDays,
+            syncingVitals,
+            hcPermStateFlow,
+            vitalsRepository.estimatedRhrDates
+        ) { vm, vd, sv, hc, estDates ->
+            VitalsUiBundle(vm, vd, sv, hc, estDates)
         }
     ) { saved, metric, range, overlay, vitalsCtrl ->
         ControlsBundle(saved, metric, range, overlay, vitalsCtrl)
@@ -284,6 +292,7 @@ class HealthViewModel @Inject constructor(
         HealthUiState(
             vitals = hp.vitals,
             readiness = readiness,
+            isRhrEstimated = hp.vitals.any { it.restingHr != null && it.date in ctrl.vitals.estRhrDates },
             selectedVitalsMetric = ctrl.vitals.vitalsMetric,
             selectedVitalsDays = ctrl.vitals.vitalsDays,
             isSyncingVitals = ctrl.vitals.syncingVitals,
@@ -304,6 +313,7 @@ class HealthViewModel @Inject constructor(
             emrBiometricLockEnabled = prefs.emrBiometricLockEnabled,
             emrSessionUnlocked = hp.ocr.emrUnlocked,
             isOcrScanning = hp.ocr.scanning,
+            hasGeminiApiKey = !prefs.geminiApiKey.isNullOrBlank(),
             pendingOcrDraft = hp.ocr.draft,
             pendingOcrAttachmentPath = hp.ocr.attachmentPath,
             pendingOcrError = hp.ocr.error,
@@ -581,18 +591,65 @@ class HealthViewModel @Inject constructor(
                 return@launch
             }
             val result = medicalDocumentOcrEngine.extractText(path)
-            val errMsg = if (result.text.isBlank()) result.errorMessage ?: "Empty OCR result" else null
-            pendingOcrErrFlow.value = errMsg
+            var extractedText = result.text
+            var errMsg = if (extractedText.isBlank()) result.errorMessage ?: "Empty OCR result" else null
             if (path.endsWith(".md", ignoreCase = true) || path.endsWith(".txt", ignoreCase = true)) {
-                val multi = LabDocumentTextParser.parseMultiReportMarkdown(result.text)
+                val multi = LabDocumentTextParser.parseMultiReportMarkdown(extractedText)
                 if (multi.size >= 2) {
+                    pendingOcrErrFlow.value = errMsg
                     pendingLabArchiveFlow.value = multi
                     ocrScanning.value = false
                     return@launch
                 }
             }
+            var draft = LabDocumentTextParser.parseSingleReport(extractedText)
+            if ((extractedText.isBlank() || draft.markers.isEmpty()) &&
+                !prefsRepo.getOnce().geminiApiKey.isNullOrBlank() &&
+                !path.endsWith(".md", ignoreCase = true) && !path.endsWith(".txt", ignoreCase = true)
+            ) {
+                aiCoachRepository.extractTextWithGeminiVision(path).onSuccess { visionText ->
+                    if (visionText.isNotBlank()) {
+                        extractedText = visionText
+                        errMsg = null
+                        draft = LabDocumentTextParser.parseSingleReport(visionText)
+                    }
+                }
+            }
+            pendingOcrErrFlow.value = errMsg
             pendingLabPathFlow.value = path
-            pendingLabDraftFlow.value = LabDocumentTextParser.parseSingleReport(result.text)
+            pendingLabDraftFlow.value = draft
+            ocrScanning.value = false
+        }
+    }
+
+    fun enhanceLabDraftWithGeminiVision() {
+        val path = pendingLabPathFlow.value ?: return
+        viewModelScope.launch {
+            ocrScanning.value = true
+            pendingOcrErrFlow.value = null
+            aiCoachRepository.extractTextWithGeminiVision(path)
+                .onSuccess { visionText ->
+                    pendingLabDraftFlow.value = LabDocumentTextParser.parseSingleReport(visionText)
+                }
+                .onFailure { err ->
+                    pendingOcrErrFlow.value = err.message ?: "Gemini Vision failed"
+                }
+            ocrScanning.value = false
+        }
+    }
+
+    fun enhanceVisitDraftWithGeminiVision() {
+        val path = pendingOcrPathFlow.value ?: return
+        viewModelScope.launch {
+            ocrScanning.value = true
+            pendingOcrErrFlow.value = null
+            aiCoachRepository.extractTextWithGeminiVision(path)
+                .onSuccess { visionText ->
+                    pendingOcrDraftFlow.value = PrescriptionTextParser.parse(visionText)
+                }
+                .onFailure { err ->
+                    pendingOcrErrFlow.value = err.message ?: "Gemini Vision failed"
+                }
             ocrScanning.value = false
         }
     }
@@ -712,30 +769,50 @@ class HealthViewModel @Inject constructor(
 
     private suspend fun runOcrOnVaultFile(path: String) {
         val result = medicalDocumentOcrEngine.extractText(path)
-        val draft = PrescriptionTextParser.parse(result.text)
+        var text = result.text
+        var draft = PrescriptionTextParser.parse(text)
+        var errMsg = if (text.isBlank()) result.errorMessage ?: "Empty OCR result" else null
+        if ((text.isBlank() || draft.prescriptions.isEmpty()) && !prefsRepo.getOnce().geminiApiKey.isNullOrBlank()) {
+            aiCoachRepository.extractTextWithGeminiVision(path).onSuccess { visionText ->
+                if (visionText.isNotBlank()) {
+                    text = visionText
+                    draft = PrescriptionTextParser.parse(visionText)
+                    errMsg = null
+                }
+            }
+        }
         pendingOcrPathFlow.value = path
         pendingOcrDraftFlow.value = draft
-        pendingOcrErrFlow.value = if (result.text.isBlank()) result.errorMessage ?: "Empty OCR result" else null
+        pendingOcrErrFlow.value = errMsg
         ocrScanning.value = false
     }
 
     private suspend fun runOcrAutoClassifiedOnVaultFile(path: String) {
         val result = medicalDocumentOcrEngine.extractText(path)
-        val errMsg = if (result.text.isBlank()) result.errorMessage ?: "Empty OCR result" else null
+        var text = result.text
+        var errMsg = if (text.isBlank()) result.errorMessage ?: "Empty OCR result" else null
+        if (text.isBlank() && !prefsRepo.getOnce().geminiApiKey.isNullOrBlank()) {
+            aiCoachRepository.extractTextWithGeminiVision(path).onSuccess { visionText ->
+                if (visionText.isNotBlank()) {
+                    text = visionText
+                    errMsg = null
+                }
+            }
+        }
         pendingOcrErrFlow.value = errMsg
-        when (LabDocumentTextParser.classifyDocument(result.text)) {
+        when (LabDocumentTextParser.classifyDocument(text)) {
             MedicalDocumentType.BLOOD_LAB -> {
                 pendingOcrDraftFlow.value = null
                 pendingOcrPathFlow.value = null
                 pendingLabPathFlow.value = path
-                pendingLabDraftFlow.value = LabDocumentTextParser.parseSingleReport(result.text)
+                pendingLabDraftFlow.value = LabDocumentTextParser.parseSingleReport(text)
                 pendingOcrRouteTabFlow.value = 1
             }
             else -> {
                 pendingLabDraftFlow.value = null
                 pendingLabPathFlow.value = null
                 pendingOcrPathFlow.value = path
-                pendingOcrDraftFlow.value = PrescriptionTextParser.parse(result.text)
+                pendingOcrDraftFlow.value = PrescriptionTextParser.parse(text)
                 pendingOcrRouteTabFlow.value = 2
             }
         }
@@ -792,7 +869,8 @@ class HealthViewModel @Inject constructor(
         val vitalsMetric: VitalsMetric,
         val vitalsDays: Int,
         val syncingVitals: Boolean,
-        val hcPermState: HcPermissionState?
+        val hcPermState: HcPermissionState?,
+        val estRhrDates: Set<LocalDate>
     )
 
     private data class ControlsBundle(

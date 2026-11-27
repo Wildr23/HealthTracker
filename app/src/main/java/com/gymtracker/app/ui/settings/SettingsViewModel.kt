@@ -105,6 +105,21 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { prefsRepo.setEmrBiometricLockEnabled(enabled) }
     }
 
+    fun saveGeminiConfig(apiKey: String, model: String) {
+        viewModelScope.launch {
+            prefsRepo.setGeminiApiKey(apiKey)
+            prefsRepo.setGeminiModel(model)
+            statusMsg.value = if (apiKey.isBlank()) "Gemini API key cleared" else "Gemini AI Coach configured ✓"
+        }
+    }
+
+    fun clearGeminiApiKey() {
+        viewModelScope.launch {
+            prefsRepo.setGeminiApiKey(null)
+            statusMsg.value = "Gemini API key cleared"
+        }
+    }
+
     fun setDailyStepGoal(goal: Int) {
         viewModelScope.launch { prefsRepo.setDailyStepGoal(goal) }
     }

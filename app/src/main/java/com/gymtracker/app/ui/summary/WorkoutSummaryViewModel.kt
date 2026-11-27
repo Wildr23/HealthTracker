@@ -3,7 +3,9 @@ package com.gymtracker.app.ui.summary
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gymtracker.app.data.db.DataSource
 import com.gymtracker.app.data.db.GymTrackerDatabase
+import com.gymtracker.app.data.db.HcStatus
 import com.gymtracker.app.data.db.HrSampleEntity
 import com.gymtracker.app.data.db.MetricsDao
 import com.gymtracker.app.data.db.RoutineDao
@@ -13,6 +15,7 @@ import com.gymtracker.app.data.db.SupplementTrigger
 import com.gymtracker.app.data.db.WorkoutFull
 import com.gymtracker.app.data.health.HcSession
 import com.gymtracker.app.data.health.HealthSyncRepository
+import com.gymtracker.app.data.health.WorkoutSpo2Summary
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.SupplementRepository
@@ -47,6 +50,7 @@ data class SummaryUiState(
     val inferredSupersetsByExId: Map<Long, Int> = emptyMap(),
     val muscleAnalysis: WorkoutMuscleAnalysis? = null,
     val pendingPostWorkoutSupplements: List<PendingPostWorkoutDose> = emptyList(),
+    val spo2Summary: WorkoutSpo2Summary? = null,
     val hrMax: Int = 185,
     val isSyncingHc: Boolean = false,
     val candidateSessions: List<HcSession>? = null
@@ -68,6 +72,7 @@ class WorkoutSummaryViewModel @Inject constructor(
     private val syncing = MutableStateFlow(false)
     private val candidates = MutableStateFlow<List<HcSession>?>(null)
     private val inferredSupersets = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    private val spo2Flow = MutableStateFlow<WorkoutSpo2Summary?>(null)
 
     private val postWorkoutStackFlow = combine(
         supplementRepository.observeVisibleStack(),
@@ -81,8 +86,14 @@ class WorkoutSummaryViewModel @Inject constructor(
         metricsDao.observeHrSamples(workoutId),
         metricsDao.observeSetMetricsForWorkout(workoutId),
         workoutRepository.observeCompletedWorkouts(),
-        combine(prefsRepo.preferences, syncing, candidates, inferredSupersets, postWorkoutStackFlow) { p, s, c, ss, stackPair ->
-            ExtraSummary(p, s, c, ss, stackPair.first, stackPair.second)
+        combine(
+            prefsRepo.preferences,
+            syncing,
+            candidates,
+            inferredSupersets,
+            combine(postWorkoutStackFlow, spo2Flow) { st, sp -> st to sp }
+        ) { p, s, c, ss, (stackPair, spo2) ->
+            ExtraSummary(p, s, c, ss, stackPair.first, stackPair.second, spo2)
         }
     ) { wf, hr, setMetrics, completedHistory, extra ->
         val mAnalysis = wf?.let {
@@ -126,6 +137,7 @@ class WorkoutSummaryViewModel @Inject constructor(
             inferredSupersetsByExId = extra.inferredSupersets,
             muscleAnalysis = mAnalysis,
             pendingPostWorkoutSupplements = pendingPost,
+            spo2Summary = extra.spo2,
             hrMax = extra.prefs.hrMax,
             isSyncingHc = extra.syncing,
             candidateSessions = extra.candidates
@@ -138,26 +150,41 @@ class WorkoutSummaryViewModel @Inject constructor(
         val candidates: List<HcSession>?,
         val inferredSupersets: Map<Long, Int>,
         val visibleStack: List<com.gymtracker.app.data.db.SupplementWithSchedules>,
-        val todayLogs: List<com.gymtracker.app.data.db.SupplementLogEntity>
+        val todayLogs: List<com.gymtracker.app.data.db.SupplementLogEntity>,
+        val spo2: WorkoutSpo2Summary?
     )
 
     init {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                val w = database.workoutDao().getWorkoutById(workoutId)
-                val dayId = w?.routineDayId ?: return@withContext
-                val day = routineDao.getDayWithExercises(dayId) ?: return@withContext
-                inferredSupersets.value = day.exercises
-                    .mapNotNull { de -> de.dayExercise.supersetGroup?.let { de.exercise.id to it } }
-                    .toMap()
+            val w = withContext(Dispatchers.IO) { database.workoutDao().getWorkoutById(workoutId) }
+            val dayId = w?.routineDayId
+            if (dayId != null) {
+                withContext(Dispatchers.IO) {
+                    val day = routineDao.getDayWithExercises(dayId) ?: return@withContext
+                    inferredSupersets.value = day.exercises
+                        .mapNotNull { de -> de.dayExercise.supersetGroup?.let { de.exercise.id to it } }
+                        .toMap()
+                }
+            }
+
+            if (w != null && !w.isInProgress && !w.excludedFromStats &&
+                w.source == DataSource.APP &&
+                w.hcStatus in listOf(HcStatus.PENDING, HcStatus.NOT_ATTEMPTED) &&
+                w.startedAt.isAfter(Instant.now().minusSeconds(24 * 3600L))
+            ) {
+                refreshWatchSync()
+            } else {
+                spo2Flow.value = runCatching { healthSyncRepository.readWorkoutSpo2(workoutId) }.getOrNull()
             }
         }
     }
 
     fun refreshWatchSync() {
+        if (syncing.value) return
         viewModelScope.launch {
             syncing.value = true
             runCatching { healthSyncRepository.syncWorkout(workoutId) }
+            spo2Flow.value = runCatching { healthSyncRepository.readWorkoutSpo2(workoutId) }.getOrNull()
             syncing.value = false
         }
     }

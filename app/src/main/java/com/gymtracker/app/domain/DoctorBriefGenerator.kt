@@ -55,7 +55,7 @@ object DoctorBriefGenerator {
                     (leanBodyMassKg?.let { ", суха маса ${String.format(Locale.US, "%.1f", it)} кг" } ?: ""))
                 readiness?.let { r ->
                     val sleepH = r.avgSleep7dMinutes?.let { String.format(Locale.US, "%.1f год", it / 60.0) } ?: "—"
-                    appendLine("Годинник (7–14д): сон $sleepH, ЧСС спокою ${r.latestRhr ?: "—"} уд/хв, HRV ${r.latestHrvMs?.roundToInt() ?: "—"} мс, SpO₂ ${r.latestSpo2?.roundToInt() ?: "—"}%")
+                    appendLine("Годинник (7–14д): сон $sleepH, ЧСС спокою ${r.latestRhr ?: "—"} уд/хв, SpO₂ ${r.latestSpo2?.roundToInt() ?: "—"}%")
                 }
                 appendLine()
                 appendLine("⚠️ АЛЕРГІЇ ТА ПОБІЧНІ РЕАКЦІЇ:")
@@ -106,7 +106,7 @@ object DoctorBriefGenerator {
                     (leanBodyMassKg?.let { ", LBM ${String.format(Locale.US, "%.1f", it)} kg" } ?: ""))
                 readiness?.let { r ->
                     val sleepH = r.avgSleep7dMinutes?.let { String.format(Locale.US, "%.1f h", it / 60.0) } ?: "—"
-                    appendLine("Wearable (7–14d): sleep $sleepH, RHR ${r.latestRhr ?: "—"} bpm, HRV ${r.latestHrvMs?.roundToInt() ?: "—"} ms, SpO₂ ${r.latestSpo2?.roundToInt() ?: "—"}%")
+                    appendLine("Wearable (7–14d): sleep $sleepH, RHR ${r.latestRhr ?: "—"} bpm, SpO₂ ${r.latestSpo2?.roundToInt() ?: "—"}%")
                 }
                 appendLine()
                 appendLine("⚠️ ALLERGIES & INTOLERANCES:")
