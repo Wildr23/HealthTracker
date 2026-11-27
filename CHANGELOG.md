@@ -1,5 +1,35 @@
 # Changelog
 
+## v1.6.7 — Security, Biometric Re-Lock, Theme & Audit Hardening
+- **Security & Data Privacy (`AndroidManifest.xml`, `SecureTokenCipher`, `SupabaseHttpClient`, `UserPreferencesRepository`, `EmrAttachmentStorage`, `LabDocumentTextParser`, `MainActivity`):**
+  - Disabled cloud/device backup of sensitive app data (`android:allowBackup="false"`, `data_extraction_rules.xml`, `backup_rules.xml`) and disabled cleartext HTTP (`network_security_config.xml` + `https://` enforcement in `SupabaseHttpClient`).
+  - Encrypted persisted Supabase access/refresh tokens at rest via `AndroidKeyStore` AES-256-GCM (`SecureTokenCipher`) with graceful legacy plaintext migration, and added `Mutex` synchronization around session token refresh in `CloudSyncManager`.
+  - Enforced canonical path confinement and size limits (`25 MB` binary / `2M` chars text) + physical attachment file cleanup on lab report and doctor visit deletion (`EmrAttachmentStorage`), stripped hardcoded personal lab director names from `LabDocumentTextParser`, and consumed incoming `ACTION_SEND` share intents once.
+- **Biometric Session Hardening & Delete Safety (`BiometricHelper`, `SettingsViewModel`, `SettingsScreen`, `HealthViewModel`, `HealthScreen`, `EmrTabSection`):**
+  - Made `promptEmrBiometricUnlock` fail-closed, gated enabling biometric lock on `canAuthenticateEmr(context)`, challenged disabling lock with biometric verification, moved unlock state into `HealthViewModel` with automatic 30s background timeout re-lock, and gated shared EMR file scanning behind biometric unlock.
+  - Added delete confirmation dialogs for Lab Reports, Medical Cases, and Doctor Visits plus a non-diagnostic clinical safety disclaimer in EMR.
+- **Background Services, BLE Scale & OCR (`WorkoutTimerService`, `XiaomiScaleCaptureService`, `BackfillWorker`, `StackReminderReceiver`, `MedicalDocumentOcrEngine`):**
+  - Switched `WorkoutTimerService` to `FOREGROUND_SERVICE_TYPE_SPECIAL_USE` with native chronometer ticks (replacing 1s polling loops) and rest-completion alert notification.
+  - Added `Mutex` burst protection + `SecurityException`/`IllegalStateException` guards in `XiaomiScaleCaptureService`, 8s timeouts on `goAsync()` receivers, synchronized PDFBox/tessdata initialization + streaming single-page PDF OCR rendering + EXIF rotation in `MedicalDocumentOcrEngine`, 90-day dynamic `BackfillWorker` window, and private/idempotent `StackReminderReceiver`.
+- **Clinical Domain, Importer & Charts (`SupplementInteractionEngine`, `MedicalSafetyEngine`, `SmartCheckupEngine`, `XiaomiBodyCompositionCalculator`, `JefitCsvParser`, `Theme`, `Charts`):**
+  - Fixed Xiaomi high-body-fat `>63% -> 75%` cliff, short-token substring false positives in supplement matching, clinical prescription rules (Anticoagulants, SSRIs, ACEi/ARBs, PPIs), multi-dose Zinc/D3 & `ABOVE_OPT` checkup logic, `distance_mi` -> km conversion and distinct EID mapping count in `JefitCsvParser`, and `Locale.US` numeric formatting across engines and UI screens.
+  - Added `AppSemanticColors` / `LocalAppSemanticColors` for light/dark theme fidelity and upgraded `Charts.kt` (`VitalsTrendChart`, `LabMarkerTrendChart`, hoisted `DateTimeFormatter`, proportional Y-axis padding & tap tooltips).
+- **Health Connect Heart Rate Fallback & Xiaomi Scale Sync (`HealthConnectDataSource`, `ScaleReadingsRepository`, `XiaomiScaleScreen`):**
+  - Added `PERMISSION_READ_HEALTH_DATA_HISTORY` 29-day window clamping so Health Connect vitals/activity reads no longer fail when history access is ungranted, plus unfiltered origin retry and `HeartRateRecord` overnight/daily fallback for `RestingHR`.
+  - Added automatic + on-demand Xiaomi Smart Scale body composition write-back to Health Connect (`WeightRecord`, `BodyFatRecord`, `LeanBodyMassRecord`, `BoneMassRecord`, `BodyWaterMassRecord`, `BasalMetabolicRateRecord`) with idempotent daily client IDs.
+
+## v1.6.6 — Wellbeing Index, HC Vitals Diagnostics, Blood Lab Edit & OCR Scanner, and Consultation OCR Overhaul
+- **Wellbeing Index & Health Connect Diagnostics (`VitalsReadinessTab`, `ReadinessEngine`, `HealthConnectDataSource`, `ConnectedDevicesScreen`):**
+  - Renamed *Morning Readiness / Ранкова готовність* → **Wellbeing Index / Індекс самопочуття** with a live active-sensors subtitle (`Sleep`, `Resting HR`, `SpO₂`, `HRV`, `Temp`).
+  - Added granular `HRV` and `Skin / Body Temperature` permission tracking + `READ_BODY_TEMPERATURE` fallback in `HealthConnectDataSource`, and clear diagnostics inside empty `HRV` / `Temp` chart tabs explaining missing permissions vs OnePlus `OHealth` Health Connect export limitations.
+- **Blood Labs UX, Edit, OCR Scanner & Markdown Archive Import (`HealthScreen`, `HealthViewModel`, `LabDocumentTextParser`, `LabReferenceCatalog`):**
+  - Replaced accidental-swipe-dismissible `ModalBottomSheet` in both **Blood Lab Editor** and **Visit Editor** with full-screen non-swipe-dismissible dialogs with sticky `TopAppBar` Save/Cancel controls and discard confirmation.
+  - Added **Edit Lab Report** on existing lab cards (preserving `id` & `remoteId`) plus clickable attachment chips and 42 total biomarkers (added `FT4`, `FT3`, `Direct Bilirubin`, `ALP`, `Total Protein`, `Total Cholesterol`, `Non-HDL`, `Atherogenic Index`, `HOMA-IR`, `RBC`, `Hematocrit`, `WBC`, `Platelets`, `ESR`, `Lymphocytes %`, `Neutrophils %`, `ASLO` with automatic unit conversion).
+  - Added **Blood Lab PDF / Photo OCR Scanner**, 1-tap **`.md` Archive Import**, expandable raw OCR text verification, and automatic `ACTION_SEND` Share Target classification routing blood labs to Tab 1 and doctor consultations to Tab 2 (with 1-tap switch between them).
+- **Consultation PDF & OCR Overhaul (`MedicalDocumentOcrEngine`, `PrescriptionTextParser`):**
+  - Upgraded PDF extraction with `PDFTextStripper.sortByPosition = true`, garbled text-layer validation, high-resolution `RENDER_MODE_FOR_PRINT` rendering for image-only PDFs, and Tesseract `PSM_SINGLE_BLOCK` + `preserve_interword_spaces = 1`.
+  - Added section-aware parsing for Ukrainian clinic conclusions (*ОН Клінік*, *Медея*, *АРТМЕДІУЗ*, *SMARTLAB*, *Invivo*): multi-line diagnoses, Ukrainian month follow-up dates, department-priority specialty detection, wrapped medication table rows (`Так | дн | шт`), and `Коментар лікаря` isolation to prevent false prescription matches.
+
 ## v1.6.5 — Personal Medical Card (EMR), Doctor Visits, Offline PDF/OCR & Auto-Sync Watch UX
 - **Personal Medical Card (`Медкартка` inside `Здоров'я+`, zero extra bottom tabs)**:
   - **Medical Cases & Doctor Visits (`medical_cases`, `doctor_visits`)**: Group consultations (presets for *ОН Клінік Одеса*, *Одрекс*, *Інто-Сана*), complaints, diagnoses, follow-up dates, and private-vault PDF/photo attachments (`FileProvider`, never public gallery).

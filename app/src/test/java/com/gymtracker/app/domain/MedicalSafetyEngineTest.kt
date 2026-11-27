@@ -107,4 +107,65 @@ class MedicalSafetyEngineTest {
         assertTrue(brief.contains("Моваліс"))
         assertEquals(true, brief.contains("102.5"))
     }
+
+    @Test
+    fun `detects anticoagulant omega3, SSRI rhodiola, ACEi potassium, and PPI absorption alerts`() {
+        val omega = SupplementWithSchedules(
+            item = SupplementItemEntity(
+                id = 1L,
+                nameEn = "Omega-3 EPA/DHA",
+                nameUk = "Омега-3",
+                category = SupplementCategory.OMEGA_3,
+                defaultDose = 2000.0,
+                unit = SupplementUnit.MG
+            ),
+            schedules = emptyList()
+        )
+        val rhodiola = SupplementWithSchedules(
+            item = SupplementItemEntity(
+                id = 2L,
+                nameEn = "Rhodiola Rosea",
+                nameUk = "Родіола рожева",
+                category = SupplementCategory.OTHER,
+                defaultDose = 300.0,
+                unit = SupplementUnit.MG
+            ),
+            schedules = emptyList()
+        )
+        val electrolytes = SupplementWithSchedules(
+            item = SupplementItemEntity(
+                id = 3L,
+                nameEn = "Potassium Electrolytes",
+                nameUk = "Електроліти з калієм",
+                category = SupplementCategory.MINERAL,
+                defaultDose = 1.0,
+                unit = SupplementUnit.SCOOP
+            ),
+            schedules = emptyList()
+        )
+        val b12 = SupplementWithSchedules(
+            item = SupplementItemEntity(
+                id = 4L,
+                nameEn = "Vitamin B12",
+                nameUk = "Вітамін B12",
+                category = SupplementCategory.VITAMIN,
+                defaultDose = 500.0,
+                unit = SupplementUnit.MCG
+            ),
+            schedules = emptyList()
+        )
+        val fullStack = listOf(omega, rhodiola, electrolytes, b12)
+
+        val coagAlerts = MedicalSafetyEngine.evaluatePrescription("Apixaban 5 mg", "апіксабан", emptyList(), fullStack)
+        assertTrue(coagAlerts.any { it.id == "rx_anticoagulant_stack" })
+
+        val ssriAlerts = MedicalSafetyEngine.evaluatePrescription("Escitalopram 10 mg", "есциталопрам", emptyList(), fullStack)
+        assertTrue(ssriAlerts.any { it.id == "rx_ssri_rhodiola" })
+
+        val aceAlerts = MedicalSafetyEngine.evaluatePrescription("Ramipril 5 mg", "раміприл", emptyList(), fullStack)
+        assertTrue(aceAlerts.any { it.id == "rx_ace_potassium" })
+
+        val ppiAlerts = MedicalSafetyEngine.evaluatePrescription("Omeprazole 20 mg", "омепразол", emptyList(), fullStack)
+        assertTrue(ppiAlerts.any { it.id == "rx_ppi_absorption" })
+    }
 }

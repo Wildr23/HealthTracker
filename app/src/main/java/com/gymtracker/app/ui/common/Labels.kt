@@ -87,6 +87,6 @@ fun formatDurationMinSec(seconds: Int): String {
     val h = s / 3600
     val m = (s % 3600) / 60
     val rem = s % 60
-    return if (h > 0) String.format("%d:%02d:%02d", h, m, rem)
-    else String.format("%02d:%02d", m, rem)
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, rem)
+    else String.format(Locale.US, "%02d:%02d", m, rem)
 }

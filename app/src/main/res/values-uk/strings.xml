@@ -66,7 +66,7 @@
 
     <!-- Health Connect Rationale & Status -->
     <string name="hc_rationale_title">Як Health Tracker працює з Health Connect</string>
-    <string name="hc_rationale_body">Health Tracker лише ЧИТАЄ пульс, калорії, кроки, сон, кисень у крові (SpO₂) та сесії тренувань, записані твоїм OnePlus Watch 3 через OHealth.\n\nДодаток ніколи не записує дублікати назад у Health Connect. Усі дані зберігаються локально на телефоні (з можливістю власних резервних копій).</string>
+    <string name="hc_rationale_body">Health Tracker читає пульс, калорії, кроки, сон, кисень у крові (SpO₂) та сесії тренувань, записані твоїм OnePlus Watch 3 через OHealth.\n\nДодаток ніколи не записує дублікати тренувань у Health Connect. За твоїм дозволом він записує в Health Connect ЛИШЕ заміри ваг Xiaomi (вага, % жиру, безжирова маса, кісткова маса, вода в тілі, BMR). Усі інші дані зберігаються локально на телефоні.</string>
     <string name="hc_status_matched">Годинник підключено</string>
     <string name="hc_status_pending">Очікування синхронізації</string>
     <string name="hc_status_hr_only">Лише фоновий пульс</string>
@@ -723,7 +723,7 @@
     <string name="health_tab_labs">Аналізи</string>
     <string name="health_tab_journal">Самопочуття</string>
     <string name="health_tab_body">Тіло</string>
-    <string name="health_readiness_title">Ранкова готовність</string>
+    <string name="health_readiness_title">Індекс самопочуття</string>
     <string name="health_readiness_peak">Пік</string>
     <string name="health_readiness_good">Добре</string>
     <string name="health_readiness_mod">Помірно</string>
@@ -734,6 +734,12 @@
     <string name="health_vitals_spo2">SpO₂ (%)</string>
     <string name="health_vitals_temp">Темп. Δ (°C)</string>
     <string name="health_vitals_no_data">Немає вітальних даних — натисни Оновити.</string>
+    <string name="health_vitals_hrv_ohealth_note">OHealth (OnePlus Watch) зараз не експортує HRV в Android Health Connect — показник доступний лише всередині OHealth. Графік з\'явиться автоматично, щойно OHealth додасть експорт або при підключенні сумісного пристрою (Galaxy Ring / Oura / Pixel Watch).</string>
+    <string name="health_vitals_temp_ohealth_note">OHealth (OnePlus Watch) зараз не експортує температуру шкіри в Android Health Connect. Якщо увімкнути сумісний датчик або термометр із записом у Health Connect, графік підтягнеться автоматично.</string>
+    <string name="health_vitals_perm_missing_note">Дозвіл Health Connect для цього показника ще не надано. Натисни нижче, щоб увімкнути читання.</string>
+    <string name="health_vitals_grant_perm_btn">Надати дозвіл Health Connect</string>
+    <string name="devices_hrv_perm">HRV (Варіабельність ЧСС)</string>
+    <string name="devices_temp_perm">Температура шкіри та тіла</string>
     <string name="health_checkup_title">Розумний план чекапів</string>
     <string name="health_checkup_due_badge">На часі: %1$d</string>
     <string name="health_checkup_all_ok">Все актуально ✓</string>
@@ -802,4 +808,39 @@
     <string name="health_emr_unlock_btn">Розблокувати</string>
     <string name="settings_emr_biometric_title">Захист Медкартки та Аналізів біометрією</string>
     <string name="settings_emr_biometric_desc">Вимагати відбиток або PIN перед відкриттям аналізів і візитів</string>
+
+    <!-- v1.6.6 Blood Lab OCR, Archive Import, Edit Labs & Safe Dialogs -->
+    <string name="health_labs_scan_btn">Скан PDF / Фото</string>
+    <string name="health_labs_import_md_btn">Імпорт .md</string>
+    <string name="health_labs_edit_title">Редагувати аналіз</string>
+    <string name="health_labs_ocr_review_title">Перевірка розпізнаного аналізу</string>
+    <string name="health_labs_filled_tab">Заповнені (%1$d)</string>
+    <string name="health_labs_search_hint">Пошук показника (АЛТ, Вітамін D, ЛПНЩ…)</string>
+    <string name="health_labs_archive_dialog_title">Імпорт архіву аналізів</string>
+    <string name="health_labs_archive_import_btn">Імпортувати (%1$d)</string>
+    <string name="health_labs_archive_imported">Імпортовано аналізів: %1$d</string>
+    <string name="health_labs_switch_to_visit">Це консультація лікаря? Відкрити як Візит</string>
+    <string name="health_emr_switch_to_lab">Це бланк аналізів? Відкрити як Аналіз</string>
+    <string name="health_ocr_raw_text_toggle">Розпізнаний текст (OCR)</string>
+    <string name="health_editor_discard_title">Закрити без збереження?</string>
+    <string name="health_editor_discard_confirm">Закрити</string>
+    <string name="health_labs_notes_label">Нотатка (опц.)</string>
+
+    <!-- v1.6.7 Audit Hardening Strings -->
+    <string name="workout_notif_elapsed_running">Тренування триває</string>
+    <string name="workout_notif_rest_running">Відпочинок між підходами</string>
+    <string name="workout_rest_done_title">Відпочинок завершено</string>
+    <string name="workout_rest_done_body">Час наступного підходу</string>
+    <string name="stack_notif_private_body">Заплановане нагадування</string>
+    <string name="health_emr_safety_disclaimer">Довідкова перевірка сумісності — завжди узгоджуй зміни ліків із лікарем.</string>
+    <string name="settings_emr_biometric_unavailable">Спочатку увімкни PIN-код або відбиток пальця в налаштуваннях Android.</string>
+    <string name="action_confirm_delete_title">Видалити запис?</string>
+    <string name="action_confirm_delete_body">Обраний запис буде видалено з активного журналу.</string>
+    <string name="devices_scale_write_perm">Запис даних ваг Xiaomi у Health Connect</string>
+    <string name="scale_hc_title">Синхронізація з Health Connect</string>
+    <string name="scale_hc_desc">Автоматично передає зважування з ваг Xiaomi (вага, % жиру, безжирова і кісткова маса, вода, BMR) у Health Connect.</string>
+    <string name="scale_hc_grant_btn">Дозволити запис у HC</string>
+    <string name="scale_hc_export_btn">Експортувати історію ваг у Health Connect</string>
+    <string name="scale_hc_export_done">Передано %1$d дн. (%2$d записів) у Health Connect ✓</string>
+    <string name="scale_hc_export_failed">Не вдалося експортувати в Health Connect</string>
 </resources>

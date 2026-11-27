@@ -15,10 +15,13 @@ import com.gymtracker.app.data.db.SupplementItemEntity
 import com.gymtracker.app.data.db.SupplementScheduleEntity
 import com.gymtracker.app.data.db.SupplementTrigger
 import com.gymtracker.app.data.db.SyncState
+import com.gymtracker.app.data.health.EmrAttachmentStorage
 import com.gymtracker.app.work.StackReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -30,7 +33,8 @@ class MedicalRecordsRepository @Inject constructor(
     private val database: GymTrackerDatabase,
     private val medicalRecordDao: MedicalRecordDao,
     private val supplementDao: SupplementDao,
-    private val reminderScheduler: StackReminderScheduler
+    private val reminderScheduler: StackReminderScheduler,
+    private val emrAttachmentStorage: EmrAttachmentStorage
 ) {
 
     fun observeCases(): Flow<List<MedicalCaseEntity>> = medicalRecordDao.observeCases()
@@ -163,6 +167,10 @@ class MedicalRecordsRepository @Inject constructor(
         medicalRecordDao.updateVisit(
             existing.copy(deletedAt = now, updatedAt = now, syncState = SyncState.PENDING_UPLOAD)
         )
+        val paths = runCatching {
+            Json.decodeFromString<List<String>>(existing.attachmentPathsJson)
+        }.getOrDefault(emptyList())
+        paths.forEach { emrAttachmentStorage.deleteAttachment(it) }
     }
 
     suspend fun deletePrescription(rxId: Long) = withContext(Dispatchers.IO) {

@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -44,12 +45,15 @@ class XiaomiScaleBootReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                if (shouldSyncBle) {
-                    bleController.syncBackgroundScan()
+                withTimeout(8_000L) {
+                    if (shouldSyncBle) {
+                        bleController.syncBackgroundScan()
+                    }
+                    if (shouldSyncReminders) {
+                        stackReminderScheduler.rescheduleAll()
+                    }
                 }
-                if (shouldSyncReminders) {
-                    stackReminderScheduler.rescheduleAll()
-                }
+            } catch (_: Throwable) {
             } finally {
                 pendingResult.finish()
             }

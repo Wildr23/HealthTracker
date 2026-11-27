@@ -233,7 +233,7 @@ class TodayViewModel @Inject constructor(
 
     fun requiredPermissionsToRequest(): Set<String> {
         val state = permState.value
-        val core = healthDataSource.requiredCorePermissions()
+        val core = healthDataSource.requiredCorePermissions() + healthDataSource.scaleWritePermissions()
         return if (state != null) core + healthDataSource.optionalHistoryAndBgPermissions(state) else core
     }
 

@@ -121,7 +121,7 @@ object XiaomiBodyCompositionCalculator {
         }
 
         val fatRaw = (1.0 - (((lbmCoeff - lbmSub) * coeff) / safeWeightKg)) * 100.0
-        val fatPercent = round1((if (fatRaw > 63.0) 75.0 else fatRaw).coerceIn(5.0, 75.0))
+        val fatPercent = round1(fatRaw.coerceIn(5.0, 65.0))
         val leanBodyMassKg = round1((safeWeightKg * (1.0 - fatPercent / 100.0)).coerceAtLeast(10.0))
 
         val waterRaw = (100.0 - fatPercent) * 0.7

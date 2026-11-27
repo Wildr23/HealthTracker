@@ -154,4 +154,30 @@ class JefitCsvImporterTest {
         assertEquals(12090.0, nov17Vol, 0.1)
         assertNotNull(wNov17.exercises.first().sets.first().completedAt)
     }
+
+    @Test
+    fun cardioDistanceMiConvertsToKm_andUnmappedEidDoesNotInflateMappedCount() {
+        val cardioExercise = loadCatalog().first {
+            it.type == ExerciseType.CARDIO && it.jefitEid != null && it.jefitNameMatch == null
+        }
+        val mappedEid = cardioExercise.jefitEid!!
+        val csv = """
+            ### WORKOUT SESSIONS ###
+            _id,starttime,endtime
+            s1,1732110000,1732111800
+            ### EXERCISE LOGS ###
+            _id,belongsession,eid,ename,mydate,logs,logTime
+            el1,s1,$mappedEid,${cardioExercise.nameEn},2026-11-20,20:2.0,1732110000
+            el2,s1,999999,Unknown Machine,2026-11-20,50x10,1732110100
+            ### EXERCISE SET LOGS ###
+            exercise_log_id,set_index,reps,weight_lbs,duration,calories,distance_mi,log_time
+            el1,0,,,1200,250,2.0,1732111200
+        """.trimIndent()
+
+        val bundle = JefitCsvParser(listOf(cardioExercise)).parse(csv)
+        assertEquals(1, bundle.report.distinctEidsMapped)
+        assertEquals(listOf(999999), bundle.report.unmappedEids)
+        val cardioSet = bundle.workouts.single().exercises.single().sets.single()
+        assertEquals(3.22, cardioSet.distanceKm!!, 0.01)
+    }
 }

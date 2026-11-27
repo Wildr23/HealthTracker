@@ -12,7 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material3.Card
+import com.gymtracker.app.ui.theme.LocalAppSemanticColors
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -28,7 +28,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
 import com.gymtracker.app.ui.common.labelRes
-import com.gymtracker.app.ui.theme.CardElevated
+
 import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.ObsidianCard
@@ -67,7 +67,7 @@ fun InsightsScreen(
                                 LinearProgressIndicator(
                                     progress = { stat.workSets.toFloat() / maxSets.toFloat() },
                                     color = ElectricBlue,
-                                    trackColor = CardElevated,
+                                    trackColor = LocalAppSemanticColors.current.cardElevated,
                                     gapSize = 0.dp,
                                     drawStopIndicator = {},
                                     modifier = Modifier

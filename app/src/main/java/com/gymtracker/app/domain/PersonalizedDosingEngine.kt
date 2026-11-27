@@ -14,6 +14,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 import kotlin.math.roundToInt
 
 enum class AdvicePriority {
@@ -79,10 +80,13 @@ object PersonalizedDosingEngine {
             else -> 5.0
         }
         val recommendedCreatineSplits = if (recommendedCreatineG >= 8.0) 2 else 1
-        val currentCreatineG = creatineItems.sumOf { dailyScheduledTotal(it) }
+        val currentCreatineG = creatineItems.sumOf { sw ->
+            val raw = dailyScheduledTotal(sw)
+            if (sw.item.unit == SupplementUnit.MG) raw / 1000.0 else raw
+        }
         val currentCreatineSplits = creatineItems.sumOf { activeDoseCount(it) }
-        val lbmText = effectiveLbm?.let { String.format("%.1f кг LBM", it) } ?: "${safeWeight.roundToInt()} кг"
-        val lbmTextEn = effectiveLbm?.let { String.format("%.1f kg LBM", it) } ?: "${safeWeight.roundToInt()} kg"
+        val lbmText = effectiveLbm?.let { String.format(Locale.US, "%.1f кг LBM", it) } ?: "${safeWeight.roundToInt()} кг"
+        val lbmTextEn = effectiveLbm?.let { String.format(Locale.US, "%.1f kg LBM", it) } ?: "${safeWeight.roundToInt()} kg"
 
         if (recommendedCreatineG >= 8.0 && (creatineItems.isEmpty() || currentCreatineG < recommendedCreatineG - 1.5 || currentCreatineSplits < 2)) {
             result += PersonalizedStackAdvice(
@@ -128,7 +132,10 @@ object PersonalizedDosingEngine {
         // 3. Vitamin D3 (25-OH lab deficiency OR 100+ kg body-fat sequestration)
         val vitDMarker = latestMarkers["VITAMIN_D"]
         val d3Items = byTag[IngredientTag.VITAMIN_D3].orEmpty()
-        val currentD3Iu = d3Items.sumOf { dailyScheduledTotal(it) }
+        val currentD3Iu = d3Items.sumOf { sw ->
+            val raw = dailyScheduledTotal(sw)
+            if (sw.item.unit == SupplementUnit.MCG) raw * 40.0 else raw
+        }
         if (vitDMarker != null && vitDMarker.value < 45.0) {
             val isDeficient = vitDMarker.value < 30.0
             result += PersonalizedStackAdvice(
@@ -158,8 +165,8 @@ object PersonalizedDosingEngine {
                 titleEn = "D3 at ${safeWeight.roundToInt()} kg: consider ~4000 IU",
                 summaryUk = "Жиророзчинний D3 частково депонується в тканинах при масі 95+ кг; для утримання 50+ нг/мл часто потрібно ~4000 МО (перевір по аналізу 25-OH).",
                 summaryEn = "Fat-soluble D3 distributes into larger tissue mass above 95 kg; ~4000 IU is common maintenance (verify via 25-OH lab).",
-                reasonDataUk = "Вага ${safeWeight.roundToInt()} кг" + (bodyFatPercent?.let { String.format(", %.1f%% жиру", it) } ?: "") + " • зараз у стеку ${currentD3Iu.roundToInt()} МО.",
-                reasonDataEn = "Weight ${safeWeight.roundToInt()} kg" + (bodyFatPercent?.let { String.format(", %.1f%% fat", it) } ?: "") + " • current stack ${currentD3Iu.roundToInt()} IU."
+                reasonDataUk = "Вага ${safeWeight.roundToInt()} кг" + (bodyFatPercent?.let { String.format(Locale.US, ", %.1f%% жиру", it) } ?: "") + " • зараз у стеку ${currentD3Iu.roundToInt()} МО.",
+                reasonDataEn = "Weight ${safeWeight.roundToInt()} kg" + (bodyFatPercent?.let { String.format(Locale.US, ", %.1f%% fat", it) } ?: "") + " • current stack ${currentD3Iu.roundToInt()} IU."
             )
         }
 
@@ -171,13 +178,13 @@ object PersonalizedDosingEngine {
             val driversUk = buildList {
                 if (sleep7d != null && sleep7d < 400) add("недосип (${sleep7d / 60}г ${sleep7d % 60}хв)")
                 if (vitDMarker != null && vitDMarker.value < 35.0) add("низький D3 (${vitDMarker.value})")
-                if (bodyFatPercent != null && bodyFatPercent >= 23.0) add("% жиру (${String.format("%.1f", bodyFatPercent)}%)")
+                if (bodyFatPercent != null && bodyFatPercent >= 23.0) add("% жиру (${String.format(Locale.US, "%.1f", bodyFatPercent)}%)")
                 if (readiness?.status == ReadinessStatus.LOW) add("висока втома RHR/HRV")
             }
             val driversEn = buildList {
                 if (sleep7d != null && sleep7d < 400) add("short sleep (${sleep7d / 60}h ${sleep7d % 60}m)")
                 if (vitDMarker != null && vitDMarker.value < 35.0) add("low D3 (${vitDMarker.value})")
-                if (bodyFatPercent != null && bodyFatPercent >= 23.0) add("body fat (${String.format("%.1f", bodyFatPercent)}%)")
+                if (bodyFatPercent != null && bodyFatPercent >= 23.0) add("body fat (${String.format(Locale.US, "%.1f", bodyFatPercent)}%)")
                 if (readiness?.status == ReadinessStatus.LOW) add("elevated RHR/HRV strain")
             }
             val causeStrUk = if (driversUk.isNotEmpty()) driversUk.joinToString(", ") else "перевір ЛГ, ФСГ, ГСПГ, Пролактин, Естрадіол, ТТГ"

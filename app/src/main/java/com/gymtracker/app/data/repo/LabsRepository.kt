@@ -7,6 +7,7 @@ import com.gymtracker.app.data.db.LabMarkerEntity
 import com.gymtracker.app.data.db.LabReportEntity
 import com.gymtracker.app.data.db.LabReportWithMarkers
 import com.gymtracker.app.data.db.SyncState
+import com.gymtracker.app.data.health.EmrAttachmentStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -18,7 +19,8 @@ import javax.inject.Singleton
 @Singleton
 class LabsRepository @Inject constructor(
     private val database: GymTrackerDatabase,
-    private val labDao: LabDao
+    private val labDao: LabDao,
+    private val emrAttachmentStorage: EmrAttachmentStorage
 ) {
 
     fun observeReportsWithMarkers(): Flow<List<LabReportWithMarkers>> =
@@ -83,12 +85,15 @@ class LabsRepository @Inject constructor(
 
     suspend fun deleteReport(reportId: Long) = withContext(Dispatchers.IO) {
         val now = Instant.now()
+        var attachmentToDelete: String? = null
         database.withTransaction {
             val existing = labDao.getReportById(reportId) ?: return@withTransaction
+            attachmentToDelete = existing.attachmentPath
             labDao.updateReport(
                 existing.copy(deletedAt = now, updatedAt = now, syncState = SyncState.PENDING_UPLOAD)
             )
             labDao.softDeleteMarkersForReport(reportId, now)
         }
+        emrAttachmentStorage.deleteAttachment(attachmentToDelete)
     }
 }

@@ -7,6 +7,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.gymtracker.app.data.health.EmrAttachmentStorage
 import com.gymtracker.app.data.health.FakeHealthDataSource
 import com.gymtracker.app.data.health.HcDailyVitals
 import com.gymtracker.app.data.health.HealthSyncRepository
@@ -220,7 +221,7 @@ class GymTrackerDatabaseTest {
         assertEquals(2, vitalsRepo.getVitalsOnce().size)
 
         // LabsRepository save + edit preserves kept marker remoteId and soft-deletes removed markers (no ON DELETE CASCADE wipe!)
-        val labsRepo = LabsRepository(db, db.labDao())
+        val labsRepo = LabsRepository(db, db.labDao(), EmrAttachmentStorage(context))
         val reportId = labsRepo.saveReportWithMarkers(
             report = LabReportEntity(reportDate = today, labName = "Synevo"),
             markers = listOf(
@@ -261,7 +262,7 @@ class GymTrackerDatabaseTest {
     fun `emr visit, prescriptions, 1-tap stack import and lossless v1 to v2 migration`() = runTest {
         val prefs = UserPreferencesRepository(context)
         val scheduler = StackReminderScheduler(context, db.supplementDao(), prefs)
-        val emrRepo = MedicalRecordsRepository(db, db.medicalRecordDao(), db.supplementDao(), scheduler)
+        val emrRepo = MedicalRecordsRepository(db, db.medicalRecordDao(), db.supplementDao(), scheduler, EmrAttachmentStorage(context))
         val today = LocalDate.of(2026, 11, 26)
 
         val visitId = emrRepo.saveVisitWithPrescriptions(

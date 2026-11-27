@@ -322,7 +322,7 @@ class JefitCsvParser(
             timestampedStrengthWorkoutsCount = timestampedStrengthWorkouts,
             timestampedStrengthSetsCount = timestampedStrengthSets,
             externalHcDuplicatesCount = externalHcCount,
-            distinctEidsMapped = seenEids.size,
+            distinctEidsMapped = (seenEids - unmappedEids).size,
             unmappedEids = unmappedEids.sorted(),
             routinesCount = routines.size,
             routineDaysCount = routines.sumOf { it.days.size },
@@ -599,7 +599,8 @@ class JefitCsvParser(
             }
             val duration = row["duration"]?.trim()?.toIntOrNull()?.takeIf { it > 0 }
             val cal = row["calories"]?.trim()?.toDoubleOrNull()?.takeIf { it > 0.0 }
-            val dist = row["distance_mi"]?.trim()?.toDoubleOrNull()?.takeIf { it > 0.0 }
+            val distMi = row["distance_mi"]?.trim()?.toDoubleOrNull()?.takeIf { it > 0.0 }
+            val distKm = distMi?.let { round2(it * 1.609344) }
             val logTimeSec = row["log_time"]?.trim()?.toLongOrNull()?.takeIf { it > 1_000_000_000L }
 
             result.getOrPut(elId) { mutableListOf() }.add(
@@ -609,7 +610,7 @@ class JefitCsvParser(
                     reps = reps,
                     durationSec = duration,
                     calories = cal,
-                    distanceKm = dist,
+                    distanceKm = distKm,
                     completedAt = logTimeSec?.let(Instant::ofEpochSecond)
                 )
             )

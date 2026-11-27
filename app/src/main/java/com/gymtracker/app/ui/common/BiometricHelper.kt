@@ -1,9 +1,19 @@
 package com.gymtracker.app.ui.common
 
+import android.content.Context
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.gymtracker.app.R
+
+private const val EMR_AUTHENTICATORS =
+    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+        BiometricManager.Authenticators.BIOMETRIC_WEAK or
+        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
+fun canAuthenticateEmr(context: Context): Boolean =
+    BiometricManager.from(context).canAuthenticate(EMR_AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS
 
 fun promptEmrBiometricUnlock(
     activity: FragmentActivity,
@@ -12,15 +22,9 @@ fun promptEmrBiometricUnlock(
     onSuccess: () -> Unit,
     onError: (String) -> Unit
 ) {
-    val authenticators =
-        BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.BIOMETRIC_WEAK or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-
     val manager = BiometricManager.from(activity)
-    if (manager.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
-        // Device has no PIN/biometric configured -> unlock gracefully rather than deadlocking user
-        onSuccess()
+    if (manager.canAuthenticate(EMR_AUTHENTICATORS) != BiometricManager.BIOMETRIC_SUCCESS) {
+        onError(activity.getString(R.string.settings_emr_biometric_unavailable))
         return
     }
 
@@ -44,7 +48,7 @@ fun promptEmrBiometricUnlock(
     val info = BiometricPrompt.PromptInfo.Builder()
         .setTitle(title)
         .setSubtitle(subtitle)
-        .setAllowedAuthenticators(authenticators)
+        .setAllowedAuthenticators(EMR_AUTHENTICATORS)
         .build()
 
     prompt.authenticate(info)

@@ -1,6 +1,7 @@
 package com.gymtracker.app.domain
 
 import com.gymtracker.app.data.db.DailyVitalsEntity
+import java.util.Locale
 import kotlin.math.roundToInt
 
 enum class ReadinessStatus {
@@ -39,7 +40,23 @@ data class DailyReadinessSnapshot(
     val latestSpo2: Double?,
     val latestTempDeltaC: Double?,
     val signals: List<ReadinessSignal>
-)
+) {
+    fun describeActiveInputs(isUk: Boolean): String {
+        val parts = buildList {
+            if (latestSleepMinutes != null) add(if (isUk) "Сон" else "Sleep")
+            if (latestRhr != null) add(if (isUk) "ЧСС спокою" else "Resting HR")
+            if (latestSpo2 != null) add("SpO₂")
+            if (latestHrvMs != null) add("HRV")
+            if (latestTempDeltaC != null) add(if (isUk) "Температура" else "Temp")
+        }
+        return if (parts.isEmpty()) {
+            if (isUk) "Немає даних із годинника" else "No watch inputs synced yet"
+        } else {
+            val prefix = if (isUk) "На основі: " else "Based on: "
+            prefix + parts.joinToString(", ")
+        }
+    }
+}
 
 object ReadinessEngine {
 
@@ -132,8 +149,8 @@ object ReadinessEngine {
             signals += ReadinessSignal(
                 id = "temp_spike",
                 isWarning = true,
-                titleUk = String.format("Температура шкіри +%.1f°C", latestTemp),
-                titleEn = String.format("Skin temperature +%.1f°C", latestTemp),
+                titleUk = String.format(Locale.US, "Температура шкіри +%.1f°C", latestTemp),
+                titleEn = String.format(Locale.US, "Skin temperature +%.1f°C", latestTemp),
                 detailUk = "Підвищення нічної температури часто передує вірусній інфекції за 1–2 дні.",
                 detailEn = "Overnight temperature spike can precede viral illness by 1–2 days."
             )
@@ -144,8 +161,8 @@ object ReadinessEngine {
             signals += ReadinessSignal(
                 id = "spo2_low",
                 isWarning = true,
-                titleUk = String.format("Низька SpO₂: %.1f%%", latestSpo2),
-                titleEn = String.format("Low SpO₂: %.1f%%", latestSpo2),
+                titleUk = String.format(Locale.US, "Низька SpO₂: %.1f%%", latestSpo2),
+                titleEn = String.format(Locale.US, "Low SpO₂: %.1f%%", latestSpo2),
                 detailUk = "Перевір якість дихання уві сні та провітрювання спальні.",
                 detailEn = "Check sleep breathing quality and bedroom ventilation."
             )
@@ -169,8 +186,8 @@ object ReadinessEngine {
                 isWarning = false,
                 titleUk = "Синхронізуй годинник або кільце",
                 titleEn = "Sync watch or smart ring",
-                detailUk = "Підтягни сон, RHR та HRV з Health Connect, щоб бачити персональний індекс готовності.",
-                detailEn = "Pull sleep, RHR, and HRV from Health Connect to track personal readiness."
+                detailUk = "Підтягни сон, RHR та SpO₂ з Health Connect, щоб бачити персональний індекс самопочуття.",
+                detailEn = "Pull sleep, RHR, and SpO₂ from Health Connect to track your personal wellbeing index."
             )
         }
 

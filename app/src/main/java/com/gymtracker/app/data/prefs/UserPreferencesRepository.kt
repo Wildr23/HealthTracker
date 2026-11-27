@@ -175,8 +175,8 @@ class UserPreferencesRepository @Inject constructor(
                 ?: BuildConfig.SUPABASE_PUBLISHABLE_KEY,
             supabaseUserEmail = prefs[Keys.SUPABASE_EMAIL]?.takeIf { it.isNotBlank() },
             supabaseUserId = prefs[Keys.SUPABASE_USER_ID]?.takeIf { it.isNotBlank() },
-            supabaseAccessToken = prefs[Keys.SUPABASE_ACCESS_TOKEN]?.takeIf { it.isNotBlank() },
-            supabaseRefreshToken = prefs[Keys.SUPABASE_REFRESH_TOKEN]?.takeIf { it.isNotBlank() },
+            supabaseAccessToken = SecureTokenCipher.decrypt(prefs[Keys.SUPABASE_ACCESS_TOKEN]),
+            supabaseRefreshToken = SecureTokenCipher.decrypt(prefs[Keys.SUPABASE_REFRESH_TOKEN]),
             supabaseAccessExpiresAtSec = prefs[Keys.SUPABASE_EXPIRES_AT_SEC] ?: 0L,
             supabaseLastSyncEpochSec = prefs[Keys.SUPABASE_LAST_SYNC_SEC] ?: 0L,
             supabaseAutoSyncEnabled = prefs[Keys.SUPABASE_AUTO_SYNC] ?: true,
@@ -305,9 +305,9 @@ class UserPreferencesRepository @Inject constructor(
         context.dataStore.edit { prefs ->
             prefs[Keys.SUPABASE_USER_ID] = userId
             if (email.isNullOrBlank()) prefs.remove(Keys.SUPABASE_EMAIL) else prefs[Keys.SUPABASE_EMAIL] = email
-            prefs[Keys.SUPABASE_ACCESS_TOKEN] = accessToken
+            prefs[Keys.SUPABASE_ACCESS_TOKEN] = SecureTokenCipher.encrypt(accessToken)
             if (refreshToken.isNullOrBlank()) prefs.remove(Keys.SUPABASE_REFRESH_TOKEN)
-            else prefs[Keys.SUPABASE_REFRESH_TOKEN] = refreshToken
+            else prefs[Keys.SUPABASE_REFRESH_TOKEN] = SecureTokenCipher.encrypt(refreshToken)
             prefs[Keys.SUPABASE_EXPIRES_AT_SEC] = expiresAtSec
         }
     }

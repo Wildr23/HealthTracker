@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -41,12 +42,14 @@ import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.HrZoneColors
+import com.gymtracker.app.ui.theme.LocalAppSemanticColors
 import com.gymtracker.app.ui.theme.TealAccent
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -85,6 +88,9 @@ fun StrengthProgressionChart(
     val epochSpan = (maxEpoch - minEpoch).coerceAtLeast(1.0)
 
     val breakSet = breaks.map { it.afterSessionIndex }.toSet()
+    val dateFmt = remember { DateTimeFormatter.ofPattern("MM/yy") }
+    val latestOnSelect by rememberUpdatedState(onSelectPoint)
+    val latestSelectedPoint by rememberUpdatedState(selectedPoint)
 
     Canvas(
         modifier = modifier
@@ -106,7 +112,7 @@ fun StrengthProgressionChart(
                     val nearestIdx = xs.indices.minByOrNull { abs(xs[it] - offset.x) }
                     if (nearestIdx != null) {
                         val candidate = points[nearestIdx]
-                        onSelectPoint(if (selectedPoint?.workoutId == candidate.workoutId) null else candidate)
+                        latestOnSelect(if (latestSelectedPoint?.workoutId == candidate.workoutId) null else candidate)
                     }
                 }
             }
@@ -279,11 +285,10 @@ fun StrengthProgressionChart(
         }
 
         // First & last date labels
-        val fmt = DateTimeFormatter.ofPattern("MM/yy")
-        val firstLbl = measurer.measure(points.first().date.format(fmt), TextStyle(color = axisColor, fontSize = 10.sp))
+        val firstLbl = measurer.measure(points.first().date.format(dateFmt), TextStyle(color = axisColor, fontSize = 10.sp))
         drawText(firstLbl, topLeft = Offset(leftPad, topPad + plotH + 4.dp.toPx()))
         if (points.size > 1) {
-            val lastLbl = measurer.measure(points.last().date.format(fmt), TextStyle(color = axisColor, fontSize = 10.sp))
+            val lastLbl = measurer.measure(points.last().date.format(dateFmt), TextStyle(color = axisColor, fontSize = 10.sp))
             drawText(lastLbl, topLeft = Offset(size.width - rightPad - lastLbl.size.width, topPad + plotH + 4.dp.toPx()))
         }
     }
@@ -352,7 +357,7 @@ fun RelativeStrengthChart(
             val ratio = ((v - minR) / span).toFloat()
             val y = topPad + plotH * (1f - ratio)
             drawLine(gridColor, Offset(leftPad, y), Offset(size.width - rightPad, y), 1.dp.toPx())
-            val txt = measurer.measure(String.format("%.2fx", v), TextStyle(color = axisColor, fontSize = 9.sp))
+            val txt = measurer.measure(String.format(Locale.US, "%.2fx", v), TextStyle(color = axisColor, fontSize = 9.sp))
             drawText(txt, topLeft = Offset(2.dp.toPx(), y - txt.size.height / 2f))
         }
 
@@ -435,7 +440,7 @@ fun WorkoutHrChart(
             val x2 = xFor(blk.end)
             if (x2 > x1) {
                 drawRect(
-                    color = if (idx % 2 == 0) Color.White.copy(alpha = 0.04f) else TealAccent.copy(alpha = 0.05f),
+                    color = if (idx % 2 == 0) axisColor.copy(alpha = 0.08f) else TealAccent.copy(alpha = 0.05f),
                     topLeft = Offset(x1, topPad),
                     size = Size(x2 - x1, plotH)
                 )
@@ -525,13 +530,16 @@ fun BodyCompositionMetricChart(
     onSelectPoint: (MetricDataPoint?) -> Unit,
     showWeightOverlay: Boolean = false,
     formatAxisValue: (Double) -> String = { v ->
-        if (abs(v - v.roundToInt()) < 0.05) "${v.roundToInt()}" else String.format("%.1f", v)
+        if (abs(v - v.roundToInt()) < 0.05) "${v.roundToInt()}" else String.format(Locale.US, "%.1f", v)
     },
     modifier: Modifier = Modifier
 ) {
     val measurer = rememberTextMeasurer()
     val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
     val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+    val dateFmt = remember { DateTimeFormatter.ofPattern("dd.MM") }
+    val latestOnSelect by rememberUpdatedState(onSelectPoint)
+    val latestSelectedPoint by rememberUpdatedState(selectedPoint)
 
     if (points.isEmpty()) {
         Box(modifier = modifier.fillMaxWidth().height(180.dp))
@@ -571,7 +579,7 @@ fun BodyCompositionMetricChart(
                     val nearestIdx = xs.indices.minByOrNull { abs(xs[it] - offset.x) }
                     if (nearestIdx != null) {
                         val cand = points[nearestIdx]
-                        onSelectPoint(if (selectedPoint?.date == cand.date) null else cand)
+                        latestOnSelect(if (latestSelectedPoint?.date == cand.date) null else cand)
                     }
                 }
             }
@@ -677,11 +685,10 @@ fun BodyCompositionMetricChart(
         }
 
         // First & last date labels
-        val fmt = DateTimeFormatter.ofPattern("dd.MM")
-        val firstLbl = measurer.measure(points.first().date.format(fmt), TextStyle(color = axisColor, fontSize = 10.sp))
+        val firstLbl = measurer.measure(points.first().date.format(dateFmt), TextStyle(color = axisColor, fontSize = 10.sp))
         drawText(firstLbl, topLeft = Offset(leftPad, topPad + plotH + 4.dp.toPx()))
         if (points.size > 1) {
-            val lastLbl = measurer.measure(points.last().date.format(fmt), TextStyle(color = axisColor, fontSize = 10.sp))
+            val lastLbl = measurer.measure(points.last().date.format(dateFmt), TextStyle(color = axisColor, fontSize = 10.sp))
             drawText(lastLbl, topLeft = Offset(size.width - rightPad - lastLbl.size.width, topPad + plotH + 4.dp.toPx()))
         }
     }
@@ -699,7 +706,10 @@ fun WatchDailyBarChart(
 ) {
     val measurer = rememberTextMeasurer()
     val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+    val gridColor = LocalAppSemanticColors.current.chartGrid.copy(alpha = 0.55f)
+    val fmt = remember { DateTimeFormatter.ofPattern("dd.MM") }
+    val latestOnSelect by rememberUpdatedState(onSelectIndex)
+    val latestSelectedIndex by rememberUpdatedState(selectedIndex)
 
     if (dates.isEmpty() || values.isEmpty() || dates.size != values.size) {
         Box(modifier = modifier.fillMaxWidth().height(170.dp))
@@ -720,7 +730,7 @@ fun WatchDailyBarChart(
                     val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
                     val slotW = plotW / values.size.toFloat()
                     val tappedIdx = ((offset.x - leftPad) / slotW).toInt().coerceIn(0, values.lastIndex)
-                    onSelectIndex(if (selectedIndex == tappedIdx) null else tappedIdx)
+                    latestOnSelect(if (latestSelectedIndex == tappedIdx) null else tappedIdx)
                 }
             }
     ) {
@@ -741,11 +751,11 @@ fun WatchDailyBarChart(
             val y = yFor(v)
             drawLine(gridColor, Offset(leftPad, y), Offset(size.width - rightPad, y), 1.dp.toPx())
             val labelStr = if (maxBound >= 1000.0) {
-                if (v < 1.0) "0" else String.format("%.1fk", v / 1000.0)
+                if (v < 1.0) "0" else String.format(Locale.US, "%.1fk", v / 1000.0)
             } else if (maxBound >= 15.0) {
                 "${v.roundToInt()}"
             } else {
-                String.format("%.1f", v)
+                String.format(Locale.US, "%.1f", v)
             }
             val txt = measurer.measure(labelStr, TextStyle(color = axisColor, fontSize = 9.sp))
             drawText(txt, topLeft = Offset(2.dp.toPx(), y - txt.size.height / 2f))
@@ -788,7 +798,6 @@ fun WatchDailyBarChart(
             )
         }
 
-        val fmt = DateTimeFormatter.ofPattern("dd.MM")
         val firstLbl = measurer.measure(dates.first().format(fmt), TextStyle(color = axisColor, fontSize = 9.sp))
         drawText(firstLbl, topLeft = Offset(leftPad, topPad + plotH + 4.dp.toPx()))
         if (dates.size > 1) {
@@ -806,7 +815,8 @@ fun CaffeineDecayChart(
 ) {
     val measurer = rememberTextMeasurer()
     val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+    val gridColor = LocalAppSemanticColors.current.chartGrid.copy(alpha = 0.55f)
+    val semanticColors = LocalAppSemanticColors.current
     val pts = analysis.curvePoints
     if (pts.size < 2) {
         Box(modifier = modifier.fillMaxWidth().height(155.dp))
@@ -829,8 +839,8 @@ fun CaffeineDecayChart(
     val startEpoch = pts.first().instant.epochSecond.toDouble()
     val endEpoch = pts.last().instant.epochSecond.toDouble()
     val spanEpoch = (endEpoch - startEpoch).coerceAtLeast(3600.0)
-    val zone = ZoneId.systemDefault()
-    val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
+    val zone = remember { ZoneId.systemDefault() }
+    val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
 
     Canvas(
         modifier = modifier
@@ -942,11 +952,21 @@ fun CaffeineDecayChart(
             val p = pts[idx]
             val c = coords[idx]
             drawLine(axisColor.copy(alpha = 0.6f), Offset(c.x, topPad), Offset(c.x, topPad + plotH), 1.2.dp.toPx())
-            drawCircle(Color.White, radius = 4.5.dp.toPx(), center = c)
+            drawCircle(semanticColors.tooltipText, radius = 4.5.dp.toPx(), center = c)
             val tipText = "${p.instant.atZone(zone).toLocalTime().format(timeFmt)} • ${p.mg.roundToInt()} mg"
-            val tip = measurer.measure(tipText, TextStyle(color = Color.White, fontSize = 10.sp))
-            val tx = (c.x - tip.size.width / 2f).coerceIn(leftPad, size.width - rightPad - tip.size.width)
-            drawText(tip, topLeft = Offset(tx, 0f))
+            val tip = measurer.measure(tipText, TextStyle(color = semanticColors.tooltipText, fontSize = 10.sp))
+            val padH = 4.dp.toPx()
+            val padV = 2.dp.toPx()
+            val pillW = tip.size.width + padH * 2
+            val pillH = tip.size.height + padV * 2
+            val tx = (c.x - pillW / 2f).coerceIn(leftPad, size.width - rightPad - pillW)
+            drawRoundRect(
+                color = semanticColors.tooltipBg,
+                topLeft = Offset(tx, 0f),
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            )
+            drawText(tip, topLeft = Offset(tx + padH, padV))
         }
 
         // X axis first / now / last time labels
@@ -967,7 +987,9 @@ fun VitalsTrendChart(
 ) {
     val measurer = rememberTextMeasurer()
     val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    val semanticColors = LocalAppSemanticColors.current
+    val gridColor = semanticColors.chartGrid.copy(alpha = 0.55f)
+    val dateFmt = remember { DateTimeFormatter.ofPattern("dd.MM") }
     if (points.isEmpty()) {
         Box(modifier = modifier.fillMaxWidth().height(165.dp))
         return
@@ -976,11 +998,17 @@ fun VitalsTrendChart(
     val allVals = sorted.map { it.second } + listOfNotNull(baselineValue)
     val rawMin = allVals.min()
     val rawMax = allVals.max()
-    val pad = ((rawMax - rawMin) * 0.18).coerceAtLeast(1.0)
+    val baseRange = (rawMax - rawMin).coerceAtLeast(maxOf(abs(rawMax) * 0.1, 0.05))
+    val pad = baseRange * 0.18
     val minVal = rawMin - pad
     val maxVal = rawMax + pad
-    val span = (maxVal - minVal).coerceAtLeast(1.0)
-    val dateFmt = DateTimeFormatter.ofPattern("dd.MM")
+    val span = (maxVal - minVal).coerceAtLeast(0.05)
+
+    fun fmtVal(v: Double): String = when {
+        span < 2.0 -> String.format(Locale.US, "%.2f", v)
+        abs(v) < 10.0 -> String.format(Locale.US, "%.1f", v)
+        else -> v.roundToInt().toString()
+    }
 
     var selectedIdx by remember(sorted) { mutableStateOf<Int?>(null) }
 
@@ -1018,8 +1046,7 @@ fun VitalsTrendChart(
             val v = minVal + span * i / 3.0
             val y = yFor(v)
             drawLine(gridColor, Offset(leftPad, y), Offset(size.width - rightPad, y), 1.dp.toPx())
-            val txt = if (abs(v) < 10.0) String.format("%.1f", v) else v.roundToInt().toString()
-            val lbl = measurer.measure(txt, TextStyle(color = axisColor, fontSize = 9.sp))
+            val lbl = measurer.measure(fmtVal(v), TextStyle(color = axisColor, fontSize = 9.sp))
             drawText(lbl, topLeft = Offset(2.dp.toPx(), y - lbl.size.height / 2f))
         }
 
@@ -1069,11 +1096,20 @@ fun VitalsTrendChart(
             val (d, v) = sorted[idx]
             val c = coords[idx]
             drawLine(axisColor.copy(alpha = 0.6f), Offset(c.x, topPad), Offset(c.x, topPad + plotH), 1.2.dp.toPx())
-            drawCircle(Color.White, radius = 4.5.dp.toPx(), center = c)
-            val valStr = if (abs(v) < 10.0) String.format("%.1f", v) else v.roundToInt().toString()
-            val tip = measurer.measure("${d.format(dateFmt)} • $valStr $unitLabel", TextStyle(color = Color.White, fontSize = 10.sp))
-            val tx = (c.x - tip.size.width / 2f).coerceIn(leftPad, size.width - rightPad - tip.size.width)
-            drawText(tip, topLeft = Offset(tx, 0f))
+            drawCircle(semanticColors.tooltipText, radius = 4.5.dp.toPx(), center = c)
+            val tip = measurer.measure("${d.format(dateFmt)} • ${fmtVal(v)} $unitLabel", TextStyle(color = semanticColors.tooltipText, fontSize = 10.sp))
+            val padH = 4.dp.toPx()
+            val padV = 2.dp.toPx()
+            val pillW = tip.size.width + padH * 2
+            val pillH = tip.size.height + padV * 2
+            val tx = (c.x - pillW / 2f).coerceIn(leftPad, size.width - rightPad - pillW)
+            drawRoundRect(
+                color = semanticColors.tooltipBg,
+                topLeft = Offset(tx, 0f),
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            )
+            drawText(tip, topLeft = Offset(tx + padH, padV))
         }
 
         val firstLbl = measurer.measure(sorted.first().first.format(dateFmt), TextStyle(color = axisColor, fontSize = 9.sp))
@@ -1095,7 +1131,9 @@ fun LabMarkerTrendChart(
 ) {
     val measurer = rememberTextMeasurer()
     val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    val semanticColors = LocalAppSemanticColors.current
+    val gridColor = semanticColors.chartGrid.copy(alpha = 0.55f)
+    val dateFmt = remember { DateTimeFormatter.ofPattern("dd.MM.yy") }
     if (points.isEmpty()) {
         Box(modifier = modifier.fillMaxWidth().height(165.dp))
         return
@@ -1104,22 +1142,53 @@ fun LabMarkerTrendChart(
     val allVals = sorted.map { it.second } + listOfNotNull(labMin, labMax, optMin, optMax)
     val rawMin = allVals.min()
     val rawMax = allVals.max()
-    val pad = ((rawMax - rawMin) * 0.15).coerceAtLeast(1.0)
+    val baseRange = (rawMax - rawMin).coerceAtLeast(maxOf(abs(rawMax) * 0.1, 0.05))
+    val pad = baseRange * 0.15
     val minVal = rawMin - pad
     val maxVal = rawMax + pad
-    val span = (maxVal - minVal).coerceAtLeast(1.0)
-    val dateFmt = DateTimeFormatter.ofPattern("dd.MM.yy")
+    val span = (maxVal - minVal).coerceAtLeast(0.05)
 
-    Canvas(modifier = modifier.fillMaxWidth().height(180.dp)) {
+    val minEpoch = sorted.first().first.toEpochDay().toDouble()
+    val maxEpoch = sorted.last().first.toEpochDay().toDouble()
+    val epochSpan = (maxEpoch - minEpoch).coerceAtLeast(1.0)
+
+    fun fmtVal(v: Double): String = when {
+        span < 2.0 -> String.format(Locale.US, "%.2f", v)
+        abs(v) < 10.0 -> String.format(Locale.US, "%.1f", v)
+        else -> v.roundToInt().toString()
+    }
+
+    var selectedIdx by remember(sorted) { mutableStateOf<Int?>(null) }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(180.dp)
+            .pointerInput(sorted) {
+                detectTapGestures { offset ->
+                    val leftPad = 42.dp.toPx()
+                    val rightPad = 12.dp.toPx()
+                    val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                    val xs = sorted.map { (d, _) ->
+                        val ratio = if (sorted.size <= 1) 0.5f else ((d.toEpochDay() - minEpoch) / epochSpan).toFloat()
+                        leftPad + ratio * plotW
+                    }
+                    val nearestIdx = xs.indices.minByOrNull { abs(xs[it] - offset.x) }
+                    if (nearestIdx != null) {
+                        selectedIdx = if (selectedIdx == nearestIdx) null else nearestIdx
+                    }
+                }
+            }
+    ) {
         val leftPad = 42.dp.toPx()
         val rightPad = 12.dp.toPx()
-        val topPad = 14.dp.toPx()
+        val topPad = 16.dp.toPx()
         val bottomPad = 24.dp.toPx()
         val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
         val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
 
-        fun xFor(idx: Int): Float = if (sorted.size <= 1) leftPad + plotW / 2f
-        else leftPad + (idx.toFloat() / sorted.lastIndex.toFloat()) * plotW
+        fun xFor(d: LocalDate): Float = if (sorted.size <= 1) leftPad + plotW / 2f
+        else leftPad + ((d.toEpochDay() - minEpoch) / epochSpan).toFloat().coerceIn(0f, 1f) * plotW
 
         fun yFor(v: Double): Float {
             val r = ((v - minVal) / span).toFloat().coerceIn(0f, 1f)
@@ -1152,12 +1221,11 @@ fun LabMarkerTrendChart(
             val v = minVal + span * i / 3.0
             val y = yFor(v)
             drawLine(gridColor, Offset(leftPad, y), Offset(size.width - rightPad, y), 1.dp.toPx())
-            val txt = if (abs(v) < 10.0) String.format("%.1f", v) else v.roundToInt().toString()
-            val lbl = measurer.measure(txt, TextStyle(color = axisColor, fontSize = 9.sp))
+            val lbl = measurer.measure(fmtVal(v), TextStyle(color = axisColor, fontSize = 9.sp))
             drawText(lbl, topLeft = Offset(2.dp.toPx(), y - lbl.size.height / 2f))
         }
 
-        val coords = sorted.mapIndexed { idx, (_, v) -> Offset(xFor(idx), yFor(v)) }
+        val coords = sorted.map { (d, v) -> Offset(xFor(d), yFor(v)) }
         if (coords.size > 1) {
             val path = Path().apply {
                 coords.forEachIndexed { idx, pt ->
@@ -1175,6 +1243,26 @@ fun LabMarkerTrendChart(
                 com.gymtracker.app.domain.MarkerZone.BELOW_LAB, com.gymtracker.app.domain.MarkerZone.ABOVE_LAB -> CoralEnergy
             }
             drawCircle(dotColor, radius = 4.5.dp.toPx(), center = c)
+        }
+
+        selectedIdx?.let { idx ->
+            val (d, v) = sorted[idx]
+            val c = coords[idx]
+            drawLine(axisColor.copy(alpha = 0.6f), Offset(c.x, topPad), Offset(c.x, topPad + plotH), 1.2.dp.toPx())
+            drawCircle(semanticColors.tooltipText, radius = 5.dp.toPx(), center = c)
+            val tip = measurer.measure("${d.format(dateFmt)} • ${fmtVal(v)} $unit", TextStyle(color = semanticColors.tooltipText, fontSize = 10.sp))
+            val padH = 4.dp.toPx()
+            val padV = 2.dp.toPx()
+            val pillW = tip.size.width + padH * 2
+            val pillH = tip.size.height + padV * 2
+            val tx = (c.x - pillW / 2f).coerceIn(leftPad, size.width - rightPad - pillW)
+            drawRoundRect(
+                color = semanticColors.tooltipBg,
+                topLeft = Offset(tx, 0f),
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            )
+            drawText(tip, topLeft = Offset(tx + padH, padV))
         }
 
         val firstLbl = measurer.measure(sorted.first().first.format(dateFmt), TextStyle(color = axisColor, fontSize = 9.sp))

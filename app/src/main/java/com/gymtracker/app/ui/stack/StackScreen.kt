@@ -153,6 +153,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -226,9 +227,9 @@ fun StackScreen(
                 is StackSnackbarEvent.LoggedWithUndo -> {
                     val label = if (isUk) event.itemNameUk else event.itemNameEn
                     val msg = if (event.isBatch) {
-                        String.format(batchLoggedPattern, event.logIds.size, label)
+                        String.format(Locale.US, batchLoggedPattern, event.logIds.size, label)
                     } else {
-                        String.format(loggedPattern, label)
+                        String.format(Locale.US, loggedPattern, label)
                     }
                     val res = snackbarHostState.showSnackbar(
                         message = msg,
@@ -2706,7 +2707,7 @@ private fun slotShortLabelUk(slot: StackTimeSlot): String = when (slot) {
 }
 
 private fun formatDose(v: Double): String =
-    if (v % 1.0 == 0.0) v.roundToInt().toString() else String.format("%.1f", v)
+    if (v % 1.0 == 0.0) v.roundToInt().toString() else String.format(Locale.US, "%.1f", v)
 
 private fun unitLabel(unit: SupplementUnit, isUk: Boolean): String = when (unit) {
     SupplementUnit.G -> if (isUk) "г" else "g"

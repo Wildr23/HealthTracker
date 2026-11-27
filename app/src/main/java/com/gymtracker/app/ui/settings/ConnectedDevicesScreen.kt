@@ -143,6 +143,13 @@ fun ConnectedDevicesScreen(
                         if (hc != null) {
                             DevicePermRow(stringResource(R.string.settings_hc_core), hc.coreReadGranted, supported = true)
                             DevicePermRow(stringResource(R.string.devices_distance_perm), hc.distanceReadGranted, supported = true)
+                            DevicePermRow(stringResource(R.string.devices_hrv_perm), hc.hrvReadGranted, supported = true)
+                            DevicePermRow(
+                                stringResource(R.string.devices_temp_perm),
+                                hc.skinTempReadGranted || hc.bodyTempReadGranted,
+                                supported = true
+                            )
+                            DevicePermRow(stringResource(R.string.devices_scale_write_perm), hc.scaleWriteGranted, supported = true)
                             DevicePermRow(stringResource(R.string.settings_hc_history), hc.historyGranted, hc.historySupported)
                             DevicePermRow(stringResource(R.string.settings_hc_bg), hc.backgroundGranted, hc.backgroundSupported)
                         }

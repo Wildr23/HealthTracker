@@ -68,6 +68,7 @@ import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.ObsidianCard
 import java.time.Instant
 import java.time.LocalDate
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -225,7 +226,7 @@ fun WatchActivityScreen(
                                 val d = dates.getOrNull(idx)
                                 if (d != null) {
                                     Text(
-                                        text = "${formatDateShort(d)}: ${item.steps} ${stringResource(R.string.today_steps).lowercase()} • ${String.format("%.2f", item.distanceKm)} ${stringResource(R.string.unit_km)} • ${item.activeKcal.roundToInt()} ${stringResource(R.string.unit_kcal)}",
+                                        text = "${formatDateShort(d)}: ${item.steps} ${stringResource(R.string.today_steps).lowercase()} • ${String.format(Locale.US, "%.2f", item.distanceKm)} ${stringResource(R.string.unit_km)} • ${item.activeKcal.roundToInt()} ${stringResource(R.string.unit_kcal)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = ElectricBlue,
                                         fontWeight = FontWeight.SemiBold
@@ -334,7 +335,7 @@ private fun WatchSessionRowCard(session: CachedWatchActivity) {
                     session.distanceKm?.let { km ->
                         val paceStr = formatPaceOrSpeed(session.exerciseTypeName, km, session.durationSec)
                         ScaleBadgePill(
-                            text = "${String.format("%.2f", km)} ${stringResource(R.string.unit_km)}${paceStr?.let { " • $it" }.orEmpty()}",
+                            text = "${String.format(Locale.US, "%.2f", km)} ${stringResource(R.string.unit_km)}${paceStr?.let { " • $it" }.orEmpty()}",
                             color = EmeraldRest
                         )
                     }
@@ -359,7 +360,7 @@ private fun WatchSessionRowCard(session: CachedWatchActivity) {
 @Composable
 private fun formatWatchMetric(value: Double, metric: WatchChartMetric): String = when (metric) {
     WatchChartMetric.STEPS -> "${value.roundToInt()}"
-    WatchChartMetric.DISTANCE_KM -> "${String.format("%.1f", value)} ${stringResource(R.string.unit_km)}"
+    WatchChartMetric.DISTANCE_KM -> "${String.format(Locale.US, "%.1f", value)} ${stringResource(R.string.unit_km)}"
     WatchChartMetric.ACTIVE_KCAL -> "${value.roundToInt()} ${stringResource(R.string.unit_kcal)}"
 }
 
@@ -367,12 +368,12 @@ private fun formatPaceOrSpeed(type: String, km: Double, durationSec: Long): Stri
     if (km < 0.05 || durationSec < 10) return null
     return if (type.startsWith("BIKING")) {
         val kmh = km / (durationSec / 3600.0)
-        String.format("%.1f km/h", kmh)
+        String.format(Locale.US, "%.1f km/h", kmh)
     } else {
         val minPerKm = (durationSec / 60.0) / km
         val mins = minPerKm.toInt()
         val secs = ((minPerKm - mins) * 60.0).roundToInt().coerceIn(0, 59)
-        String.format("%d:%02d /km", mins, secs)
+        String.format(Locale.US, "%d:%02d /km", mins, secs)
     }
 }
 

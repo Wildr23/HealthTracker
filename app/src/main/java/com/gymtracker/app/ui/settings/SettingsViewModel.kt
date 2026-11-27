@@ -117,7 +117,7 @@ class SettingsViewModel @Inject constructor(
 
     fun permissionsToRequest(): Set<String> {
         val st = hcState.value
-        val core = healthDataSource.requiredCorePermissions()
+        val core = healthDataSource.requiredCorePermissions() + healthDataSource.scaleWritePermissions()
         return if (st != null) core + healthDataSource.optionalHistoryAndBgPermissions(st) else core
     }
 
@@ -171,6 +171,10 @@ class SettingsViewModel @Inject constructor(
 
     fun clearStatusMessage() {
         statusMsg.value = null
+    }
+
+    fun showStatusMessage(message: String) {
+        statusMsg.value = message
     }
 
     fun saveSupabaseConfig(url: String, key: String) {

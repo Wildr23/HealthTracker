@@ -93,9 +93,6 @@ interface ExerciseDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(entity: ExerciseEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertReplace(entity: ExerciseEntity): Long
-
     @Update
     suspend fun update(entity: ExerciseEntity)
 
@@ -132,17 +129,11 @@ interface RoutineDao {
     @Query("SELECT * FROM routine_days WHERE source = :source AND externalId = :externalId LIMIT 1")
     suspend fun findDayByExternalId(source: DataSource, externalId: String): RoutineDayEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertRoutine(routine: RoutineEntity): Long
-
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertRoutine(routine: RoutineEntity): Long
 
     @Update
     suspend fun updateRoutine(routine: RoutineEntity)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertDay(day: RoutineDayEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertDay(day: RoutineDayEntity): Long
@@ -232,9 +223,6 @@ interface WorkoutDao {
 
     @Query("SELECT * FROM workout_sets WHERE remoteId = :remoteId LIMIT 1")
     suspend fun findWorkoutSetByRemoteId(remoteId: String): WorkoutSetEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertWorkout(workout: WorkoutEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertWorkout(workout: WorkoutEntity): Long

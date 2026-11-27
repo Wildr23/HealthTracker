@@ -32,7 +32,7 @@ class BackfillWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         val fromMillis = inputData.getLong(
             KEY_FROM_EPOCH_MILLIS,
-            LocalDate.of(2026, 1, 1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            LocalDate.now().minusDays(90).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         )
         val fromInstant = Instant.ofEpochMilli(fromMillis)
 
@@ -40,29 +40,34 @@ class BackfillWorker @AssistedInject constructor(
         var lastMatched = 0
         var lastTotal = 0
 
-        healthSyncRepository.backfillWorkouts(fromInstant).collect { progress ->
-            lastMatched = progress.matched
-            lastTotal = progress.total
-            setProgress(
-                workDataOf(
-                    KEY_DONE to progress.done,
-                    KEY_TOTAL to progress.total,
-                    KEY_MATCHED to progress.matched,
-                    KEY_HR_ONLY to progress.hrOnly
+        try {
+            healthSyncRepository.backfillWorkouts(fromInstant).collect { progress ->
+                lastMatched = progress.matched
+                lastTotal = progress.total
+                setProgress(
+                    workDataOf(
+                        KEY_DONE to progress.done,
+                        KEY_TOTAL to progress.total,
+                        KEY_MATCHED to progress.matched,
+                        KEY_HR_ONLY to progress.hrOnly
+                    )
                 )
-            )
-            postNotification(
-                title = appContext.getString(R.string.backfill_notif_title),
-                text = appContext.getString(
-                    R.string.backfill_notif_progress,
-                    progress.done,
-                    progress.total,
-                    progress.matched
-                ),
-                max = progress.total,
-                current = progress.done,
-                ongoing = progress.done < progress.total
-            )
+                postNotification(
+                    title = appContext.getString(R.string.backfill_notif_title),
+                    text = appContext.getString(
+                        R.string.backfill_notif_progress,
+                        progress.done,
+                        progress.total,
+                        progress.matched
+                    ),
+                    max = progress.total,
+                    current = progress.done,
+                    ongoing = progress.done < progress.total
+                )
+            }
+        } catch (t: Throwable) {
+            appContext.getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
+            throw t
         }
 
         postNotification(
@@ -97,7 +102,7 @@ class BackfillWorker @AssistedInject constructor(
         ) return
         val nm = appContext.getSystemService(NotificationManager::class.java)
         val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_stat_health_tracker)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(ongoing)

@@ -76,6 +76,7 @@ import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.ObsidianCard
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -387,7 +388,7 @@ fun TodayScreen(
                         )
                         MetricTile(
                             label = stringResource(R.string.today_distance),
-                            value = sum?.distanceKm?.let { "${String.format("%.1f", it)} ${stringResource(R.string.unit_km)}" } ?: "—"
+                            value = sum?.distanceKm?.let { "${String.format(Locale.US, "%.1f", it)} ${stringResource(R.string.unit_km)}" } ?: "—"
                         )
                         MetricTile(
                             label = stringResource(R.string.today_active_kcal),
@@ -437,7 +438,7 @@ fun TodayScreen(
                 }
                 val bedH = state.bedtimeMinutesOfDay / 60
                 val bedM = state.bedtimeMinutesOfDay % 60
-                val bedLabel = if (bedH == 0 && bedM == 0) "24:00" else String.format("%02d:%02d", bedH, bedM)
+                val bedLabel = if (bedH == 0 && bedM == 0) "24:00" else String.format(Locale.US, "%02d:%02d", bedH, bedM)
 
                 ObsidianCard(
                     onClick = onOpenStack,

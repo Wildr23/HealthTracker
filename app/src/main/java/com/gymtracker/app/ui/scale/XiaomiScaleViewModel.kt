@@ -3,6 +3,7 @@ package com.gymtracker.app.ui.scale
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gymtracker.app.data.db.BodyWeightDao
+import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.scale.LiveScaleEvent
@@ -58,6 +59,14 @@ private data class LiveScanRuntimeState(
     val isIgnoringBatteryOptimizations: Boolean = false
 )
 
+private data class HcScaleSyncState(
+    val hcScaleWriteGranted: Boolean = false,
+    val isExportingHc: Boolean = false,
+    val hcExportedDays: Int? = null,
+    val hcExportedRecords: Int? = null,
+    val hcExportFailed: Boolean = false
+)
+
 data class XiaomiScaleUiState(
     val prefs: UserPreferences = UserPreferences(),
     val hasBlePermissions: Boolean = false,
@@ -73,7 +82,12 @@ data class XiaomiScaleUiState(
     val isIgnoringBatteryOptimizations: Boolean = false,
     val resolvedRange: Pair<Double, Double> = 93.0 to 117.0,
     val discoveredScales: List<DiscoveredScale> = emptyList(),
-    val latestSavedReading: ScaleReadingSnapshot? = null
+    val latestSavedReading: ScaleReadingSnapshot? = null,
+    val hcScaleWriteGranted: Boolean = false,
+    val isExportingHc: Boolean = false,
+    val hcExportedDays: Int? = null,
+    val hcExportedRecords: Int? = null,
+    val hcExportFailed: Boolean = false
 )
 
 @HiltViewModel
@@ -81,7 +95,8 @@ class XiaomiScaleViewModel @Inject constructor(
     private val prefsRepo: UserPreferencesRepository,
     private val bodyWeightDao: BodyWeightDao,
     private val readingsRepository: ScaleReadingsRepository,
-    private val bleController: XiaomiScaleBleController
+    private val bleController: XiaomiScaleBleController,
+    private val healthDataSource: HealthDataSource
 ) : ViewModel() {
 
     private val runtime = MutableStateFlow(
@@ -91,6 +106,7 @@ class XiaomiScaleViewModel @Inject constructor(
             isIgnoringBatteryOptimizations = bleController.isIgnoringBatteryOptimizations()
         )
     )
+    private val hcRuntime = MutableStateFlow(HcScaleSyncState())
 
     private var scanJob: Job? = null
     private var impedanceFallbackJob: Job? = null
@@ -102,8 +118,9 @@ class XiaomiScaleViewModel @Inject constructor(
         prefsRepo.preferences,
         bodyWeightDao.observeAll(),
         readingsRepository.latestReading,
-        runtime
-    ) { prefs, weights, latestSaved, rt ->
+        runtime,
+        hcRuntime
+    ) { prefs, weights, latestSaved, rt, hc ->
         val latestValidKg = weights.firstOrNull { !it.flaggedOutlier }?.kg
         val range = bleController.resolveWeightRange(prefs, latestValidKg)
         XiaomiScaleUiState(
@@ -121,7 +138,12 @@ class XiaomiScaleViewModel @Inject constructor(
             isIgnoringBatteryOptimizations = rt.isIgnoringBatteryOptimizations,
             resolvedRange = range,
             discoveredScales = rt.discoveredScales.values.sortedByDescending { it.rssi },
-            latestSavedReading = latestSaved
+            latestSavedReading = latestSaved,
+            hcScaleWriteGranted = hc.hcScaleWriteGranted,
+            isExportingHc = hc.isExportingHc,
+            hcExportedDays = hc.hcExportedDays,
+            hcExportedRecords = hc.hcExportedRecords,
+            hcExportFailed = hc.hcExportFailed
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), XiaomiScaleUiState())
 
@@ -136,11 +158,42 @@ class XiaomiScaleViewModel @Inject constructor(
         )
         viewModelScope.launch {
             bleController.syncBackgroundScan()
+            val hcPerm = runCatching { healthDataSource.getPermissionState() }.getOrNull()
+            if (hcPerm != null) {
+                hcRuntime.value = hcRuntime.value.copy(hcScaleWriteGranted = hcPerm.scaleWriteGranted)
+            }
         }
         if (autoStartScan && permOk && btOk && scanJob == null) {
             startLiveScan()
         } else if ((!permOk || !btOk) && scanJob != null) {
             stopLiveScan()
+        }
+    }
+
+    fun scaleWritePermissionsToRequest(): Set<String> = healthDataSource.scaleWritePermissions()
+
+    fun exportScaleHistoryToHealthConnect() {
+        if (hcRuntime.value.isExportingHc) return
+        viewModelScope.launch {
+            hcRuntime.value = hcRuntime.value.copy(
+                isExportingHc = true,
+                hcExportFailed = false
+            )
+            runCatching { readingsRepository.exportHistoryToHealthConnect(90) }
+                .onSuccess { (days, records) ->
+                    hcRuntime.value = hcRuntime.value.copy(
+                        isExportingHc = false,
+                        hcExportedDays = days,
+                        hcExportedRecords = records,
+                        hcExportFailed = false
+                    )
+                }
+                .onFailure {
+                    hcRuntime.value = hcRuntime.value.copy(
+                        isExportingHc = false,
+                        hcExportFailed = true
+                    )
+                }
         }
     }
 

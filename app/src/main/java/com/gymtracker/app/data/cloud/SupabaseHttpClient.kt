@@ -259,5 +259,8 @@ class SupabaseHttpClient @Inject constructor() {
     private fun cleanUrl(baseUrl: String): String =
         baseUrl.trim().trimEnd('/').also {
             if (it.isBlank()) throw IOException("Supabase URL is not configured")
+            if (!it.startsWith("https://", ignoreCase = true)) {
+                throw IOException("Supabase URL must use HTTPS")
+            }
         }
 }

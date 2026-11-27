@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.gymtracker.app.MainActivity
@@ -19,6 +20,7 @@ import com.gymtracker.app.R
 import com.gymtracker.app.data.db.SupplementDao
 import com.gymtracker.app.data.db.SupplementItemEntity
 import com.gymtracker.app.data.db.SupplementScheduleEntity
+import com.gymtracker.app.data.db.SupplementUnit
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.domain.SupplementScheduleEngine
@@ -29,10 +31,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
@@ -55,58 +59,77 @@ class StackReminderReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                when (intent.action) {
-                    ACTION_FIRE_REMINDER -> {
-                        val minuteOfDay = intent.getIntExtra(EXTRA_MINUTE_OF_DAY, -1)
-                        if (minuteOfDay >= 0) {
-                            handleReminder(context, minuteOfDay)
+                withTimeout(8_000L) {
+                    when (intent.action) {
+                        ACTION_FIRE_REMINDER -> {
+                            try {
+                                val minuteOfDay = intent.getIntExtra(EXTRA_MINUTE_OF_DAY, -1)
+                                if (minuteOfDay >= 0) {
+                                    handleReminder(context, minuteOfDay)
+                                }
+                            } finally {
+                                runCatching { reminderScheduler.rescheduleAll(minLeadSeconds = 120L) }
+                            }
                         }
-                        reminderScheduler.rescheduleAll(minLeadSeconds = 120L)
-                    }
-                    ACTION_FIRE_SNOOZE -> {
-                        val minuteOfDay = intent.getIntExtra(EXTRA_MINUTE_OF_DAY, -1)
-                        val itemIds = intent.getLongArrayExtra(EXTRA_ITEM_IDS) ?: LongArray(0)
-                        val schedIds = intent.getLongArrayExtra(EXTRA_SCHEDULE_IDS) ?: LongArray(0)
-                        if (minuteOfDay >= 0 && itemIds.isNotEmpty()) {
-                            handleSnoozedReminder(context, minuteOfDay, itemIds, schedIds)
+                        ACTION_FIRE_SNOOZE -> {
+                            val minuteOfDay = intent.getIntExtra(EXTRA_MINUTE_OF_DAY, -1)
+                            val itemIds = intent.getLongArrayExtra(EXTRA_ITEM_IDS) ?: LongArray(0)
+                            val schedIds = intent.getLongArrayExtra(EXTRA_SCHEDULE_IDS) ?: LongArray(0)
+                            if (minuteOfDay >= 0 && itemIds.isNotEmpty()) {
+                                handleSnoozedReminder(context, minuteOfDay, itemIds, schedIds)
+                            }
                         }
-                    }
-                    ACTION_MARK_TAKEN -> {
-                        val ids = intent.getLongArrayExtra(EXTRA_ITEM_IDS) ?: LongArray(0)
-                        val schedIds = intent.getLongArrayExtra(EXTRA_SCHEDULE_IDS) ?: LongArray(0)
-                        val notifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1)
-                        val targets = ids.indices.map { idx ->
-                            val rawSched = schedIds.getOrNull(idx) ?: -1L
-                            ids[idx] to rawSched.takeIf { it > 0L }
+                        ACTION_MARK_TAKEN -> {
+                            val notifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1)
+                            if (notifId >= 0) {
+                                context.getSystemService(NotificationManager::class.java)?.cancel(notifId)
+                            }
+                            val ids = intent.getLongArrayExtra(EXTRA_ITEM_IDS) ?: LongArray(0)
+                            val schedIds = intent.getLongArrayExtra(EXTRA_SCHEDULE_IDS) ?: LongArray(0)
+                            val zone = ZoneId.systemDefault()
+                            val todayStart = LocalDate.now(zone).atStartOfDay(zone).toInstant()
+                            val todayLogs = supplementDao.observeLogsSince(todayStart).first()
+                                .filter { it.deletedAt == null }
+                            val logScheduleMap = prefsRepo.getLogScheduleMapOnce()
+                            val targets = ids.indices.mapNotNull { idx ->
+                                val itemId = ids[idx]
+                                val rawSched = schedIds.getOrNull(idx) ?: -1L
+                                val schedId = rawSched.takeIf { it > 0L }
+                                val alreadyLogged = todayLogs.any { log ->
+                                    log.supplementId == itemId &&
+                                        (schedId == null || logScheduleMap[log.id] == schedId)
+                                }
+                                if (alreadyLogged) null else (itemId to schedId)
+                            }
+                            if (targets.isNotEmpty()) {
+                                runCatching { supplementRepository.logBatch(targets) }
+                            }
                         }
-                        runCatching { supplementRepository.logBatch(targets) }
-                        if (notifId >= 0) {
-                            context.getSystemService(NotificationManager::class.java)?.cancel(notifId)
+                        ACTION_SNOOZE -> {
+                            val notifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1)
+                            if (notifId >= 0) {
+                                context.getSystemService(NotificationManager::class.java)?.cancel(notifId)
+                            }
+                            val ids = intent.getLongArrayExtra(EXTRA_ITEM_IDS) ?: LongArray(0)
+                            val schedIds = intent.getLongArrayExtra(EXTRA_SCHEDULE_IDS) ?: LongArray(0)
+                            val minuteOfDay = intent.getIntExtra(EXTRA_MINUTE_OF_DAY, 0)
+                            if (ids.isNotEmpty()) {
+                                reminderScheduler.scheduleSnooze(minuteOfDay, ids, schedIds, delayMinutes = 30)
+                            }
                         }
-                    }
-                    ACTION_SNOOZE -> {
-                        val ids = intent.getLongArrayExtra(EXTRA_ITEM_IDS) ?: LongArray(0)
-                        val schedIds = intent.getLongArrayExtra(EXTRA_SCHEDULE_IDS) ?: LongArray(0)
-                        val minuteOfDay = intent.getIntExtra(EXTRA_MINUTE_OF_DAY, 0)
-                        val notifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1)
-                        if (ids.isNotEmpty()) {
-                            reminderScheduler.scheduleSnooze(minuteOfDay, ids, schedIds, delayMinutes = 30)
+                        ACTION_TEST_REMINDER -> {
+                            postTestNotification(context)
                         }
-                        if (notifId >= 0) {
-                            context.getSystemService(NotificationManager::class.java)?.cancel(notifId)
-                        }
-                    }
-                    ACTION_TEST_REMINDER -> {
-                        postTestNotification(context)
-                    }
-                    ACTION_TEST_ACTION -> {
-                        val label = intent.getStringExtra(EXTRA_TEST_LABEL).orEmpty()
-                        context.getSystemService(NotificationManager::class.java)?.cancel(TEST_NOTIF_ID)
-                        Handler(Looper.getMainLooper()).post {
-                            Toast.makeText(context.applicationContext, "OK: $label", Toast.LENGTH_SHORT).show()
+                        ACTION_TEST_ACTION -> {
+                            val label = intent.getStringExtra(EXTRA_TEST_LABEL).orEmpty()
+                            context.getSystemService(NotificationManager::class.java)?.cancel(TEST_NOTIF_ID)
+                            Handler(Looper.getMainLooper()).post {
+                                Toast.makeText(context.applicationContext, "OK: $label", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
+            } catch (_: Throwable) {
             } finally {
                 pendingResult.finish()
             }
@@ -200,14 +223,16 @@ class StackReminderReceiver : BroadcastReceiver() {
         duePairs: List<Pair<SupplementItemEntity, SupplementScheduleEntity>>
     ) {
         ensureChannel(context)
-        val isUk = context.resources.configuration.locales[0]?.language == "uk"
+        val appLang = AppCompatDelegate.getApplicationLocales()[0]?.language
+        val isUk = (appLang ?: context.resources.configuration.locales[0]?.language) == "uk"
         val timeStr = LocalTime.of((minuteOfDay / 60).coerceIn(0, 23), (minuteOfDay % 60).coerceIn(0, 59))
             .format(DateTimeFormatter.ofPattern("HH:mm"))
         val names = duePairs.joinToString(", ") { (item, _) ->
             val nm = if (isUk) item.nameUk else item.nameEn
             val doseStr = if (item.defaultDose % 1.0 == 0.0) item.defaultDose.roundToInt().toString()
-            else String.format("%.1f", item.defaultDose)
-            "$nm ($doseStr)"
+            else String.format(Locale.US, "%.1f", item.defaultDose)
+            val unitStr = formatUnitLabel(item.unit, isUk)
+            "$nm ($doseStr $unitStr)"
         }
         val title = context.getString(R.string.stack_notif_title_timed, timeStr)
         val body = context.getString(R.string.stack_notif_body, names)
@@ -266,6 +291,12 @@ class StackReminderReceiver : BroadcastReceiver() {
             snoozePi
         ).setShowsUserInterface(false).build()
 
+        val publicPlaceholder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_health_tracker)
+            .setContentTitle(title)
+            .setContentText(context.getString(R.string.stack_notif_private_body))
+            .build()
+
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_health_tracker)
             .setContentTitle(title)
@@ -273,7 +304,8 @@ class StackReminderReceiver : BroadcastReceiver() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicPlaceholder)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setContentIntent(openPi)
             .addAction(takeAction)
@@ -348,6 +380,16 @@ class StackReminderReceiver : BroadcastReceiver() {
             .build()
 
         context.getSystemService(NotificationManager::class.java)?.notify(TEST_NOTIF_ID, notification)
+    }
+
+    private fun formatUnitLabel(unit: SupplementUnit, isUk: Boolean): String = when (unit) {
+        SupplementUnit.MG -> if (isUk) "мг" else "mg"
+        SupplementUnit.G -> if (isUk) "г" else "g"
+        SupplementUnit.MCG -> if (isUk) "мкг" else "mcg"
+        SupplementUnit.IU -> if (isUk) "МО" else "IU"
+        SupplementUnit.ML -> if (isUk) "мл" else "mL"
+        SupplementUnit.CAPSULE -> if (isUk) "капс" else "caps"
+        SupplementUnit.SCOOP -> if (isUk) "скуп" else "scoop"
     }
 
     private fun hasNotificationPermission(context: Context): Boolean {

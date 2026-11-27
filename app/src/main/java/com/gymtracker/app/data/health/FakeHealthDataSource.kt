@@ -32,7 +32,8 @@ class FakeHealthDataSource(
         latestSpo2Percent = 98.0,
         latestRestingHr = 58,
         latestWeightKg = 105.0
-    )
+    ),
+    val writtenScalePayloads: MutableList<HcScaleWritePayload> = mutableListOf()
 ) : HealthDataSource {
 
     override suspend fun getPermissionState(): HcPermissionState = permissionState
@@ -40,6 +41,20 @@ class FakeHealthDataSource(
     override fun requiredCorePermissions(): Set<String> = emptySet()
 
     override fun optionalHistoryAndBgPermissions(state: HcPermissionState): Set<String> = emptySet()
+
+    override fun scaleWritePermissions(): Set<String> = emptySet()
+
+    override suspend fun writeScaleReading(payload: HcScaleWritePayload): Int {
+        writtenScalePayloads += payload
+        return listOfNotNull(
+            payload.weightKg.takeIf { it in 2.0..250.0 },
+            payload.fatPercent?.takeIf { it in 1.0..95.0 },
+            payload.leanBodyMassKg?.takeIf { it > 0.0 },
+            payload.boneMassKg?.takeIf { it > 0.0 },
+            payload.waterPercent?.takeIf { it in 1.0..95.0 },
+            payload.bmrKcal?.takeIf { it > 200 }
+        ).size
+    }
 
     override suspend fun discoverOrigins(daysBack: Long): List<HcOriginInfo> = origins
 

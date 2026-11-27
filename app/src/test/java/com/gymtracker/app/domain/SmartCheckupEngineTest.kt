@@ -132,4 +132,76 @@ class SmartCheckupEngineTest {
         val hormones = plan.items.first { it.id == "checkup_hormones" }
         assertEquals(CheckupUrgency.UP_TO_DATE, hormones.urgency)
     }
+
+    @Test
+    fun `multi-schedule zinc and mcg vitamin D3 sum daily dose and ABOVE_OPT triggers retest`() {
+        val today = LocalDate.of(2026, 11, 20)
+        val reports = listOf(
+            LabReportWithMarkers(
+                report = LabReportEntity(id = 1L, reportDate = today.minusDays(95)),
+                markers = listOf(
+                    LabMarkerEntity(
+                        labReportId = 1L,
+                        markerCode = "ALT",
+                        markerName = "ALT",
+                        value = 38.0,
+                        unit = "U/L",
+                        labRefMin = 0.0,
+                        labRefMax = 41.0,
+                        athleteOptMin = 10.0,
+                        athleteOptMax = 30.0
+                    )
+                )
+            )
+        )
+        val stack = listOf(
+            SupplementWithSchedules(
+                item = SupplementItemEntity(
+                    id = 1L,
+                    nameEn = "Zinc Picolinate",
+                    nameUk = "Цинк",
+                    category = SupplementCategory.MINERAL,
+                    defaultDose = 15.0,
+                    unit = SupplementUnit.MG
+                ),
+                schedules = listOf(
+                    com.gymtracker.app.data.db.SupplementScheduleEntity(
+                        supplementId = 1L,
+                        triggerType = com.gymtracker.app.data.db.SupplementTrigger.FIXED_TIME,
+                        timeOfDay = java.time.LocalTime.of(10, 0)
+                    ),
+                    com.gymtracker.app.data.db.SupplementScheduleEntity(
+                        supplementId = 1L,
+                        triggerType = com.gymtracker.app.data.db.SupplementTrigger.FIXED_TIME,
+                        timeOfDay = java.time.LocalTime.of(16, 0)
+                    )
+                )
+            ),
+            SupplementWithSchedules(
+                item = SupplementItemEntity(
+                    id = 2L,
+                    nameEn = "Vitamin D3",
+                    nameUk = "Вітамін D3",
+                    category = SupplementCategory.VITAMIN,
+                    defaultDose = 125.0,
+                    unit = SupplementUnit.MCG
+                ),
+                schedules = emptyList()
+            )
+        )
+
+        val plan = SmartCheckupEngine.buildPlan(
+            reports = reports,
+            stack = stack,
+            weightKg = 85.0,
+            readiness = null,
+            lastWorkoutAt = null,
+            today = today
+        )
+
+        assertTrue(plan.items.any { it.id == "checkup_zinc_copper" })
+        assertTrue(plan.items.any { it.id == "checkup_d3_calcium" })
+        val retest = plan.items.firstOrNull { it.id == "checkup_retest_deficits" }
+        assertTrue(retest != null && "ALT" in retest.markerCodes)
+    }
 }

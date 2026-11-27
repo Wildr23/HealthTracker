@@ -56,18 +56,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
 import com.gymtracker.app.data.prefs.AppLanguage
 import com.gymtracker.app.data.prefs.AppThemeMode
+import com.gymtracker.app.ui.common.canAuthenticateEmr
 import com.gymtracker.app.ui.common.formatInstantShort
+import com.gymtracker.app.ui.common.promptEmrBiometricUnlock
 import com.gymtracker.app.ui.scale.ScaleBadgePill
 import com.gymtracker.app.ui.theme.CoralEnergy
 import com.gymtracker.app.ui.theme.ElectricBlue
@@ -175,9 +179,34 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            val context = LocalContext.current
+                            val lockTitle = stringResource(R.string.health_emr_lock_title)
+                            val lockDesc = stringResource(R.string.health_emr_lock_desc)
+                            val unavailableMsg = stringResource(R.string.settings_emr_biometric_unavailable)
                             Switch(
                                 checked = state.prefs.emrBiometricLockEnabled,
-                                onCheckedChange = { viewModel.setEmrBiometricLockEnabled(it) }
+                                onCheckedChange = { enable ->
+                                    if (enable) {
+                                        if (canAuthenticateEmr(context)) {
+                                            viewModel.setEmrBiometricLockEnabled(true)
+                                        } else {
+                                            viewModel.showStatusMessage(unavailableMsg)
+                                        }
+                                    } else {
+                                        val activity = context as? FragmentActivity
+                                        if (activity != null) {
+                                            promptEmrBiometricUnlock(
+                                                activity = activity,
+                                                title = lockTitle,
+                                                subtitle = lockDesc,
+                                                onSuccess = { viewModel.setEmrBiometricLockEnabled(false) },
+                                                onError = { err -> viewModel.showStatusMessage(err) }
+                                            )
+                                        } else {
+                                            viewModel.showStatusMessage(unavailableMsg)
+                                        }
+                                    }
+                                }
                             )
                         }
                     }

@@ -51,6 +51,8 @@ import com.gymtracker.app.data.scale.ScaleReadingsRepository
 import com.gymtracker.app.work.StackReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -104,6 +106,7 @@ class CloudSyncManager @Inject constructor(
     private val stackReminderScheduler: StackReminderScheduler
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val refreshMutex = Mutex()
 
     suspend fun signUp(email: String, password: String): SupabaseAuthResult {
         val prefs = prefsRepo.getOnce()
@@ -824,12 +827,20 @@ class CloudSyncManager @Inject constructor(
                     syncState = SyncState.SYNCED
                 )
                 val localId = if (existing == null) {
-                    exDao.insertReplace(entity)
+                    val inserted = exDao.insertIgnore(entity)
+                    if (inserted > 0L) inserted
+                    else {
+                        val fallback = exDao.getBySlug(slug) ?: exDao.getByRemoteId(rId)
+                        if (fallback != null) {
+                            exDao.update(entity.copy(id = fallback.id))
+                            fallback.id
+                        } else 0L
+                    }
                 } else {
                     exDao.update(entity)
                     existing.id
                 }
-                exIdByRemoteId[rId] = localId
+                if (localId > 0L) exIdByRemoteId[rId] = localId
                 exCount++
             }
 
@@ -1474,7 +1485,7 @@ class CloudSyncManager @Inject constructor(
         val accessToken: String
     )
 
-    private suspend fun ensureValidSession(): AuthContext {
+    private suspend fun ensureValidSession(): AuthContext = refreshMutex.withLock {
         val prefs = prefsRepo.getOnce()
         val (url, key) = requireConfig(prefs)
         val userId = prefs.supabaseUserId
@@ -1494,10 +1505,10 @@ class CloudSyncManager @Inject constructor(
                     refreshToken = refreshed.refreshToken ?: refresh,
                     expiresAtSec = refreshed.expiresAtSec
                 )
-                return AuthContext(url, key, refreshed.userId, refreshed.accessToken)
+                return@withLock AuthContext(url, key, refreshed.userId, refreshed.accessToken)
             }
         }
-        return AuthContext(url, key, userId, token)
+        AuthContext(url, key, userId, token)
     }
 
     private fun requireConfig(prefs: UserPreferences): Pair<String, String> {

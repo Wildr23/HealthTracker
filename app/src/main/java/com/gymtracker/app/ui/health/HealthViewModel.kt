@@ -22,6 +22,7 @@ import com.gymtracker.app.data.db.MedicalPrescriptionEntity
 import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import com.gymtracker.app.data.health.EmrAttachmentStorage
+import com.gymtracker.app.data.health.HcPermissionState
 import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.data.health.MedicalDocumentOcrEngine
 import com.gymtracker.app.data.prefs.UserPreferences
@@ -41,8 +42,12 @@ import com.gymtracker.app.domain.BodyMetricSeriesResult
 import com.gymtracker.app.domain.CheckupPlan
 import com.gymtracker.app.domain.DailyReadinessSnapshot
 import com.gymtracker.app.domain.DoctorBriefGenerator
+import com.gymtracker.app.domain.LabDocumentTextParser
+import com.gymtracker.app.domain.LabReferenceCatalog
+import com.gymtracker.app.domain.MedicalDocumentType
 import com.gymtracker.app.domain.MedicalSafetyAlert
 import com.gymtracker.app.domain.MedicalSafetyEngine
+import com.gymtracker.app.domain.ParsedLabReportDraft
 import com.gymtracker.app.domain.ParsedVisitDraft
 import com.gymtracker.app.domain.PrescriptionTextParser
 import com.gymtracker.app.domain.ReadinessEngine
@@ -80,6 +85,7 @@ data class HealthUiState(
     val selectedVitalsDays: Int = 30,
     val isSyncingVitals: Boolean = false,
     val watchSourcePackage: String? = null,
+    val hcPermState: HcPermissionState? = null,
     val labReports: List<LabReportWithMarkers> = emptyList(),
     val checkupPlan: CheckupPlan = CheckupPlan(emptyList(), 0, emptyList(), emptyList(), "", ""),
     val healthEvents: List<HealthEventEntity> = emptyList(),
@@ -93,10 +99,16 @@ data class HealthUiState(
     val activeStack: List<SupplementWithSchedules> = emptyList(),
     val rxSafetyAlerts: Map<Long, List<MedicalSafetyAlert>> = emptyMap(),
     val emrBiometricLockEnabled: Boolean = false,
+    val emrSessionUnlocked: Boolean = false,
     val isOcrScanning: Boolean = false,
     val pendingOcrDraft: ParsedVisitDraft? = null,
     val pendingOcrAttachmentPath: String? = null,
     val pendingOcrError: String? = null,
+    val pendingLabDraft: ParsedLabReportDraft? = null,
+    val pendingLabAttachmentPath: String? = null,
+    val pendingLabArchiveDrafts: List<ParsedLabReportDraft> = emptyList(),
+    val pendingOcrRouteTab: Int? = null,
+    val labImportMessage: String? = null,
     val rxAddedBannerVisible: Boolean = false,
     val bodyWeights: List<BodyWeightEntity> = emptyList(),
     val latestStats: BodyWeightEntity? = null,
@@ -144,22 +156,41 @@ class HealthViewModel @Inject constructor(
     private val selectedVitalsMetric = MutableStateFlow(VitalsMetric.SLEEP_HOURS)
     private val selectedVitalsDays = MutableStateFlow(30)
     private val syncingVitals = MutableStateFlow(false)
+    private val hcPermStateFlow = MutableStateFlow<HcPermissionState?>(null)
     private var lastVitalsSyncFinishedMs: Long = 0L
+
+    private val emrUnlockedFlow = MutableStateFlow(false)
+    private var lastEmrStoppedMs: Long = 0L
 
     private val ocrScanning = MutableStateFlow(false)
     private val pendingOcrDraftFlow = MutableStateFlow<ParsedVisitDraft?>(null)
     private val pendingOcrPathFlow = MutableStateFlow<String?>(null)
     private val pendingOcrErrFlow = MutableStateFlow<String?>(null)
+    private val pendingLabDraftFlow = MutableStateFlow<ParsedLabReportDraft?>(null)
+    private val pendingLabPathFlow = MutableStateFlow<String?>(null)
+    private val pendingLabArchiveFlow = MutableStateFlow<List<ParsedLabReportDraft>>(emptyList())
+    private val pendingOcrRouteTabFlow = MutableStateFlow<Int?>(null)
+    private val labImportMsgFlow = MutableStateFlow<String?>(null)
     private val rxAddedFlag = MutableStateFlow(false)
+
+    private val labOcrFlow = combine(
+        pendingLabDraftFlow,
+        pendingLabPathFlow,
+        pendingLabArchiveFlow,
+        pendingOcrRouteTabFlow,
+        labImportMsgFlow
+    ) { labDraft, labPath, archiveDrafts, routeTab, importMsg ->
+        LabOcrBundle(labDraft, labPath, archiveDrafts, routeTab, importMsg)
+    }
 
     private val ocrStateFlow = combine(
         ocrScanning,
         pendingOcrDraftFlow,
         pendingOcrPathFlow,
         pendingOcrErrFlow,
-        rxAddedFlag
-    ) { scanning, draft, path, err, added ->
-        OcrUiBundle(scanning, draft, path, err, added)
+        combine(rxAddedFlag, labOcrFlow, emrUnlockedFlow) { added, labOcr, unlocked -> Triple(added, labOcr, unlocked) }
+    ) { scanning, draft, path, err, (added, labOcr, unlocked) ->
+        OcrUiBundle(scanning, draft, path, err, added, labOcr, unlocked)
     }
 
     private val uiControlsFlow = combine(
@@ -167,9 +198,11 @@ class HealthViewModel @Inject constructor(
         selectedMetric,
         selectedRange,
         weightOverlay,
-        combine(selectedVitalsMetric, selectedVitalsDays, syncingVitals) { vm, vd, sv -> Triple(vm, vd, sv) }
-    ) { saved, metric, range, overlay, vTriple ->
-        ControlsBundle(saved, metric, range, overlay, vTriple.first, vTriple.second, vTriple.third)
+        combine(selectedVitalsMetric, selectedVitalsDays, syncingVitals, hcPermStateFlow) { vm, vd, sv, hc ->
+            VitalsUiBundle(vm, vd, sv, hc)
+        }
+    ) { saved, metric, range, overlay, vitalsCtrl ->
+        ControlsBundle(saved, metric, range, overlay, vitalsCtrl)
     }
 
     private val emrFlow = combine(
@@ -251,10 +284,11 @@ class HealthViewModel @Inject constructor(
         HealthUiState(
             vitals = hp.vitals,
             readiness = readiness,
-            selectedVitalsMetric = ctrl.vitalsMetric,
-            selectedVitalsDays = ctrl.vitalsDays,
-            isSyncingVitals = ctrl.syncingVitals,
+            selectedVitalsMetric = ctrl.vitals.vitalsMetric,
+            selectedVitalsDays = ctrl.vitals.vitalsDays,
+            isSyncingVitals = ctrl.vitals.syncingVitals,
             watchSourcePackage = prefs.watchSourcePackage,
+            hcPermState = ctrl.vitals.hcPermState,
             labReports = hp.labs,
             checkupPlan = checkupPlan,
             healthEvents = hp.events,
@@ -268,10 +302,16 @@ class HealthViewModel @Inject constructor(
             activeStack = hp.stack,
             rxSafetyAlerts = rxAlerts,
             emrBiometricLockEnabled = prefs.emrBiometricLockEnabled,
+            emrSessionUnlocked = hp.ocr.emrUnlocked,
             isOcrScanning = hp.ocr.scanning,
             pendingOcrDraft = hp.ocr.draft,
             pendingOcrAttachmentPath = hp.ocr.attachmentPath,
             pendingOcrError = hp.ocr.error,
+            pendingLabDraft = hp.ocr.labOcr.draft,
+            pendingLabAttachmentPath = hp.ocr.labOcr.attachmentPath,
+            pendingLabArchiveDrafts = hp.ocr.labOcr.archiveDrafts,
+            pendingOcrRouteTab = hp.ocr.labOcr.routeTab,
+            labImportMessage = hp.ocr.labOcr.importMsg,
             rxAddedBannerVisible = hp.ocr.rxAdded,
             bodyWeights = list,
             latestStats = valid,
@@ -298,6 +338,7 @@ class HealthViewModel @Inject constructor(
             syncingVitals.value = true
             runCatching {
                 val p = healthDataSource.getPermissionState()
+                hcPermStateFlow.value = p
                 if (p.coreReadGranted) {
                     vitalsRepository.syncFromHealthConnect(60)
                 }
@@ -307,9 +348,34 @@ class HealthViewModel @Inject constructor(
         }
     }
 
+    fun refreshHcPermissionsAndSync() {
+        syncVitalsFromWatch()
+    }
+
+    fun permissionsToRequest(): Set<String> {
+        val st = hcPermStateFlow.value
+        val core = healthDataSource.requiredCorePermissions() + healthDataSource.scaleWritePermissions()
+        return if (st != null) core + healthDataSource.optionalHistoryAndBgPermissions(st) else core
+    }
+
     fun syncVitalsOnResume() {
         if (syncingVitals.value || System.currentTimeMillis() - lastVitalsSyncFinishedMs < 1500L) return
         syncVitalsFromWatch()
+    }
+
+    fun unlockEmrSession() {
+        emrUnlockedFlow.value = true
+    }
+
+    fun onHealthStopped() {
+        lastEmrStoppedMs = System.currentTimeMillis()
+    }
+
+    fun onHealthResumed() {
+        if (lastEmrStoppedMs > 0L && System.currentTimeMillis() - lastEmrStoppedMs > 30_000L) {
+            emrUnlockedFlow.value = false
+        }
+        syncVitalsOnResume()
     }
 
     fun selectVitalsMetric(metric: VitalsMetric) {
@@ -500,8 +566,148 @@ class HealthViewModel @Inject constructor(
         viewModelScope.launch {
             ocrScanning.value = true
             pendingOcrErrFlow.value = null
-            runOcrOnVaultFile(path)
+            runOcrAutoClassifiedOnVaultFile(path)
         }
+    }
+
+    fun scanLabUri(uri: Uri) {
+        viewModelScope.launch {
+            ocrScanning.value = true
+            pendingOcrErrFlow.value = null
+            val path = emrAttachmentStorage.importUriToVault(uri)
+            if (path == null) {
+                ocrScanning.value = false
+                pendingOcrErrFlow.value = "Не вдалося імпортувати файл"
+                return@launch
+            }
+            val result = medicalDocumentOcrEngine.extractText(path)
+            val errMsg = if (result.text.isBlank()) result.errorMessage ?: "Empty OCR result" else null
+            pendingOcrErrFlow.value = errMsg
+            if (path.endsWith(".md", ignoreCase = true) || path.endsWith(".txt", ignoreCase = true)) {
+                val multi = LabDocumentTextParser.parseMultiReportMarkdown(result.text)
+                if (multi.size >= 2) {
+                    pendingLabArchiveFlow.value = multi
+                    ocrScanning.value = false
+                    return@launch
+                }
+            }
+            pendingLabPathFlow.value = path
+            pendingLabDraftFlow.value = LabDocumentTextParser.parseSingleReport(result.text)
+            ocrScanning.value = false
+        }
+    }
+
+    fun importLabMarkdownArchiveUri(uri: Uri) {
+        viewModelScope.launch {
+            ocrScanning.value = true
+            val text = emrAttachmentStorage.readTextFromUri(uri)
+            if (text.isNullOrBlank()) {
+                ocrScanning.value = false
+                labImportMsgFlow.value = "Файл порожній або недоступний"
+                return@launch
+            }
+            val multi = LabDocumentTextParser.parseMultiReportMarkdown(text)
+            when {
+                multi.size >= 2 -> pendingLabArchiveFlow.value = multi
+                multi.size == 1 -> pendingLabDraftFlow.value = multi.first()
+                else -> {
+                    val single = LabDocumentTextParser.parseSingleReport(text)
+                    if (single.markers.isNotEmpty()) {
+                        pendingLabDraftFlow.value = single
+                    } else {
+                        labImportMsgFlow.value = "У файлі не знайдено числових показників"
+                    }
+                }
+            }
+            ocrScanning.value = false
+        }
+    }
+
+    fun confirmImportLabArchive(drafts: List<ParsedLabReportDraft>, isUk: Boolean) {
+        viewModelScope.launch {
+            val existing = uiState.value.labReports
+            var savedCount = 0
+            for (draft in drafts) {
+                if (draft.markers.isEmpty()) continue
+                val duplicate = existing.any { rwm ->
+                    rwm.report.reportDate == draft.reportDate &&
+                        (rwm.report.labName.orEmpty().equals(draft.labName.orEmpty(), ignoreCase = true) ||
+                            draft.labName.isNullOrBlank()) &&
+                        rwm.markers.map { it.markerCode }.intersect(draft.markers.map { it.markerCode }.toSet()).size >=
+                        (draft.markers.size / 2).coerceAtLeast(1)
+                }
+                if (duplicate) continue
+                val markers = draft.markers.mapNotNull { m ->
+                    val spec = LabReferenceCatalog.findByCode(m.markerCode) ?: return@mapNotNull null
+                    LabMarkerEntity(
+                        labReportId = 0L,
+                        markerCode = spec.code,
+                        markerName = if (isUk) spec.nameUk else spec.nameEn,
+                        value = m.value,
+                        unit = spec.unit,
+                        labRefMin = spec.labRefMin,
+                        labRefMax = spec.labRefMax,
+                        athleteOptMin = spec.athleteOptMin,
+                        athleteOptMax = spec.athleteOptMax
+                    )
+                }
+                if (markers.isNotEmpty()) {
+                    labsRepository.saveReportWithMarkers(
+                        LabReportEntity(
+                            reportDate = draft.reportDate,
+                            labName = draft.labName,
+                            notes = draft.notes
+                        ),
+                        markers
+                    )
+                    savedCount++
+                }
+            }
+            pendingLabArchiveFlow.value = emptyList()
+            labImportMsgFlow.value = if (isUk) {
+                "Імпортовано аналізів: $savedCount"
+            } else {
+                "Imported $savedCount lab reports"
+            }
+        }
+    }
+
+    fun dismissLabDraft() {
+        pendingLabDraftFlow.value = null
+        pendingLabPathFlow.value = null
+        pendingOcrErrFlow.value = null
+    }
+
+    fun dismissLabArchiveDrafts() {
+        pendingLabArchiveFlow.value = emptyList()
+    }
+
+    fun clearLabImportMessage() {
+        labImportMsgFlow.value = null
+    }
+
+    fun consumePendingOcrRouteTab() {
+        pendingOcrRouteTabFlow.value = null
+    }
+
+    fun switchPendingLabDraftToVisit() {
+        val current = pendingLabDraftFlow.value ?: return
+        val path = pendingLabPathFlow.value
+        pendingLabDraftFlow.value = null
+        pendingLabPathFlow.value = null
+        pendingOcrPathFlow.value = path
+        pendingOcrDraftFlow.value = PrescriptionTextParser.parse(current.rawText)
+        pendingOcrRouteTabFlow.value = 2
+    }
+
+    fun switchPendingVisitDraftToLab() {
+        val current = pendingOcrDraftFlow.value ?: return
+        val path = pendingOcrPathFlow.value
+        pendingOcrDraftFlow.value = null
+        pendingOcrPathFlow.value = null
+        pendingLabPathFlow.value = path
+        pendingLabDraftFlow.value = LabDocumentTextParser.parseSingleReport(current.rawText)
+        pendingOcrRouteTabFlow.value = 1
     }
 
     private suspend fun runOcrOnVaultFile(path: String) {
@@ -510,6 +716,29 @@ class HealthViewModel @Inject constructor(
         pendingOcrPathFlow.value = path
         pendingOcrDraftFlow.value = draft
         pendingOcrErrFlow.value = if (result.text.isBlank()) result.errorMessage ?: "Empty OCR result" else null
+        ocrScanning.value = false
+    }
+
+    private suspend fun runOcrAutoClassifiedOnVaultFile(path: String) {
+        val result = medicalDocumentOcrEngine.extractText(path)
+        val errMsg = if (result.text.isBlank()) result.errorMessage ?: "Empty OCR result" else null
+        pendingOcrErrFlow.value = errMsg
+        when (LabDocumentTextParser.classifyDocument(result.text)) {
+            MedicalDocumentType.BLOOD_LAB -> {
+                pendingOcrDraftFlow.value = null
+                pendingOcrPathFlow.value = null
+                pendingLabPathFlow.value = path
+                pendingLabDraftFlow.value = LabDocumentTextParser.parseSingleReport(result.text)
+                pendingOcrRouteTabFlow.value = 1
+            }
+            else -> {
+                pendingLabDraftFlow.value = null
+                pendingLabPathFlow.value = null
+                pendingOcrPathFlow.value = path
+                pendingOcrDraftFlow.value = PrescriptionTextParser.parse(result.text)
+                pendingOcrRouteTabFlow.value = 2
+            }
+        }
         ocrScanning.value = false
     }
 
@@ -559,14 +788,19 @@ class HealthViewModel @Inject constructor(
         )
     }
 
+    private data class VitalsUiBundle(
+        val vitalsMetric: VitalsMetric,
+        val vitalsDays: Int,
+        val syncingVitals: Boolean,
+        val hcPermState: HcPermissionState?
+    )
+
     private data class ControlsBundle(
         val saved: Boolean,
         val metric: BodyCompositionMetric,
         val range: BodyMetricRange,
         val overlay: Boolean,
-        val vitalsMetric: VitalsMetric,
-        val vitalsDays: Int,
-        val syncingVitals: Boolean
+        val vitals: VitalsUiBundle
     )
 
     private data class EmrBundle(
@@ -576,12 +810,22 @@ class HealthViewModel @Inject constructor(
         val allergies: List<AllergyRecordEntity>
     )
 
+    private data class LabOcrBundle(
+        val draft: ParsedLabReportDraft?,
+        val attachmentPath: String?,
+        val archiveDrafts: List<ParsedLabReportDraft>,
+        val routeTab: Int?,
+        val importMsg: String?
+    )
+
     private data class OcrUiBundle(
         val scanning: Boolean,
         val draft: ParsedVisitDraft?,
         val attachmentPath: String?,
         val error: String?,
-        val rxAdded: Boolean
+        val rxAdded: Boolean,
+        val labOcr: LabOcrBundle,
+        val emrUnlocked: Boolean
     )
 
     private data class HealthPlusBundle(

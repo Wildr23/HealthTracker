@@ -3,6 +3,7 @@ package com.gymtracker.app.domain
 import com.gymtracker.app.data.db.DoctorVisitEntity
 import com.gymtracker.app.data.db.LabReportWithMarkers
 import com.gymtracker.app.data.db.MedicalCaseEntity
+import com.gymtracker.app.data.db.SupplementUnit
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import java.time.Instant
 import java.time.LocalDate
@@ -129,9 +130,15 @@ object SmartCheckupEngine {
         )
 
         // 3. Targeted 90-day Re-test ONLY for markers that were out of range in the latest lab
+        val upperRiskCodes = setOf(
+            "LDL", "NON_HDL", "TRIGLYCERIDES", "ATHEROGENIC_INDEX", "GLUCOSE",
+            "INSULIN", "HOMA_IR", "HBA1C", "HS_CRP", "HOMOCYSTEINE",
+            "ALT", "AST", "GGT", "FERRITIN", "URIC_ACID", "TSH", "PROLACTIN", "ESTRADIOL"
+        )
         val outOfRangeCodes = latestMarkerByCode.values.mapNotNull { m ->
             val zone = LabReferenceCatalog.evaluateZone(m.value, m.labRefMin, m.labRefMax, m.athleteOptMin, m.athleteOptMax)
-            if (zone == MarkerZone.BELOW_LAB || zone == MarkerZone.BELOW_OPT || zone == MarkerZone.ABOVE_LAB) {
+            val isActionableHighOpt = zone == MarkerZone.ABOVE_OPT && m.markerCode in upperRiskCodes
+            if (zone == MarkerZone.BELOW_LAB || zone == MarkerZone.BELOW_OPT || zone == MarkerZone.ABOVE_LAB || isActionableHighOpt) {
                 m.markerCode
             } else null
         }
@@ -158,9 +165,18 @@ object SmartCheckupEngine {
         }
 
         // 4. Stack-triggered safety checkups (High Zinc without Copper; High D3)
-        val highZinc = stack.any {
-            SupplementInteractionEngine.classify(it.item) == IngredientTag.ZINC && it.item.defaultDose >= 25.0
-        }
+        val dailyZincMg = stack
+            .filter { SupplementInteractionEngine.classify(it.item) == IngredientTag.ZINC }
+            .sumOf { sw ->
+                val dosesPerDay = sw.schedules.count { it.enabled && it.deletedAt == null }.coerceAtLeast(1)
+                val mgPerDose = when (sw.item.unit) {
+                    SupplementUnit.MCG -> sw.item.defaultDose * 0.001
+                    SupplementUnit.G -> sw.item.defaultDose * 1000.0
+                    else -> sw.item.defaultDose
+                }
+                mgPerDose * dosesPerDay
+            }
+        val highZinc = dailyZincMg >= 25.0
         if (highZinc && IngredientTag.COPPER !in tagsInStack) {
             val zCodes = listOf("ZINC", "COPPER")
             val (zUrg, zDate) = urgencyFor(zCodes, 180L)
@@ -176,9 +192,18 @@ object SmartCheckupEngine {
             )
         }
 
-        val highD3 = stack.any {
-            SupplementInteractionEngine.classify(it.item) == IngredientTag.VITAMIN_D3 && it.item.defaultDose >= 4000.0
-        }
+        val dailyD3Iu = stack
+            .filter { SupplementInteractionEngine.classify(it.item) == IngredientTag.VITAMIN_D3 }
+            .sumOf { sw ->
+                val dosesPerDay = sw.schedules.count { it.enabled && it.deletedAt == null }.coerceAtLeast(1)
+                val iuPerDose = when (sw.item.unit) {
+                    SupplementUnit.MCG -> sw.item.defaultDose * 40.0
+                    SupplementUnit.MG -> sw.item.defaultDose * 40_000.0
+                    else -> sw.item.defaultDose
+                }
+                iuPerDose * dosesPerDay
+            }
+        val highD3 = dailyD3Iu >= 4000.0
         if (highD3) {
             val dCodes = listOf("VITAMIN_D", "CALCIUM_IONIZED")
             val (dUrg, dDate) = urgencyFor(dCodes, 180L)
@@ -216,11 +241,15 @@ object SmartCheckupEngine {
                 }
             }
 
+        val scheduledCaseDates = followUpVisits
+            .filter { it.deletedAt == null && it.caseId != null && it.followUpDate != null }
+            .map { it.caseId!! to it.followUpDate!! }
+            .toSet()
         cases.filter { it.deletedAt == null && it.followUpDate != null && it.status != com.gymtracker.app.data.db.MedicalCaseStatus.RESOLVED }
             .forEach { mc ->
                 val fDate = mc.followUpDate ?: return@forEach
                 val daysUntil = ChronoUnit.DAYS.between(today, fDate)
-                if (daysUntil in -30..30 && items.none { it.titleUk.contains(fDate.toString()) }) {
+                if (daysUntil in -30..30 && (mc.id to fDate) !in scheduledCaseDates) {
                     val urg = if (daysUntil <= 3) CheckupUrgency.DUE_NOW else CheckupUrgency.SOON_30D
                     items += CheckupRecommendation(
                         id = "followup_case_${mc.id}",

@@ -60,7 +60,7 @@
 
     <!-- Health Connect Rationale & Status -->
     <string name="hc_rationale_title">How Health Tracker uses Health Connect</string>
-    <string name="hc_rationale_body">Health Tracker only READS your heart rate, calories, steps, sleep, oxygen saturation, and exercise sessions recorded by your OnePlus Watch 3 via OHealth.\n\nIt never writes duplicate workout sessions back to Health Connect. All your data stays locally on your device (with optional user-controlled backups).</string>
+    <string name="hc_rationale_body">Health Tracker reads heart rate, calories, steps, sleep, oxygen saturation, and exercise sessions recorded by your OnePlus Watch 3 via OHealth.\n\nIt never writes duplicate workout sessions back to Health Connect. When you grant body-measurement write permissions, it writes ONLY Xiaomi smart scale weigh-ins (weight, body fat, lean mass, bone mass, body water, BMR) to Health Connect. All other health data stays locally on your device.</string>
     <string name="hc_status_matched">Watch Matched</string>
     <string name="hc_status_pending">Waiting for watch sync</string>
     <string name="hc_status_hr_only">Background HR only</string>
@@ -717,7 +717,7 @@
     <string name="health_tab_labs">Labs</string>
     <string name="health_tab_journal">Journal</string>
     <string name="health_tab_body">Body</string>
-    <string name="health_readiness_title">Morning Readiness</string>
+    <string name="health_readiness_title">Wellbeing Index</string>
     <string name="health_readiness_peak">Peak</string>
     <string name="health_readiness_good">Good</string>
     <string name="health_readiness_mod">Moderate</string>
@@ -728,6 +728,12 @@
     <string name="health_vitals_spo2">SpO₂ (%)</string>
     <string name="health_vitals_temp">Temp Δ (°C)</string>
     <string name="health_vitals_no_data">No watch/ring vitals yet — tap Refresh.</string>
+    <string name="health_vitals_hrv_ohealth_note">OHealth (OnePlus Watch) does not currently export HRV to Android Health Connect — it stays inside OHealth. Data will appear automatically once OHealth adds export or with a compatible wearable.</string>
+    <string name="health_vitals_temp_ohealth_note">OHealth (OnePlus Watch) does not currently export wrist/skin temperature to Android Health Connect. Readings from compatible wearables or thermometers writing to Health Connect will appear here automatically.</string>
+    <string name="health_vitals_perm_missing_note">Health Connect read permission for this metric is not granted yet. Tap below to allow access.</string>
+    <string name="health_vitals_grant_perm_btn">Grant Health Connect Access</string>
+    <string name="devices_hrv_perm">HRV (Heart Rate Variability)</string>
+    <string name="devices_temp_perm">Skin &amp; Body Temperature</string>
     <string name="health_checkup_title">Smart Checkup Planner</string>
     <string name="health_checkup_due_badge">%1$d due now</string>
     <string name="health_checkup_all_ok">Up to date ✓</string>
@@ -796,4 +802,39 @@
     <string name="health_emr_unlock_btn">Unlock</string>
     <string name="settings_emr_biometric_title">Biometric Lock for Medical Card &amp; Labs</string>
     <string name="settings_emr_biometric_desc">Require fingerprint or PIN before opening Labs and Visits</string>
+
+    <!-- v1.6.6 Blood Lab OCR, Archive Import, Edit Labs & Safe Dialogs -->
+    <string name="health_labs_scan_btn">Scan PDF / Photo</string>
+    <string name="health_labs_import_md_btn">Import .md</string>
+    <string name="health_labs_edit_title">Edit Lab Report</string>
+    <string name="health_labs_ocr_review_title">Review Recognized Lab Report</string>
+    <string name="health_labs_filled_tab">Filled (%1$d)</string>
+    <string name="health_labs_search_hint">Search biomarker (ALT, Vitamin D, LDL…)</string>
+    <string name="health_labs_archive_dialog_title">Import Lab Archive</string>
+    <string name="health_labs_archive_import_btn">Import (%1$d)</string>
+    <string name="health_labs_archive_imported">Imported %1$d lab reports</string>
+    <string name="health_labs_switch_to_visit">Doctor consultation? Switch to Visit</string>
+    <string name="health_emr_switch_to_lab">Blood lab report? Switch to Lab</string>
+    <string name="health_ocr_raw_text_toggle">Recognized text (OCR)</string>
+    <string name="health_editor_discard_title">Discard changes?</string>
+    <string name="health_editor_discard_confirm">Discard</string>
+    <string name="health_labs_notes_label">Notes (optional)</string>
+
+    <!-- v1.6.7 Audit Hardening Strings -->
+    <string name="workout_notif_elapsed_running">Workout in progress</string>
+    <string name="workout_notif_rest_running">Rest timer running</string>
+    <string name="workout_rest_done_title">Rest complete</string>
+    <string name="workout_rest_done_body">Time for your next set</string>
+    <string name="stack_notif_private_body">Scheduled intake reminder</string>
+    <string name="health_emr_safety_disclaimer">Reference interaction check only — always confirm medication changes with your physician.</string>
+    <string name="settings_emr_biometric_unavailable">Set up a device PIN or fingerprint in Android Settings first.</string>
+    <string name="action_confirm_delete_title">Delete entry?</string>
+    <string name="action_confirm_delete_body">This will remove the selected record from active logs.</string>
+    <string name="devices_scale_write_perm">Write Xiaomi Scale Body Composition</string>
+    <string name="scale_hc_title">Health Connect Sync</string>
+    <string name="scale_hc_desc">Automatically sends captured Xiaomi scale weigh-ins (weight, body fat, lean mass, bone mass, water, BMR) to Health Connect.</string>
+    <string name="scale_hc_grant_btn">Grant HC Write Access</string>
+    <string name="scale_hc_export_btn">Sync Saved History to Health Connect</string>
+    <string name="scale_hc_export_done">Synced %1$d days (%2$d records) to Health Connect ✓</string>
+    <string name="scale_hc_export_failed">Health Connect export failed</string>
 </resources>

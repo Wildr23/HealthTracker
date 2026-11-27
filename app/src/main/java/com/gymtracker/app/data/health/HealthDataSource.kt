@@ -17,7 +17,23 @@ data class HcPermissionState(
     val historySupported: Boolean,
     val backgroundGranted: Boolean,
     val backgroundSupported: Boolean,
-    val distanceReadGranted: Boolean = false
+    val distanceReadGranted: Boolean = false,
+    val hrvReadGranted: Boolean = false,
+    val skinTempReadGranted: Boolean = false,
+    val bodyTempReadGranted: Boolean = false,
+    val scaleWriteGranted: Boolean = false
+)
+
+data class HcScaleWritePayload(
+    val dateIso: String,
+    val capturedAtEpochSec: Long,
+    val weightKg: Double,
+    val fatPercent: Double? = null,
+    val leanBodyMassKg: Double? = null,
+    val boneMassKg: Double? = null,
+    val waterPercent: Double? = null,
+    val bmrKcal: Int? = null,
+    val deviceName: String? = null
 )
 
 data class HcOriginInfo(
@@ -99,6 +115,7 @@ interface HealthDataSource {
     suspend fun getPermissionState(): HcPermissionState
     fun requiredCorePermissions(): Set<String>
     fun optionalHistoryAndBgPermissions(state: HcPermissionState): Set<String>
+    fun scaleWritePermissions(): Set<String>
     suspend fun discoverOrigins(daysBack: Long = 30): List<HcOriginInfo>
     suspend fun readExerciseSessions(start: Instant, end: Instant, originPackage: String?): List<HcSession>
     suspend fun readHeartRateSamples(start: Instant, end: Instant, originPackage: String?): List<HcHrSample>
@@ -107,4 +124,5 @@ interface HealthDataSource {
     suspend fun readDailyActivityHistory(days: Int = 30, originPackage: String?): List<HcDailyActivity>
     suspend fun readDailyVitalsHistory(days: Int = 60, originPackage: String?): List<HcDailyVitals>
     suspend fun readWatchActivities(start: Instant, end: Instant, originPackage: String?): List<HcWatchActivity>
+    suspend fun writeScaleReading(payload: HcScaleWritePayload): Int
 }

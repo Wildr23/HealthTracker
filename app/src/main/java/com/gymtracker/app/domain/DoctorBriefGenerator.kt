@@ -8,6 +8,7 @@ import com.gymtracker.app.data.db.MedicalPrescriptionEntity
 import com.gymtracker.app.data.db.SupplementCategory
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import java.time.LocalDate
+import java.util.Locale
 import kotlin.math.roundToInt
 
 object DoctorBriefGenerator {
@@ -49,11 +50,11 @@ object DoctorBriefGenerator {
         return buildString {
             if (isUk) {
                 appendLine("=== БРИФ ПАЦІЄНТА ДЛЯ ЛІКАРЯ ($today) ===")
-                appendLine("Профіль: $age р., зріст $heightCm см, вага ${String.format("%.1f", weightKg)} кг" +
-                    (fatPercent?.let { ", жир ${String.format("%.1f", it)}%" } ?: "") +
-                    (leanBodyMassKg?.let { ", суха маса ${String.format("%.1f", it)} кг" } ?: ""))
+                appendLine("Профіль: $age р., зріст $heightCm см, вага ${String.format(Locale.US, "%.1f", weightKg)} кг" +
+                    (fatPercent?.let { ", жир ${String.format(Locale.US, "%.1f", it)}%" } ?: "") +
+                    (leanBodyMassKg?.let { ", суха маса ${String.format(Locale.US, "%.1f", it)} кг" } ?: ""))
                 readiness?.let { r ->
-                    val sleepH = r.avgSleep7dMinutes?.let { String.format("%.1f год", it / 60.0) } ?: "—"
+                    val sleepH = r.avgSleep7dMinutes?.let { String.format(Locale.US, "%.1f год", it / 60.0) } ?: "—"
                     appendLine("Годинник (7–14д): сон $sleepH, ЧСС спокою ${r.latestRhr ?: "—"} уд/хв, HRV ${r.latestHrvMs?.roundToInt() ?: "—"} мс, SpO₂ ${r.latestSpo2?.roundToInt() ?: "—"}%")
                 }
                 appendLine()
@@ -100,11 +101,11 @@ object DoctorBriefGenerator {
                 }
             } else {
                 appendLine("=== PATIENT CLINICAL BRIEF ($today) ===")
-                appendLine("Profile: ${age}yo, ${heightCm} cm, ${String.format("%.1f", weightKg)} kg" +
-                    (fatPercent?.let { ", body fat ${String.format("%.1f", it)}%" } ?: "") +
-                    (leanBodyMassKg?.let { ", LBM ${String.format("%.1f", it)} kg" } ?: ""))
+                appendLine("Profile: ${age}yo, ${heightCm} cm, ${String.format(Locale.US, "%.1f", weightKg)} kg" +
+                    (fatPercent?.let { ", body fat ${String.format(Locale.US, "%.1f", it)}%" } ?: "") +
+                    (leanBodyMassKg?.let { ", LBM ${String.format(Locale.US, "%.1f", it)} kg" } ?: ""))
                 readiness?.let { r ->
-                    val sleepH = r.avgSleep7dMinutes?.let { String.format("%.1f h", it / 60.0) } ?: "—"
+                    val sleepH = r.avgSleep7dMinutes?.let { String.format(Locale.US, "%.1f h", it / 60.0) } ?: "—"
                     appendLine("Wearable (7–14d): sleep $sleepH, RHR ${r.latestRhr ?: "—"} bpm, HRV ${r.latestHrvMs?.roundToInt() ?: "—"} ms, SpO₂ ${r.latestSpo2?.roundToInt() ?: "—"}%")
                 }
                 appendLine()

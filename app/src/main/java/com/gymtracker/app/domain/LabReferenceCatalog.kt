@@ -138,6 +138,32 @@ object LabReferenceCatalog {
             noteUk = "Відміняй Біотин / мультивітаміни за 48 год до аналізу, щоб не спотворити результат.",
             noteEn = "Pause Biotin at least 48h prior to avoid assay interference."
         ),
+        LabMarkerSpec(
+            code = "FT4",
+            nameUk = "Тироксин вільний (T4 вільн.)",
+            nameEn = "Free T4 (FT4)",
+            panel = LabPanelCategory.HORMONES,
+            unit = "ng/dL",
+            labRefMin = 0.71,
+            labRefMax = 1.52,
+            athleteOptMin = 0.90,
+            athleteOptMax = 1.35,
+            noteUk = "Активний тиреоїдний гормон; оцінюй разом із ТТГ та Т3 вільним.",
+            noteEn = "Thyroid hormone reserve; interpret alongside TSH and Free T3."
+        ),
+        LabMarkerSpec(
+            code = "FT3",
+            nameUk = "Трийодтиронін вільний (T3 вільн.)",
+            nameEn = "Free T3 (FT3)",
+            panel = LabPanelCategory.HORMONES,
+            unit = "pg/mL",
+            labRefMin = 1.56,
+            labRefMax = 3.84,
+            athleteOptMin = 2.40,
+            athleteOptMax = 3.50,
+            noteUk = "Найбільш біоактивний гормон щитоподібної залози; падає при жорсткому дефіциті калорій.",
+            noteEn = "Most bioactive thyroid hormone; drops during aggressive dieting."
+        ),
 
         // VITAMINS & MINERALS
         LabMarkerSpec(
@@ -299,6 +325,45 @@ object LabReferenceCatalog {
             noteEn = "Bile processing and liver clearance marker."
         ),
         LabMarkerSpec(
+            code = "BILIRUBIN_DIRECT",
+            nameUk = "Білірубін прямий",
+            nameEn = "Direct Bilirubin",
+            panel = LabPanelCategory.LIVER_KIDNEY,
+            unit = "µmol/L",
+            labRefMin = 0.0,
+            labRefMax = 3.4,
+            athleteOptMin = 0.0,
+            athleteOptMax = 3.0,
+            noteUk = "Зв\'язана фракція білірубіну; допомагає оцінити відтік жовчі.",
+            noteEn = "Conjugated bilirubin fraction; tracks bile outflow health."
+        ),
+        LabMarkerSpec(
+            code = "ALP",
+            nameUk = "Лужна фосфатаза (ЛФ)",
+            nameEn = "Alkaline Phosphatase (ALP)",
+            panel = LabPanelCategory.LIVER_KIDNEY,
+            unit = "U/L",
+            labRefMin = 40.0,
+            labRefMax = 129.0,
+            athleteOptMin = 45.0,
+            athleteOptMax = 105.0,
+            noteUk = "Маркер печінки/жовчовивідних шляхів та кісткового обміну.",
+            noteEn = "Biliary and bone turnover enzyme."
+        ),
+        LabMarkerSpec(
+            code = "TOTAL_PROTEIN",
+            nameUk = "Білок загальний",
+            nameEn = "Total Protein",
+            panel = LabPanelCategory.LIVER_KIDNEY,
+            unit = "g/L",
+            labRefMin = 66.0,
+            labRefMax = 83.0,
+            athleteOptMin = 70.0,
+            athleteOptMax = 80.0,
+            noteUk = "Відображає білковий статус і синтетичну функцію печінки.",
+            noteEn = "Reflects protein nutrition and liver synthesis."
+        ),
+        LabMarkerSpec(
             code = "URIC_ACID",
             nameUk = "Сечова кислота",
             nameEn = "Uric Acid",
@@ -340,6 +405,19 @@ object LabReferenceCatalog {
 
         // LIPIDS & METABOLIC
         LabMarkerSpec(
+            code = "CHOLESTEROL_TOTAL",
+            nameUk = "Холестерин загальний",
+            nameEn = "Total Cholesterol",
+            panel = LabPanelCategory.LIPIDS_METABOLIC,
+            unit = "mmol/L",
+            labRefMin = 3.0,
+            labRefMax = 5.2,
+            athleteOptMin = 3.5,
+            athleteOptMax = 5.0,
+            noteUk = "Дивись у зв\'язці з ЛПНЩ, ЛПВЩ та не-ЛПВЩ, а не ізольовано.",
+            noteEn = "Interpret alongside LDL, HDL, and non-HDL rather than alone."
+        ),
+        LabMarkerSpec(
             code = "LDL",
             nameUk = "ЛПНЩ («поганий» холестерин)",
             nameEn = "LDL Cholesterol",
@@ -364,6 +442,32 @@ object LabReferenceCatalog {
             athleteOptMax = 2.2,
             noteUk = "Покращується кардіонавантаженням і Омега-3.",
             noteEn = "Supported by regular aerobic conditioning and Omega-3 intake."
+        ),
+        LabMarkerSpec(
+            code = "NON_HDL",
+            nameUk = "Холестерин не-ЛПВЩ",
+            nameEn = "Non-HDL Cholesterol",
+            panel = LabPanelCategory.LIPIDS_METABOLIC,
+            unit = "mmol/L",
+            labRefMin = 0.0,
+            labRefMax = 3.8,
+            athleteOptMin = 1.5,
+            athleteOptMax = 3.3,
+            noteUk = "Усі атерогенні фракції разом (Загальний мінус ЛПВЩ).",
+            noteEn = "Captures all atherogenic cholesterol fractions combined."
+        ),
+        LabMarkerSpec(
+            code = "ATHEROGENIC_INDEX",
+            nameUk = "Коефіцієнт атерогенності",
+            nameEn = "Atherogenic Index",
+            panel = LabPanelCategory.LIPIDS_METABOLIC,
+            unit = "ratio",
+            labRefMin = 0.0,
+            labRefMax = 3.0,
+            athleteOptMin = 1.5,
+            athleteOptMax = 2.8,
+            noteUk = "Співвідношення атерогенних фракцій до ЛПВЩ.",
+            noteEn = "Ratio of atherogenic lipids to protective HDL."
         ),
         LabMarkerSpec(
             code = "TRIGLYCERIDES",
@@ -418,6 +522,19 @@ object LabReferenceCatalog {
             noteEn = "Optimal ≤ 8 µU/mL; combined with glucose reflects insulin sensitivity."
         ),
         LabMarkerSpec(
+            code = "HOMA_IR",
+            nameUk = "Індекс HOMA-IR",
+            nameEn = "HOMA-IR Index",
+            panel = LabPanelCategory.LIPIDS_METABOLIC,
+            unit = "index",
+            labRefMin = 0.0,
+            labRefMax = 2.7,
+            athleteOptMin = 0.5,
+            athleteOptMax = 1.8,
+            noteUk = "Індекс інсулінорезистентності (Глюкоза × Інсулін / 22.5).",
+            noteEn = "Insulin resistance index derived from fasting glucose and insulin."
+        ),
+        LabMarkerSpec(
             code = "HBA1C",
             nameUk = "Глікований гемоглобін (HbA1c)",
             nameEn = "HbA1c",
@@ -446,6 +563,97 @@ object LabReferenceCatalog {
             noteEn = "Primary oxygen carrier for endurance and recovery."
         ),
         LabMarkerSpec(
+            code = "RBC",
+            nameUk = "Еритроцити (RBC)",
+            nameEn = "Red Blood Cells (RBC)",
+            panel = LabPanelCategory.BLOOD_INFLAMMATION,
+            unit = "10^12/L",
+            labRefMin = 4.3,
+            labRefMax = 5.9,
+            athleteOptMin = 4.6,
+            athleteOptMax = 5.5,
+            noteUk = "Кількість червоних кров\'яних тілець для транспорту кисню.",
+            noteEn = "Red blood cell count supporting aerobic oxygen delivery."
+        ),
+        LabMarkerSpec(
+            code = "HEMATOCRIT",
+            nameUk = "Гематокрит (HCT)",
+            nameEn = "Hematocrit (HCT)",
+            panel = LabPanelCategory.BLOOD_INFLAMMATION,
+            unit = "%",
+            labRefMin = 40.0,
+            labRefMax = 52.0,
+            athleteOptMin = 42.0,
+            athleteOptMax = 49.0,
+            noteUk = "Частка еритроцитів у крові; росте при зневодненні перед здачею крові.",
+            noteEn = "Red cell volume fraction; rises if dehydrated before phlebotomy."
+        ),
+        LabMarkerSpec(
+            code = "WBC",
+            nameUk = "Лейкоцити (WBC)",
+            nameEn = "White Blood Cells (WBC)",
+            panel = LabPanelCategory.BLOOD_INFLAMMATION,
+            unit = "10^9/L",
+            labRefMin = 4.0,
+            labRefMax = 9.0,
+            athleteOptMin = 4.5,
+            athleteOptMax = 7.5,
+            noteUk = "Загальна імунна відповідь організму.",
+            noteEn = "White blood cell immune baseline."
+        ),
+        LabMarkerSpec(
+            code = "PLATELETS",
+            nameUk = "Тромбоцити (PLT)",
+            nameEn = "Platelets (PLT)",
+            panel = LabPanelCategory.BLOOD_INFLAMMATION,
+            unit = "10^9/L",
+            labRefMin = 150.0,
+            labRefMax = 400.0,
+            athleteOptMin = 180.0,
+            athleteOptMax = 320.0,
+            noteUk = "Згортання крові та судинне відновлення.",
+            noteEn = "Clotting and vascular repair platelet count."
+        ),
+        LabMarkerSpec(
+            code = "ESR",
+            nameUk = "ШОЕ (ESR)",
+            nameEn = "ESR",
+            panel = LabPanelCategory.BLOOD_INFLAMMATION,
+            unit = "mm/h",
+            labRefMin = 0.0,
+            labRefMax = 15.0,
+            athleteOptMin = 0.0,
+            athleteOptMax = 8.0,
+            noteUk = "Неспецифічний маркер запалення (швидкість осідання еритроцитів).",
+            noteEn = "Nonspecific inflammation marker (erythrocyte sedimentation rate)."
+        ),
+        LabMarkerSpec(
+            code = "LYMPHOCYTES_PCT",
+            nameUk = "Лімфоцити (%)",
+            nameEn = "Lymphocytes (%)",
+            panel = LabPanelCategory.BLOOD_INFLAMMATION,
+            unit = "%",
+            labRefMin = 19.0,
+            labRefMax = 37.0,
+            athleteOptMin = 22.0,
+            athleteOptMax = 37.0,
+            noteUk = "Вірусна/хронічна реакція у лейкоформулі; оцінюй разом з абсолютним числом.",
+            noteEn = "Lymphocyte percentage in differential; interpret alongside absolute count."
+        ),
+        LabMarkerSpec(
+            code = "NEUTROPHILS_PCT",
+            nameUk = "Нейтрофіли (%)",
+            nameEn = "Neutrophils (%)",
+            panel = LabPanelCategory.BLOOD_INFLAMMATION,
+            unit = "%",
+            labRefMin = 47.0,
+            labRefMax = 72.0,
+            athleteOptMin = 47.0,
+            athleteOptMax = 68.0,
+            noteUk = "Сегментоядерні нейтрофіли; основна ланка антибактеріального захисту.",
+            noteEn = "Segmented neutrophil percentage; primary antibacterial immune line."
+        ),
+        LabMarkerSpec(
             code = "HS_CRP",
             nameUk = "C-реактивний білок (hs-CRP)",
             nameEn = "hs-CRP",
@@ -457,6 +665,19 @@ object LabReferenceCatalog {
             athleteOptMax = 1.0,
             noteUk = "Маркер системного запалення; може підніматись при ГРВІ або важкій крепатурі.",
             noteEn = "Systemic inflammation marker; transiently rises with illness or intense DOMS."
+        ),
+        LabMarkerSpec(
+            code = "ASLO",
+            nameUk = "Антистрептолізин-О (АСЛО)",
+            nameEn = "ASLO",
+            panel = LabPanelCategory.BLOOD_INFLAMMATION,
+            unit = "IU/mL",
+            labRefMin = 0.0,
+            labRefMax = 150.0,
+            athleteOptMin = 0.0,
+            athleteOptMax = 100.0,
+            noteUk = "Маркер перенесеної або хронічної стрептококової інфекції (ЛОР/суглоби).",
+            noteEn = "Post-streptococcal antibody marker relevant for ENT and joint checks."
         )
     )
 

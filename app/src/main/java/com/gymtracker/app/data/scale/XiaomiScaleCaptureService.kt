@@ -28,6 +28,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 import java.util.Locale
 import javax.inject.Inject
@@ -52,6 +54,7 @@ class XiaomiScaleCaptureService : Service() {
     lateinit var bleController: XiaomiScaleBleController
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val burstMutex = Mutex()
     private var burstScanCallback: ScanCallback? = null
     private var timeoutJob: Job? = null
     private var fallbackWeightJob: Job? = null
@@ -64,6 +67,10 @@ class XiaomiScaleCaptureService : Service() {
 
     @SuppressLint("MissingPermission")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!bleController.hasBlePermissions() || !bleController.isBluetoothEnabled()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         ensureBurstChannel()
         val notif = NotificationCompat.Builder(this, BURST_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_health_tracker)
@@ -73,11 +80,24 @@ class XiaomiScaleCaptureService : Service() {
             .setSilent(true)
             .build()
 
-        startForeground(
-            BURST_NOTIF_ID,
-            notif,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-        )
+        val promoted = try {
+            startForeground(
+                BURST_NOTIF_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            )
+            true
+        } catch (se: SecurityException) {
+            Log.w(TAG, "Missing BLE FGS permission", se)
+            false
+        } catch (ise: IllegalStateException) {
+            Log.w(TAG, "Background FGS start denied", ise)
+            false
+        }
+        if (!promoted) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         if (burstScanCallback == null) {
             scope.launch { startLowLatencyBurst() }
@@ -138,12 +158,14 @@ class XiaomiScaleCaptureService : Service() {
         // Hard 25-second ceiling so service can never remain running
         timeoutJob = scope.launch {
             delay(25_000L)
-            flushFallbackIfAny(boundMac)
-            stopSelfSafely()
+            burstMutex.withLock {
+                flushFallbackLocked(boundMac)
+                stopSelfSafely()
+            }
         }
     }
 
-    private suspend fun handleBurstPacket(result: ScanResult, boundMac: String) {
+    private suspend fun handleBurstPacket(result: ScanResult, boundMac: String) = burstMutex.withLock {
         if (finished) return
         val mac = result.device?.address?.uppercase(Locale.US) ?: return
         if (!mac.equals(boundMac, ignoreCase = true)) return
@@ -157,7 +179,7 @@ class XiaomiScaleCaptureService : Service() {
 
         if (packet.isRemoved) {
             if (pendingFallbackComp != null) {
-                flushFallbackIfAny(boundMac)
+                flushFallbackLocked(boundMac)
                 stopSelfSafely()
             }
             return
@@ -205,13 +227,15 @@ class XiaomiScaleCaptureService : Service() {
         if (fallbackWeightJob == null || fallbackWeightJob?.isActive != true) {
             fallbackWeightJob = scope.launch {
                 delay(7_000L)
-                flushFallbackIfAny(boundMac)
-                stopSelfSafely()
+                burstMutex.withLock {
+                    flushFallbackLocked(boundMac)
+                    stopSelfSafely()
+                }
             }
         }
     }
 
-    private suspend fun flushFallbackIfAny(boundMac: String) {
+    private suspend fun flushFallbackLocked(boundMac: String) {
         if (finished) return
         val comp = pendingFallbackComp ?: return
         pendingFallbackComp = null

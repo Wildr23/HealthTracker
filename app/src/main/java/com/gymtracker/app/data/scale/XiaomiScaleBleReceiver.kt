@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.time.LocalDate
 import java.util.Locale
 import javax.inject.Inject
@@ -43,7 +44,10 @@ class XiaomiScaleBleReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                handleResults(context.applicationContext, results)
+                withTimeout(8_000L) {
+                    handleResults(context.applicationContext, results)
+                }
+            } catch (_: Throwable) {
             } finally {
                 pendingResult.finish()
             }

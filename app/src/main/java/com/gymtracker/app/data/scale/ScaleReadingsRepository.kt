@@ -10,10 +10,13 @@ import com.gymtracker.app.data.db.BodyWeightDao
 import com.gymtracker.app.data.db.BodyWeightEntity
 import com.gymtracker.app.data.db.DataSource
 import com.gymtracker.app.data.db.SyncState
+import com.gymtracker.app.data.health.HcScaleWritePayload
+import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.domain.ScaleBodyComposition
 import com.gymtracker.app.domain.ScaleBodyType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -50,12 +53,25 @@ data class ScaleReadingSnapshot(
 ) {
     fun bodyTypeOrNull(): ScaleBodyType? =
         bodyTypeName?.let { runCatching { ScaleBodyType.valueOf(it) }.getOrNull() }
+
+    fun toHcPayload(): HcScaleWritePayload = HcScaleWritePayload(
+        dateIso = dateIso,
+        capturedAtEpochSec = capturedAtEpochSec,
+        weightKg = weightKg,
+        fatPercent = fatPercent,
+        leanBodyMassKg = leanBodyMassKg,
+        boneMassKg = boneMassKg,
+        waterPercent = waterPercent,
+        bmrKcal = bmrKcal,
+        deviceName = deviceName
+    )
 }
 
 @Singleton
 class ScaleReadingsRepository @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val bodyWeightDao: BodyWeightDao
+    private val bodyWeightDao: BodyWeightDao,
+    private val healthDataSource: HealthDataSource
 ) {
     private object Keys {
         val SNAPSHOTS_JSON = stringPreferencesKey("snapshots_by_date_json")
@@ -114,6 +130,7 @@ class ScaleReadingsRepository @Inject constructor(
 
         val dateIso = date.toString()
         val nowEpoch = now.epochSecond
+        var savedSnapshot: ScaleReadingSnapshot? = null
         context.scaleReadingsStore.edit { prefs ->
             val current = prefs[Keys.SNAPSHOTS_JSON]?.let { raw ->
                 runCatching { json.decodeFromString<Map<String, ScaleReadingSnapshot>>(raw) }.getOrNull()
@@ -127,7 +144,7 @@ class ScaleReadingsRepository @Inject constructor(
                 abs(prevSameDay.weightKg - composition.weightKg) < 0.3
 
             if (!keepExistingImpedance) {
-                current[dateIso] = ScaleReadingSnapshot(
+                val snap = ScaleReadingSnapshot(
                     dateIso = dateIso,
                     capturedAtEpochSec = nowEpoch,
                     weightKg = composition.weightKg,
@@ -147,9 +164,31 @@ class ScaleReadingsRepository @Inject constructor(
                     deviceName = deviceName,
                     macAddress = macAddress?.uppercase()
                 )
+                current[dateIso] = snap
+                savedSnapshot = snap
                 prefs[Keys.SNAPSHOTS_JSON] = json.encodeToString(current)
             }
         }
+        savedSnapshot?.let { snap ->
+            runCatching { healthDataSource.writeScaleReading(snap.toHcPayload()) }
+        }
+    }
+
+    suspend fun exportHistoryToHealthConnect(maxDays: Int = 90): Pair<Int, Int> {
+        val sorted = readingsByDate.first()
+            .entries
+            .sortedByDescending { it.key }
+            .take(maxDays.coerceAtLeast(1))
+        var daysExported = 0
+        var recordsWritten = 0
+        for ((_, snap) in sorted) {
+            val written = runCatching { healthDataSource.writeScaleReading(snap.toHcPayload()) }.getOrDefault(0)
+            if (written > 0) {
+                daysExported++
+                recordsWritten += written
+            }
+        }
+        return daysExported to recordsWritten
     }
 
     suspend fun upsertSnapshots(snapshots: List<ScaleReadingSnapshot>) {

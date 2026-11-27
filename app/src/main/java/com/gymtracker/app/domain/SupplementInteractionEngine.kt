@@ -11,6 +11,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.regex.Pattern
 import kotlin.math.abs
 
 enum class IngredientTag {
@@ -109,16 +110,31 @@ data class StackInteraction(
 
 object SupplementInteractionEngine {
 
+    private fun word(pattern: String): Regex =
+        Pattern.compile("(?<![\\p{L}\\p{N}])($pattern)(?![\\p{L}\\p{N}])", Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE).toRegex()
+
+    private val bcaaRx = word("bcaa|eaa")
+    private val aakgRx = word("aakg")
+    private val msmRx = word("msm|мсм")
+    private val nacRx = word("nac|n-acetyl(?:cysteine)?|ацетилцистеїн")
+    private val k2Rx = word("k2|к2|mk-?7")
+    private val d3Rx = word("d-?3|д-?3")
+    private val vitBShortRx = word("b6|в6|b12|в12")
+    private val boronRx = word("boron|бор")
+    private val zmaRx = word("zma")
+    private val ironRx = word("iron|ferrous|ferric|заліз[\\p{L}]*|желез[\\p{L}]*|феро[\\p{L}]*|ферум[\\p{L}]*")
+    private val omegaShortRx = word("epa|dha")
+
     fun classify(item: SupplementItemEntity): IngredientTag {
         val text = "${item.nameEn} ${item.nameUk}".lowercase()
         return when {
             "psyllium" in text || "псиліум" in text || "псилиум" in text || "fiber" in text || "клітковин" in text || "клетчат" in text ->
                 IngredientTag.FIBER_PSYLLIUM
-            "citrulline" in text || "цитрулін" in text || "цитрулл" in text || "arginine" in text || "аргінін" in text || "аргинин" in text || "aakg" in text ->
+            "citrulline" in text || "цитрулін" in text || "цитрулл" in text || "arginine" in text || "аргінін" in text || "аргинин" in text || aakgRx.containsMatchIn(text) ->
                 IngredientTag.CITRULLINE
             "beta-alanine" in text || "beta alanine" in text || "бета-аланін" in text || "бета аланін" in text || "бета-аланин" in text ->
                 IngredientTag.BETA_ALANINE
-            "bcaa" in text || "eaa" in text || "аміно" in text || "амино" in text ->
+            bcaaRx.containsMatchIn(text) || "аміно" in text || "амино" in text ->
                 IngredientTag.BCAA_EAA
             "glutamine" in text || "глютамін" in text || "глутамін" in text || "глютамин" in text ->
                 IngredientTag.GLUTAMINE
@@ -130,7 +146,7 @@ object SupplementInteractionEngine {
                 IngredientTag.TAURINE
             "collagen" in text || "колаген" in text || "коллаген" in text ->
                 IngredientTag.COLLAGEN
-            "glucosamine" in text || "глюкозамін" in text || "глюкозамин" in text || "chondroitin" in text || "хондроїтин" in text || "msm" in text || "мсм" in text ->
+            "glucosamine" in text || "глюкозамін" in text || "глюкозамин" in text || "chondroitin" in text || "хондроїтин" in text || msmRx.containsMatchIn(text) ->
                 IngredientTag.GLUCOSAMINE_MSM
             "curcumin" in text || "куркум" in text || "turmeric" in text ->
                 IngredientTag.CURCUMIN
@@ -144,7 +160,7 @@ object SupplementInteractionEngine {
                 IngredientTag.GLYCINE
             "probiotic" in text || "пробіотик" in text || "пробиотик" in text ->
                 IngredientTag.PROBIOTICS
-            "nac" in text || "n-acetyl" in text || "ацетилцистеїн" in text ->
+            nacRx.containsMatchIn(text) ->
                 IngredientTag.NAC
             "coq10" in text || "co-q10" in text || "q10" in text || "коензим" in text || "коэнзим" in text || "ubiquinol" in text || "убіхінол" in text ->
                 IngredientTag.COQ10
@@ -154,9 +170,9 @@ object SupplementInteractionEngine {
                 IngredientTag.RHODIOLA
             "multivit" in text || "мультивіт" in text || "мультивит" in text || "opti-men" in text || "daily multi" in text ->
                 IngredientTag.MULTIVITAMIN
-            "k2" in text || "к2" in text || "mk-7" in text || "mk7" in text || "menaquinone" in text ->
+            k2Rx.containsMatchIn(text) || "menaquinone" in text ->
                 IngredientTag.VITAMIN_K2
-            "d3" in text || "d-3" in text || "д3" in text || "д-3" in text || "vitamin d" in text || "вітамін d" in text || "вітамін д" in text || "cholecalciferol" in text ->
+            d3Rx.containsMatchIn(text) || "vitamin d" in text || "вітамін d" in text || "вітамін д" in text || "cholecalciferol" in text ->
                 IngredientTag.VITAMIN_D3
             "vitamin a" in text || "вітамін a" in text || "вітамін а" in text || "retinol" in text || "ретинол" in text || "beta-carotene" in text ->
                 IngredientTag.VITAMIN_A
@@ -164,7 +180,7 @@ object SupplementInteractionEngine {
                 IngredientTag.VITAMIN_E
             "vitamin c" in text || "вітамін c" in text || "вітамін с" in text || "ascorb" in text || "аскорбін" in text ->
                 IngredientTag.VITAMIN_C
-            "b-complex" in text || "b complex" in text || "б-комплекс" in text || "vitamin b" in text || "вітамін b" in text || "вітаміни групи b" in text || "b12" in text || "в12" in text || "b6" in text || "в6" in text || "folate" in text || "біотин" in text || "biotin" in text ->
+            "b-complex" in text || "b complex" in text || "б-комплекс" in text || "vitamin b" in text || "вітамін b" in text || "вітаміни групи b" in text || vitBShortRx.containsMatchIn(text) || "folate" in text || "біотин" in text || "biotin" in text ->
                 IngredientTag.B_COMPLEX
             "copper" in text || "мідь" in text || "медь" in text || "bisglycinate copper" in text ->
                 IngredientTag.COPPER
@@ -174,17 +190,17 @@ object SupplementInteractionEngine {
                 IngredientTag.IODINE
             "potassium" in text || "калій" in text || "калий" in text ->
                 IngredientTag.POTASSIUM
-            "boron" in text || "бор" in text ->
+            boronRx.containsMatchIn(text) ->
                 IngredientTag.BORON
-            "zinc" in text || "цинк" in text || "zma" in text ->
+            "zinc" in text || "цинк" in text || zmaRx.containsMatchIn(text) ->
                 IngredientTag.ZINC
             "magnesium" in text || "магній" in text || "магний" in text ->
                 IngredientTag.MAGNESIUM
-            "iron" in text || "залізо" in text || "железо" in text || "ferr" in text ->
+            ironRx.containsMatchIn(text) ->
                 IngredientTag.IRON
             "calcium" in text || "кальцій" in text || "кальций" in text ->
                 IngredientTag.CALCIUM
-            item.category == SupplementCategory.OMEGA_3 || "omega" in text || "омега" in text || "fish oil" in text || "риб'ячий" in text || "epa" in text || "dha" in text ->
+            item.category == SupplementCategory.OMEGA_3 || "omega" in text || "омега" in text || "fish oil" in text || "риб'ячий" in text || omegaShortRx.containsMatchIn(text) ->
                 IngredientTag.OMEGA_3
             item.category == SupplementCategory.CREATINE || "creatine" in text || "креатин" in text ->
                 IngredientTag.CREATINE

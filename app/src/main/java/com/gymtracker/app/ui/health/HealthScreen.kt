@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +28,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -35,8 +37,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Biotech
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
@@ -46,6 +52,7 @@ import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.MonitorWeight
 import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -63,13 +70,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.health.connect.client.PermissionController
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -107,6 +120,7 @@ import com.gymtracker.app.data.db.HealthEventEntity
 import com.gymtracker.app.data.db.HealthEventType
 import com.gymtracker.app.data.db.LabMarkerEntity
 import com.gymtracker.app.data.db.LabReportEntity
+import com.gymtracker.app.data.db.LabReportWithMarkers
 import com.gymtracker.app.domain.BodyCompositionMetric
 import com.gymtracker.app.domain.BodyMetricRange
 import com.gymtracker.app.domain.CheckupUrgency
@@ -114,9 +128,12 @@ import com.gymtracker.app.domain.LabPanelCategory
 import com.gymtracker.app.domain.LabReferenceCatalog
 import com.gymtracker.app.domain.MarkerZone
 import com.gymtracker.app.domain.MetricDataPoint
+import com.gymtracker.app.domain.ParsedLabReportDraft
 import com.gymtracker.app.domain.PrEngine
 import com.gymtracker.app.domain.ReadinessStatus
 import com.gymtracker.app.domain.VitalsMetric
+import java.io.File
+import java.util.UUID
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.formatInstantShort
 import com.gymtracker.app.ui.common.isUkrainianLocale
@@ -138,6 +155,7 @@ import com.gymtracker.app.ui.theme.ObsidianCard
 import com.gymtracker.app.ui.theme.TealAccent
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -154,7 +172,7 @@ fun HealthScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var emrSubMode by rememberSaveable { mutableIntStateOf(0) }
-    var biometricSessionUnlocked by remember { mutableStateOf(false) }
+    var queuedSharedPath by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val savedMsg = stringResource(R.string.health_stats_saved)
     val copiedMsg = stringResource(R.string.health_checkup_copied)
@@ -165,8 +183,13 @@ fun HealthScreen(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.syncVitalsOnResume()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.onHealthResumed()
+                    viewModel.syncVitalsOnResume()
+                }
+                Lifecycle.Event.ON_STOP -> viewModel.onHealthStopped()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -175,10 +198,37 @@ fun HealthScreen(
 
     LaunchedEffect(sharedEmrPath) {
         if (!sharedEmrPath.isNullOrBlank()) {
-            selectedTab = 2
-            emrSubMode = 0
-            viewModel.scanVaultFile(sharedEmrPath)
+            queuedSharedPath = sharedEmrPath
+            if (state.emrBiometricLockEnabled && !state.emrSessionUnlocked) {
+                selectedTab = 2
+                emrSubMode = 0
+            }
             onSharedEmrPathHandled()
+        }
+    }
+
+    LaunchedEffect(queuedSharedPath, state.emrBiometricLockEnabled, state.emrSessionUnlocked) {
+        val path = queuedSharedPath
+        if (!path.isNullOrBlank() && (!state.emrBiometricLockEnabled || state.emrSessionUnlocked)) {
+            queuedSharedPath = null
+            viewModel.scanVaultFile(path)
+        }
+    }
+
+    LaunchedEffect(state.pendingOcrRouteTab) {
+        val routeTab = state.pendingOcrRouteTab
+        if (routeTab != null) {
+            selectedTab = routeTab
+            if (routeTab == 2) emrSubMode = 0
+            viewModel.consumePendingOcrRouteTab()
+        }
+    }
+
+    LaunchedEffect(state.labImportMessage) {
+        val msg = state.labImportMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearLabImportMessage()
         }
     }
 
@@ -210,17 +260,19 @@ fun HealthScreen(
 
         SnackbarHost(snackbarHostState)
 
-        val isProtectedTabLocked = state.emrBiometricLockEnabled && !biometricSessionUnlocked && (selectedTab == 1 || selectedTab == 2)
+        val isProtectedTabLocked = state.emrBiometricLockEnabled && !state.emrSessionUnlocked && (selectedTab == 1 || selectedTab == 2)
 
         when {
             isProtectedTabLocked -> EmrBiometricLockCard(
-                onUnlocked = { biometricSessionUnlocked = true },
+                onUnlocked = viewModel::unlockEmrSession,
                 onUnlockError = { err -> scope.launch { snackbarHostState.showSnackbar(err) } }
             )
             selectedTab == 0 -> VitalsReadinessTab(
                 state = state,
                 isUk = isUk,
                 onSyncVitals = viewModel::syncVitalsFromWatch,
+                onPermissionsGranted = viewModel::refreshHcPermissionsAndSync,
+                permissionsToRequest = viewModel::permissionsToRequest,
                 onOpenOHealth = {
                     if (!openWatchCompanionApp(context, state.watchSourcePackage)) {
                         scope.launch { snackbarHostState.showSnackbar(ohealthMissingMsg) }
@@ -237,7 +289,15 @@ fun HealthScreen(
                     scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
                 },
                 onSaveReport = viewModel::saveLabReport,
-                onDeleteReport = viewModel::deleteLabReport
+                onDeleteReport = viewModel::deleteLabReport,
+                onScanLabUri = viewModel::scanLabUri,
+                onImportArchiveUri = viewModel::importLabMarkdownArchiveUri,
+                onImportAttachment = viewModel::importAttachmentForVisit,
+                onOpenAttachment = { path -> viewModel.openAttachment(path) },
+                onDismissLabDraft = viewModel::dismissLabDraft,
+                onSwitchDraftToVisit = viewModel::switchPendingLabDraftToVisit,
+                onConfirmArchiveImport = { drafts -> viewModel.confirmImportLabArchive(drafts, isUk) },
+                onDismissArchiveImport = viewModel::dismissLabArchiveDrafts
             )
             selectedTab == 2 -> Column(modifier = Modifier.fillMaxSize()) {
                 Row(
@@ -275,7 +335,8 @@ fun HealthScreen(
                         onBuildDoctorBrief = { viewModel.buildDoctorBrief(isUk) },
                         onBriefCopied = { scope.launch { snackbarHostState.showSnackbar(briefCopiedMsg) } },
                         onEvaluateDraftAlerts = viewModel::evaluateDraftAlerts,
-                        onDismissOcrDraft = viewModel::dismissOcrDraft
+                        onDismissOcrDraft = viewModel::dismissOcrDraft,
+                        onSwitchDraftToLab = viewModel::switchPendingVisitDraftToLab
                     )
                 } else {
                     PainAndJournalTab(
@@ -317,11 +378,18 @@ private fun VitalsReadinessTab(
     state: HealthUiState,
     isUk: Boolean,
     onSyncVitals: () -> Unit,
+    onPermissionsGranted: () -> Unit,
+    permissionsToRequest: () -> Set<String>,
     onOpenOHealth: () -> Unit,
     onSelectMetric: (VitalsMetric) -> Unit,
     onSelectDays: (Int) -> Unit,
     onOpenLabs: () -> Unit
 ) {
+    val permLauncher = rememberLauncherForActivityResult(
+        contract = PermissionController.createRequestPermissionResultContract()
+    ) {
+        onPermissionsGranted()
+    }
     val readiness = state.readiness
     val statusColor = when (readiness.status) {
         ReadinessStatus.PEAK -> EmeraldRest
@@ -416,6 +484,11 @@ private fun VitalsReadinessTab(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
+                            Text(
+                                text = readiness.describeActiveInputs(isUk),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             ScaleBadgePill(text = statusText, color = statusColor)
                         }
                         Surface(
@@ -506,11 +579,36 @@ private fun VitalsReadinessTab(
                             unitLabel = unitStr
                         )
                     } else {
-                        Text(
-                            text = stringResource(R.string.health_vitals_no_data),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        val hcPerm = state.hcPermState
+                        val missingSpecificPerm = hcPerm != null && when (state.selectedVitalsMetric) {
+                            VitalsMetric.HRV_MS -> !hcPerm.hrvReadGranted
+                            VitalsMetric.WRIST_TEMP_C -> !hcPerm.skinTempReadGranted && !hcPerm.bodyTempReadGranted
+                            else -> !hcPerm.coreReadGranted
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val noteText = when {
+                                missingSpecificPerm -> stringResource(R.string.health_vitals_perm_missing_note)
+                                state.selectedVitalsMetric == VitalsMetric.HRV_MS -> stringResource(R.string.health_vitals_hrv_ohealth_note)
+                                state.selectedVitalsMetric == VitalsMetric.WRIST_TEMP_C -> stringResource(R.string.health_vitals_temp_ohealth_note)
+                                else -> stringResource(R.string.health_vitals_no_data)
+                            }
+                            Text(
+                                text = noteText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (missingSpecificPerm) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val req = permissionsToRequest()
+                                        if (req.isNotEmpty()) permLauncher.launch(req)
+                                    },
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text(stringResource(R.string.health_vitals_grant_perm_btn))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -554,12 +652,29 @@ private fun LabsAndCheckupTab(
     isUk: Boolean,
     onCopyCheckupList: () -> Unit,
     onSaveReport: (LabReportEntity, List<LabMarkerEntity>) -> Unit,
-    onDeleteReport: (Long) -> Unit
+    onDeleteReport: (Long) -> Unit,
+    onScanLabUri: (Uri) -> Unit,
+    onImportArchiveUri: (Uri) -> Unit,
+    onImportAttachment: (Uri, (String) -> Unit) -> Unit,
+    onOpenAttachment: (String) -> Unit,
+    onDismissLabDraft: () -> Unit,
+    onSwitchDraftToVisit: () -> Unit,
+    onConfirmArchiveImport: (List<ParsedLabReportDraft>) -> Unit,
+    onDismissArchiveImport: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     var prepExpanded by remember { mutableStateOf(false) }
-    var showAddLabSheet by remember { mutableStateOf(false) }
+    var showAddLabEditor by remember { mutableStateOf(false) }
+    var editingReport by remember { mutableStateOf<LabReportWithMarkers?>(null) }
     var trendMarkerCode by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteReportId by remember { mutableStateOf<Long?>(null) }
+
+    val scanLabPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onScanLabUri(uri)
+    }
+    val importMdPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onImportArchiveUri(uri)
+    }
 
     val plan = state.checkupPlan
 
@@ -568,7 +683,18 @@ private fun LabsAndCheckupTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Smart Preventive Checkup Card
+        if (state.isOcrScanning) {
+            item {
+                ObsidianCard(highlightedBorder = ElectricBlue, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.health_emr_ocr_scanning), style = MaterialTheme.typography.labelLarge)
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+
+        // 1. Smart Preventive Checkup Card + Quick Scan / Add / Import Actions
         item {
             ObsidianCard(
                 highlightedBorder = if (plan.dueNowCount > 0) GoldPr else null,
@@ -653,25 +779,45 @@ private fun LabsAndCheckupTab(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { scanLabPicker.launch(arrayOf("application/pdf", "image/*")) },
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.health_labs_scan_btn), maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                editingReport = null
+                                showAddLabEditor = true
+                            },
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Text(stringResource(R.string.health_labs_add_btn), maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { importMdPicker.launch(arrayOf("text/*", "application/octet-stream", "*/*")) },
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Text(stringResource(R.string.health_labs_import_md_btn), maxLines = 1)
+                        }
                         OutlinedButton(
                             onClick = {
                                 val text = if (isUk) plan.exportTextUk else plan.exportTextEn
                                 clipboard.setText(AnnotatedString(text))
                                 onCopyCheckupList()
                             },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.weight(1f)
+                            shape = RoundedCornerShape(16.dp)
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.health_checkup_copy_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Button(
-                            onClick = { showAddLabSheet = true },
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Text(stringResource(R.string.health_labs_add_btn), maxLines = 1)
                         }
                     }
                 }
@@ -708,13 +854,29 @@ private fun LabsAndCheckupTab(
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold
                                 )
-                                rwm.report.notes?.let { n ->
+                                rwm.report.notes?.takeIf { it.isNotBlank() }?.let { n ->
                                     Text(n, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            IconButton(onClick = { onDeleteReport(rwm.report.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { editingReport = rwm }) {
+                                    Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.health_labs_edit_title))
+                                }
+                                IconButton(onClick = { pendingDeleteReportId = rwm.report.id }) {
+                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete))
+                                }
                             }
+                        }
+
+                        rwm.report.attachmentPath?.takeIf { it.isNotBlank() }?.let { path ->
+                            AssistChip(
+                                onClick = { onOpenAttachment(path) },
+                                leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                label = {
+                                    val name = File(path).name.take(22).ifBlank { "PDF / Photo" }
+                                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            )
                         }
 
                         FlowRow(
@@ -755,13 +917,60 @@ private fun LabsAndCheckupTab(
         }
     }
 
-    if (showAddLabSheet) {
-        AddLabReportSheet(
+    val pendingLabDraft = state.pendingLabDraft
+    if (showAddLabEditor || editingReport != null || pendingLabDraft != null) {
+        LabReportEditorDialog(
+            editingReport = editingReport,
+            ocrDraft = pendingLabDraft,
+            ocrAttachmentPath = state.pendingLabAttachmentPath,
+            ocrError = state.pendingOcrError,
             isUk = isUk,
-            onDismiss = { showAddLabSheet = false },
+            onImportAttachment = onImportAttachment,
+            onScanUri = onScanLabUri,
+            onSwitchToVisit = if (pendingLabDraft != null && pendingLabDraft.rawText.isNotBlank()) {
+                onSwitchDraftToVisit
+            } else null,
+            onDismiss = {
+                showAddLabEditor = false
+                editingReport = null
+                if (pendingLabDraft != null) onDismissLabDraft()
+            },
             onSave = { report, markers ->
                 onSaveReport(report, markers)
-                showAddLabSheet = false
+                showAddLabEditor = false
+                editingReport = null
+                if (pendingLabDraft != null) onDismissLabDraft()
+            }
+        )
+    }
+
+    if (state.pendingLabArchiveDrafts.isNotEmpty()) {
+        val archiveDrafts = state.pendingLabArchiveDrafts
+        AlertDialog(
+            onDismissRequest = onDismissArchiveImport,
+            title = { Text(stringResource(R.string.health_labs_archive_dialog_title)) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    archiveDrafts.forEach { d ->
+                        Text(
+                            text = "• ${formatDateShort(d.reportDate)}${d.labName?.let { " • $it" }.orEmpty()} (${d.markers.size})",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { onConfirmArchiveImport(archiveDrafts) }) {
+                    Text(stringResource(R.string.health_labs_archive_import_btn, archiveDrafts.size))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissArchiveImport) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             }
         )
     }
@@ -774,148 +983,401 @@ private fun LabsAndCheckupTab(
             onDismiss = { trendMarkerCode = null }
         )
     }
+
+    pendingDeleteReportId?.let { id ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteReportId = null },
+            title = { Text(stringResource(R.string.action_confirm_delete_title)) },
+            text = { Text(stringResource(R.string.action_confirm_delete_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteReport(id)
+                    pendingDeleteReportId = null
+                }) {
+                    Text(stringResource(R.string.action_delete), color = CoralEnergy)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteReportId = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun AddLabReportSheet(
+private fun LabReportEditorDialog(
+    editingReport: LabReportWithMarkers?,
+    ocrDraft: ParsedLabReportDraft?,
+    ocrAttachmentPath: String?,
+    ocrError: String?,
     isUk: Boolean,
+    onImportAttachment: (Uri, (String) -> Unit) -> Unit,
+    onScanUri: (Uri) -> Unit,
+    onSwitchToVisit: (() -> Unit)?,
     onDismiss: () -> Unit,
     onSave: (LabReportEntity, List<LabMarkerEntity>) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var dateStr by remember { mutableStateOf(LocalDate.now().toString()) }
-    var labName by remember { mutableStateOf("") }
-    var attachmentUri by remember { mutableStateOf<String?>(null) }
-    var selectedPanel by remember { mutableStateOf(LabPanelCategory.HORMONES) }
-    val markerInputs = remember { mutableStateMapOf<String, String>() }
-
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        attachmentUri = uri?.toString()
+    val seedKey = editingReport?.report?.id ?: ocrDraft
+    var dateStr by remember(seedKey) {
+        mutableStateOf(
+            (editingReport?.report?.reportDate ?: ocrDraft?.reportDate ?: LocalDate.now()).toString()
+        )
+    }
+    var labName by remember(seedKey) {
+        mutableStateOf(editingReport?.report?.labName ?: ocrDraft?.labName.orEmpty())
+    }
+    var notes by remember(seedKey) {
+        mutableStateOf(editingReport?.report?.notes ?: ocrDraft?.notes.orEmpty())
+    }
+    var attachmentPath by remember(seedKey, ocrAttachmentPath) {
+        mutableStateOf(editingReport?.report?.attachmentPath ?: ocrAttachmentPath)
+    }
+    val markerInputs = remember(seedKey) {
+        mutableStateMapOf<String, String>().apply {
+            editingReport?.markers?.forEach { m ->
+                put(m.markerCode, m.value.toString())
+            }
+            ocrDraft?.markers?.forEach { m ->
+                put(m.markerCode, m.value.toString())
+            }
+        }
     }
 
-    val panelSpecs = remember(selectedPanel) { LabReferenceCatalog.byPanel(selectedPanel) }
+    var searchQuery by remember { mutableStateOf("") }
+    // -1 = Filled only tab, 0..4 = LabPanelCategory index
+    var selectedTabIdx by remember(seedKey) {
+        val hasPreFilled = (editingReport?.markers?.isNotEmpty() == true) || (ocrDraft?.markers?.isNotEmpty() == true)
+        mutableIntStateOf(if (hasPreFilled) -1 else 0)
+    }
+    var rawTextExpanded by remember { mutableStateOf(false) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(stringResource(R.string.health_labs_add_btn), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = dateStr,
-                    onValueChange = { dateStr = it },
-                    label = { Text(stringResource(R.string.health_labs_date_label)) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = labName,
-                    onValueChange = { labName = it },
-                    label = { Text(stringResource(R.string.health_labs_lab_name)) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Сінево", "Діла", "CSD").forEach { preset ->
-                    AssistChip(onClick = { labName = preset }, label = { Text(preset) })
-                }
-                AssistChip(
-                    onClick = { filePicker.launch(arrayOf("application/pdf", "image/*")) },
-                    leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = {
-                        Text(
-                            if (attachmentUri != null) stringResource(R.string.health_labs_attached_ok)
-                            else stringResource(R.string.health_labs_attach_btn),
-                            maxLines = 1
-                        )
-                    }
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                LabPanelCategory.entries.forEach { panel ->
-                    FilterChip(
-                        selected = selectedPanel == panel,
-                        onClick = { selectedPanel = panel },
-                        label = { Text(stringResource(panelLabelRes(panel)), maxLines = 1) }
-                    )
-                }
-            }
-
-            panelSpecs.forEach { spec ->
-                val valStr = markerInputs[spec.code].orEmpty()
-                val name = if (isUk) spec.nameUk else spec.nameEn
-                val optHint = if (spec.athleteOptMin != null && spec.athleteOptMax != null) {
-                    " • opt ${spec.athleteOptMin}–${spec.athleteOptMax}"
-                } else ""
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = "${spec.unit}$optHint",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    OutlinedTextField(
-                        value = valStr,
-                        onValueChange = { markerInputs[spec.code] = it },
-                        placeholder = { Text("--") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.width(96.dp)
-                    )
-                }
-            }
-
-            val parsedMarkers = markerInputs.entries.mapNotNull { (code, raw) ->
-                val v = raw.replace(',', '.').toDoubleOrNull() ?: return@mapNotNull null
-                val spec = LabReferenceCatalog.findByCode(code) ?: return@mapNotNull null
-                LabMarkerEntity(
-                    labReportId = 0L,
-                    markerCode = spec.code,
-                    markerName = if (isUk) spec.nameUk else spec.nameEn,
-                    value = v,
-                    unit = spec.unit,
-                    labRefMin = spec.labRefMin,
-                    labRefMax = spec.labRefMax,
-                    athleteOptMin = spec.athleteOptMin,
-                    athleteOptMax = spec.athleteOptMax
-                )
-            }
-
-            Button(
-                onClick = {
-                    val parsedDate = runCatching { LocalDate.parse(dateStr.trim()) }.getOrDefault(LocalDate.now())
-                    val report = LabReportEntity(
-                        reportDate = parsedDate,
-                        labName = labName.trim().takeIf { it.isNotEmpty() },
-                        attachmentPath = attachmentUri
-                    )
-                    onSave(report, parsedMarkers)
-                },
-                enabled = parsedMarkers.isNotEmpty(),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("${stringResource(R.string.action_save)} (${parsedMarkers.size})")
-            }
-            Spacer(Modifier.height(18.dp))
+    val attachPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            onImportAttachment(uri) { vaulted -> attachmentPath = vaulted }
         }
+    }
+    val rescanPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            onDismiss()
+            onScanUri(uri)
+        }
+    }
+
+    val existingByCode = remember(editingReport) {
+        editingReport?.markers?.associateBy { it.markerCode }.orEmpty()
+    }
+    val parsedMarkers = markerInputs.entries.mapNotNull { (code, raw) ->
+        val v = raw.replace(',', '.').toDoubleOrNull() ?: return@mapNotNull null
+        val spec = LabReferenceCatalog.findByCode(code) ?: return@mapNotNull null
+        val prev = existingByCode[spec.code]
+        LabMarkerEntity(
+            id = prev?.id ?: 0L,
+            labReportId = editingReport?.report?.id ?: 0L,
+            markerCode = spec.code,
+            markerName = if (isUk) spec.nameUk else spec.nameEn,
+            value = v,
+            unit = spec.unit,
+            labRefMin = spec.labRefMin,
+            labRefMax = spec.labRefMax,
+            athleteOptMin = spec.athleteOptMin,
+            athleteOptMax = spec.athleteOptMax,
+            remoteId = prev?.remoteId ?: UUID.randomUUID().toString()
+        )
+    }
+
+    val visibleSpecs = remember(selectedTabIdx, searchQuery, markerInputs.toMap()) {
+        val q = searchQuery.trim()
+        if (q.isNotBlank()) {
+            LabReferenceCatalog.catalog.filter { spec ->
+                spec.nameUk.contains(q, ignoreCase = true) ||
+                    spec.nameEn.contains(q, ignoreCase = true) ||
+                    spec.code.contains(q, ignoreCase = true)
+            }
+        } else if (selectedTabIdx == -1) {
+            LabReferenceCatalog.catalog.filter { !markerInputs[it.code].isNullOrBlank() }
+        } else {
+            val panel = LabPanelCategory.entries.getOrElse(selectedTabIdx) { LabPanelCategory.HORMONES }
+            LabReferenceCatalog.byPanel(panel)
+        }
+    }
+
+    val hasAnyInput = markerInputs.values.any { it.isNotBlank() } || labName.isNotBlank() || notes.isNotBlank() || attachmentPath != null
+    val requestClose = {
+        if (hasAnyInput) showDiscardConfirm = true else onDismiss()
+    }
+
+    val titleRes = when {
+        editingReport != null -> R.string.health_labs_edit_title
+        ocrDraft != null -> R.string.health_labs_ocr_review_title
+        else -> R.string.health_labs_add_btn
+    }
+
+    Dialog(
+        onDismissRequest = requestClose,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+            dismissOnBackPress = false
+        )
+    ) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    navigationIcon = {
+                        IconButton(onClick = requestClose) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close))
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = stringResource(titleRes),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    actions = {
+                        TextButton(
+                            enabled = parsedMarkers.isNotEmpty(),
+                            onClick = {
+                                val parsedDate = runCatching { LocalDate.parse(dateStr.trim()) }.getOrDefault(LocalDate.now())
+                                val prevReport = editingReport?.report
+                                val report = LabReportEntity(
+                                    id = prevReport?.id ?: 0L,
+                                    reportDate = parsedDate,
+                                    labName = labName.trim().takeIf { it.isNotEmpty() },
+                                    notes = notes.trim().takeIf { it.isNotEmpty() },
+                                    attachmentPath = attachmentPath,
+                                    remoteId = prevReport?.remoteId ?: UUID.randomUUID().toString()
+                                )
+                                onSave(report, parsedMarkers)
+                            }
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.action_save)} (${parsedMarkers.size})",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                )
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (ocrError != null && ocrDraft?.markers.isNullOrEmpty()) {
+                    Text(
+                        text = stringResource(R.string.health_emr_ocr_failed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GoldPr
+                    )
+                }
+
+                if (onSwitchToVisit != null) {
+                    AssistChip(
+                        onClick = onSwitchToVisit,
+                        label = { Text(stringResource(R.string.health_labs_switch_to_visit)) }
+                    )
+                }
+
+                if (!ocrDraft?.rawText.isNullOrBlank()) {
+                    ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { rawTextExpanded = !rawTextExpanded },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.health_ocr_raw_text_toggle),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ElectricBlue,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Icon(
+                                    if (rawTextExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = ElectricBlue
+                                )
+                            }
+                            AnimatedVisibility(visible = rawTextExpanded) {
+                                SelectionContainer {
+                                    Text(
+                                        text = ocrDraft?.rawText.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = dateStr,
+                        onValueChange = { dateStr = it },
+                        label = { Text(stringResource(R.string.health_labs_date_label)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = labName,
+                        onValueChange = { labName = it },
+                        label = { Text(stringResource(R.string.health_labs_lab_name)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("SMARTLAB", "ОН Клінік", "Клініка Медея", "АРТМЕДІУЗ", "Сінево", "Діла").forEach { preset ->
+                        AssistChip(onClick = { labName = preset }, label = { Text(preset, maxLines = 1) })
+                    }
+                    AssistChip(
+                        onClick = { attachPicker.launch(arrayOf("application/pdf", "image/*")) },
+                        leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = {
+                            Text(
+                                if (attachmentPath != null) stringResource(R.string.health_labs_attached_ok)
+                                else stringResource(R.string.health_labs_attach_btn),
+                                maxLines = 1
+                            )
+                        }
+                    )
+                    if (editingReport == null) {
+                        AssistChip(
+                            onClick = { rescanPicker.launch(arrayOf("application/pdf", "image/*")) },
+                            leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(stringResource(R.string.health_labs_scan_btn), maxLines = 1) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text(stringResource(R.string.health_labs_notes_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    placeholder = { Text(stringResource(R.string.health_labs_search_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (searchQuery.isBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (parsedMarkers.isNotEmpty() || selectedTabIdx == -1) {
+                            FilterChip(
+                                selected = selectedTabIdx == -1,
+                                onClick = { selectedTabIdx = -1 },
+                                label = { Text(stringResource(R.string.health_labs_filled_tab, parsedMarkers.size), maxLines = 1) }
+                            )
+                        }
+                        LabPanelCategory.entries.forEachIndexed { idx, panel ->
+                            FilterChip(
+                                selected = selectedTabIdx == idx,
+                                onClick = { selectedTabIdx = idx },
+                                label = { Text(stringResource(panelLabelRes(panel)), maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+
+                visibleSpecs.forEach { spec ->
+                    val valStr = markerInputs[spec.code].orEmpty()
+                    val parsedNum = valStr.replace(',', '.').toDoubleOrNull()
+                    val zoneColor = parsedNum?.let { num ->
+                        when (LabReferenceCatalog.evaluateZone(num, spec.labRefMin, spec.labRefMax, spec.athleteOptMin, spec.athleteOptMax)) {
+                            MarkerZone.OPTIMAL -> EmeraldRest
+                            MarkerZone.BELOW_OPT, MarkerZone.ABOVE_OPT -> ElectricBlue
+                            MarkerZone.BELOW_LAB, MarkerZone.ABOVE_LAB -> CoralEnergy
+                        }
+                    }
+                    val name = if (isUk) spec.nameUk else spec.nameEn
+                    val optHint = if (spec.athleteOptMin != null && spec.athleteOptMax != null) {
+                        " • opt ${spec.athleteOptMin}–${spec.athleteOptMax}"
+                    } else ""
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = zoneColor ?: MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${spec.unit}$optHint",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedTextField(
+                            value = valStr,
+                            onValueChange = { markerInputs[spec.code] = it },
+                            placeholder = { Text("--") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.width(104.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+            }
+        }
+    }
+
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text(stringResource(R.string.health_editor_discard_title)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardConfirm = false
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralEnergy)
+                ) {
+                    Text(stringResource(R.string.health_editor_discard_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 
@@ -1743,8 +2205,8 @@ private fun formatMetricValue(v: Double, metric: BodyCompositionMetric): String 
     BodyCompositionMetric.VISCERAL_FAT,
     BodyCompositionMetric.BMR_KCAL,
     BodyCompositionMetric.METABOLIC_AGE -> v.roundToInt().toString()
-    BodyCompositionMetric.BONE_MASS_KG -> String.format("%.2f", v)
-    else -> if (abs(v - v.roundToInt()) < 0.05) "${v.roundToInt()}" else String.format("%.1f", v)
+    BodyCompositionMetric.BONE_MASS_KG -> String.format(Locale.US, "%.2f", v)
+    else -> if (abs(v - v.roundToInt()) < 0.05) "${v.roundToInt()}" else String.format(Locale.US, "%.1f", v)
 }
 
 @Composable

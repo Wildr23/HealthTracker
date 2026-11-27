@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,11 +29,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -55,13 +58,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,6 +81,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import com.gymtracker.app.R
 import com.gymtracker.app.data.db.AllergyRecordEntity
@@ -182,13 +188,16 @@ fun EmrMedicalCardContent(
     onBuildDoctorBrief: () -> String,
     onBriefCopied: () -> Unit,
     onEvaluateDraftAlerts: (String, String?) -> List<MedicalSafetyAlert>,
-    onDismissOcrDraft: () -> Unit
+    onDismissOcrDraft: () -> Unit,
+    onSwitchDraftToLab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showAddAllergyDialog by remember { mutableStateOf(false) }
     var allergiesExpanded by remember { mutableStateOf(false) }
     var showBriefDialog by remember { mutableStateOf(false) }
     var showManualVisitSheet by remember { mutableStateOf(false) }
+    var pendingDeleteCaseId by remember { mutableStateOf<Long?>(null) }
+    var pendingDeleteVisitId by remember { mutableStateOf<Long?>(null) }
 
     val scanPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onScanUri(uri)
@@ -239,6 +248,21 @@ fun EmrMedicalCardContent(
                 ) {
                     Text(stringResource(R.string.health_emr_add_visit_btn), maxLines = 1)
                 }
+            }
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = stringResource(R.string.health_emr_safety_disclaimer),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
             }
         }
 
@@ -357,7 +381,7 @@ fun EmrMedicalCardContent(
                                 modifier = Modifier.weight(1f)
                             )
                             ScaleBadgePill(text = statusLbl, color = badgeCol)
-                            IconButton(onClick = { onDeleteCase(mc.id) }, modifier = Modifier.size(28.dp)) {
+                            IconButton(onClick = { pendingDeleteCaseId = mc.id }, modifier = Modifier.size(28.dp)) {
                                 Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -424,7 +448,7 @@ fun EmrMedicalCardContent(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            IconButton(onClick = { onDeleteVisit(visit.id) }) {
+                            IconButton(onClick = { pendingDeleteVisitId = visit.id }) {
                                 Icon(Icons.Default.Delete, contentDescription = null)
                             }
                         }
@@ -639,13 +663,19 @@ fun EmrMedicalCardContent(
 
     val ocrDraft = state.pendingOcrDraft
     if (showManualVisitSheet || ocrDraft != null) {
-        VisitEditorModalSheet(
+        VisitEditorDialog(
             initialDraft = ocrDraft,
             initialAttachmentPath = state.pendingOcrAttachmentPath,
             ocrError = state.pendingOcrError,
             isUk = isUk,
             onImportAttachment = onImportAttachment,
             onEvaluateAlerts = onEvaluateDraftAlerts,
+            onSwitchToLab = if (ocrDraft != null && ocrDraft.rawText.isNotBlank()) {
+                {
+                    showManualVisitSheet = false
+                    onSwitchDraftToLab()
+                }
+            } else null,
             onDismiss = {
                 showManualVisitSheet = false
                 if (ocrDraft != null) onDismissOcrDraft()
@@ -657,27 +687,70 @@ fun EmrMedicalCardContent(
             }
         )
     }
+
+    pendingDeleteCaseId?.let { caseId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteCaseId = null },
+            title = { Text(stringResource(R.string.action_confirm_delete_title)) },
+            text = { Text(stringResource(R.string.action_confirm_delete_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteCase(caseId)
+                    pendingDeleteCaseId = null
+                }) {
+                    Text(stringResource(R.string.action_delete), color = CoralEnergy)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteCaseId = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    pendingDeleteVisitId?.let { visitId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteVisitId = null },
+            title = { Text(stringResource(R.string.action_confirm_delete_title)) },
+            text = { Text(stringResource(R.string.action_confirm_delete_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteVisit(visitId)
+                    pendingDeleteVisitId = null
+                }) {
+                    Text(stringResource(R.string.action_delete), color = CoralEnergy)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteVisitId = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun VisitEditorModalSheet(
+private fun VisitEditorDialog(
     initialDraft: ParsedVisitDraft?,
     initialAttachmentPath: String?,
     ocrError: String?,
     isUk: Boolean,
     onImportAttachment: (Uri, (String) -> Unit) -> Unit,
     onEvaluateAlerts: (String, String?) -> List<MedicalSafetyAlert>,
+    onSwitchToLab: (() -> Unit)?,
     onDismiss: () -> Unit,
     onSave: (DoctorVisitEntity, List<MedicalPrescriptionEntity>, String?) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var dateStr by remember(initialDraft) { mutableStateOf((initialDraft?.visitDate ?: LocalDate.now()).toString()) }
     var clinic by remember(initialDraft) { mutableStateOf(initialDraft?.clinicName.orEmpty()) }
     var doctor by remember(initialDraft) { mutableStateOf(initialDraft?.doctorName.orEmpty()) }
     var specialty by remember(initialDraft) { mutableStateOf(initialDraft?.specialty.orEmpty()) }
     var diagnosis by remember(initialDraft) { mutableStateOf(initialDraft?.diagnosis.orEmpty()) }
     var complaints by remember(initialDraft) { mutableStateOf(initialDraft?.complaints.orEmpty()) }
+    var conclusionNotes by remember(initialDraft) { mutableStateOf(initialDraft?.conclusionNotes.orEmpty()) }
     var caseTitle by remember(initialDraft) { mutableStateOf(initialDraft?.diagnosis.orEmpty()) }
     var followUpStr by remember(initialDraft) { mutableStateOf(initialDraft?.followUpDate?.toString().orEmpty()) }
     var attachedPaths by remember(initialAttachmentPath) {
@@ -690,6 +763,17 @@ private fun VisitEditorModalSheet(
         }
     }
     var showAddRxRow by remember { mutableStateOf(false) }
+    var rawTextExpanded by remember { mutableStateOf(false) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+
+    val canSave = specialty.isNotBlank() || diagnosis.isNotBlank() || clinic.isNotBlank() || rxDrafts.isNotEmpty()
+    val hasChanges = clinic.isNotBlank() || doctor.isNotBlank() || specialty.isNotBlank() ||
+        diagnosis.isNotBlank() || complaints.isNotBlank() || conclusionNotes.isNotBlank() ||
+        rxDrafts.isNotEmpty() || attachedPaths.isNotEmpty()
+
+    val requestClose = {
+        if (hasChanges) showDiscardConfirm = true else onDismiss()
+    }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -699,271 +783,368 @@ private fun VisitEditorModalSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = if (initialDraft != null) stringResource(R.string.health_emr_ocr_review_title)
-                else stringResource(R.string.health_emr_add_visit_btn),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-
-            if (ocrError != null && initialDraft?.prescriptions.isNullOrEmpty()) {
-                Text(
-                    text = stringResource(R.string.health_emr_ocr_failed),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = GoldPr
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = dateStr,
-                    onValueChange = { dateStr = it },
-                    label = { Text(if (isUk) "Дата візиту" else "Visit Date") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = clinic,
-                    onValueChange = { clinic = it },
-                    label = { Text(if (isUk) "Клініка" else "Clinic") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("ОН Клінік Одеса", "Одрекс", "Інто-Сана").forEach { c ->
-                    AssistChip(onClick = { clinic = c }, label = { Text(c, maxLines = 1) })
-                }
-                AssistChip(
-                    onClick = { filePicker.launch(arrayOf("application/pdf", "image/*")) },
-                    leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    label = {
+    Dialog(
+        onDismissRequest = requestClose,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+            dismissOnBackPress = false
+        )
+    ) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    navigationIcon = {
+                        IconButton(onClick = requestClose) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close))
+                        }
+                    },
+                    title = {
                         Text(
-                            if (attachedPaths.isNotEmpty()) "${attachedPaths.size} файл(и) ✓"
-                            else stringResource(R.string.health_labs_attach_btn)
+                            text = if (initialDraft != null) stringResource(R.string.health_emr_ocr_review_title)
+                            else stringResource(R.string.health_emr_add_visit_btn),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    }
-                )
-            }
-
-            OutlinedTextField(
-                value = specialty,
-                onValueChange = { specialty = it },
-                label = { Text(if (isUk) "Спеціаліст (ЛОР / Ортопед / Терапевт)" else "Specialty") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = doctor,
-                onValueChange = { doctor = it },
-                label = { Text(if (isUk) "ПІБ лікаря (опц.)" else "Doctor Name (opt.)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = diagnosis,
-                onValueChange = {
-                    diagnosis = it
-                    if (caseTitle.isBlank()) caseTitle = it
-                },
-                label = { Text(if (isUk) "Діагноз / Висновок" else "Diagnosis / Summary") },
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = complaints,
-                onValueChange = { complaints = it },
-                label = { Text(if (isUk) "Скарги (опц.)" else "Complaints (opt.)") },
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = followUpStr,
-                onValueChange = { followUpStr = it },
-                label = { Text(if (isUk) "Контрольний візит РРРР-ММ-ДД (опц.)" else "Follow-up YYYY-MM-DD (opt.)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = caseTitle,
-                onValueChange = { caseTitle = it },
-                label = { Text(if (isUk) "Назва кейсу (групує візити й ліки)" else "Medical Case Title") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = if (isUk) "Призначені ліки (${rxDrafts.size})" else "Prescriptions (${rxDrafts.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                TextButton(onClick = { showAddRxRow = !showAddRxRow }) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (isUk) "Додати ліки" else "Add Rx")
-                }
-            }
-
-            if (showAddRxRow) {
-                var newMedName by remember { mutableStateOf("") }
-                var newTimes by remember { mutableIntStateOf(2) }
-                var newDays by remember { mutableStateOf("7") }
-                var newMeal by remember { mutableStateOf(MealRelation.AFTER_MEAL) }
-                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = newMedName,
-                            onValueChange = { newMedName = it },
-                            label = { Text(if (isUk) "Назва препарату" else "Medication Name") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = newDays,
-                                onValueChange = { newDays = it },
-                                label = { Text(if (isUk) "Днів" else "Days") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            (1..3).forEach { cnt ->
-                                FilterChip(
-                                    selected = newTimes == cnt,
-                                    onClick = { newTimes = cnt },
-                                    label = { Text("${cnt}x") }
-                                )
-                            }
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(
-                                MealRelation.EMPTY_STOMACH,
-                                MealRelation.BEFORE_MEAL,
-                                MealRelation.AFTER_MEAL,
-                                MealRelation.BEDTIME
-                            ).forEach { mr ->
-                                FilterChip(
-                                    selected = newMeal == mr,
-                                    onClick = { newMeal = mr },
-                                    label = { Text(mealRelationLabel(mr, isUk), maxLines = 1) }
-                                )
-                            }
-                        }
-                        Button(
-                            enabled = newMedName.isNotBlank(),
+                    },
+                    actions = {
+                        TextButton(
+                            enabled = canSave,
                             onClick = {
-                                rxDrafts += ParsedPrescriptionDraft(
-                                    medicationName = newMedName.trim(),
-                                    activeIngredient = PrescriptionTextParser.inferActiveIngredient(newMedName),
-                                    timesPerDay = newTimes,
-                                    mealRelation = newMeal,
-                                    durationDays = newDays.toIntOrNull()?.coerceIn(1, 365)
+                                val vDate = runCatching { LocalDate.parse(dateStr.trim()) }.getOrDefault(LocalDate.now())
+                                val fDate = followUpStr.trim().takeIf { it.isNotEmpty() }
+                                    ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                                val visit = DoctorVisitEntity(
+                                    visitDate = vDate,
+                                    clinicName = clinic.trim().takeIf { it.isNotEmpty() },
+                                    doctorName = doctor.trim().takeIf { it.isNotEmpty() },
+                                    specialty = specialty.trim().ifBlank { if (isUk) "Консультація" else "Consultation" },
+                                    complaints = complaints.trim().takeIf { it.isNotEmpty() },
+                                    diagnosis = diagnosis.trim().takeIf { it.isNotEmpty() },
+                                    conclusionNotes = conclusionNotes.trim().takeIf { it.isNotEmpty() },
+                                    attachmentPathsJson = Json.encodeToString(attachedPaths),
+                                    followUpDate = fDate
                                 )
-                                newMedName = ""
-                                showAddRxRow = false
+                                val rxEntities = rxDrafts.map { d ->
+                                    MedicalPrescriptionEntity(
+                                        medicationName = d.medicationName,
+                                        activeIngredient = d.activeIngredient,
+                                        doseAmount = d.doseAmount,
+                                        unit = d.unit,
+                                        timesPerDay = d.timesPerDay,
+                                        mealRelation = d.mealRelation,
+                                        durationDays = d.durationDays,
+                                        startDate = vDate,
+                                        endDate = d.durationDays?.let { vDate.plusDays((it - 1).coerceAtLeast(0).toLong()) },
+                                        instructions = d.instructions
+                                    )
+                                }
+                                onSave(visit, rxEntities, caseTitle.trim().takeIf { it.isNotEmpty() })
                             }
-                        ) { Text(stringResource(R.string.action_save)) }
-                    }
-                }
-            }
-
-            rxDrafts.forEachIndexed { idx, draft ->
-                val alerts = onEvaluateAlerts(draft.medicationName, draft.activeIngredient)
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = CardElevated,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.action_save), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                )
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (ocrError != null && initialDraft?.prescriptions.isNullOrEmpty()) {
+                    Text(
+                        text = stringResource(R.string.health_emr_ocr_failed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GoldPr
+                    )
+                }
+
+                if (onSwitchToLab != null) {
+                    AssistChip(
+                        onClick = onSwitchToLab,
+                        label = { Text(stringResource(R.string.health_emr_switch_to_lab)) }
+                    )
+                }
+
+                if (!initialDraft?.rawText.isNullOrBlank()) {
+                    ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { rawTextExpanded = !rawTextExpanded },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
                                 Text(
-                                    text = "${draft.medicationName} (${draft.doseAmount} × ${draft.timesPerDay}/д)",
+                                    text = stringResource(R.string.health_ocr_raw_text_toggle),
                                     style = MaterialTheme.typography.labelLarge,
+                                    color = ElectricBlue,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                Text(
-                                    text = listOfNotNull(
-                                        mealRelationLabel(draft.mealRelation, isUk),
-                                        draft.durationDays?.let { if (isUk) "$it дн." else "${it}d" }
-                                    ).joinToString(" • "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                Icon(
+                                    if (rawTextExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = ElectricBlue
                                 )
                             }
-                            IconButton(onClick = { rxDrafts.removeAt(idx) }) {
-                                Icon(Icons.Default.Delete, contentDescription = null)
+                            AnimatedVisibility(visible = rawTextExpanded) {
+                                SelectionContainer {
+                                    Text(
+                                        text = initialDraft?.rawText.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
-                        alerts.forEach { a ->
-                            val col = if (a.severity == MedicalSafetySeverity.CRITICAL) CoralEnergy else GoldPr
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = dateStr,
+                        onValueChange = { dateStr = it },
+                        label = { Text(if (isUk) "Дата візиту" else "Visit Date") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = clinic,
+                        onValueChange = { clinic = it },
+                        label = { Text(if (isUk) "Клініка" else "Clinic") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("ОН Клінік Одеса", "Одрекс", "Інто-Сана").forEach { c ->
+                        AssistChip(onClick = { clinic = c }, label = { Text(c, maxLines = 1) })
+                    }
+                    AssistChip(
+                        onClick = { filePicker.launch(arrayOf("application/pdf", "image/*")) },
+                        leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = {
                             Text(
-                                text = "⚠️ " + if (isUk) a.titleUk else a.titleEn,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = col,
-                                fontWeight = FontWeight.Bold
+                                if (attachedPaths.isNotEmpty()) "${attachedPaths.size} файл(и) ✓"
+                                else stringResource(R.string.health_labs_attach_btn)
                             )
+                        }
+                    )
+                }
+
+                OutlinedTextField(
+                    value = specialty,
+                    onValueChange = { specialty = it },
+                    label = { Text(if (isUk) "Спеціаліст (ЛОР / Невролог / Терапевт)" else "Specialty") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = doctor,
+                    onValueChange = { doctor = it },
+                    label = { Text(if (isUk) "ПІБ лікаря (опц.)" else "Doctor Name (opt.)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = diagnosis,
+                    onValueChange = {
+                        diagnosis = it
+                        if (caseTitle.isBlank()) caseTitle = it
+                    },
+                    label = { Text(if (isUk) "Діагноз / Висновок" else "Diagnosis / Summary") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = complaints,
+                    onValueChange = { complaints = it },
+                    label = { Text(if (isUk) "Скарги (опц.)" else "Complaints (opt.)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = conclusionNotes,
+                    onValueChange = { conclusionNotes = it },
+                    label = { Text(if (isUk) "Коментар / Рекомендації лікаря (опц.)" else "Doctor Notes / Advice (opt.)") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = followUpStr,
+                    onValueChange = { followUpStr = it },
+                    label = { Text(if (isUk) "Контрольний візит РРРР-ММ-ДД (опц.)" else "Follow-up YYYY-MM-DD (opt.)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = caseTitle,
+                    onValueChange = { caseTitle = it },
+                    label = { Text(if (isUk) "Назва кейсу (групує візити й ліки)" else "Medical Case Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (isUk) "Призначені ліки (${rxDrafts.size})" else "Prescriptions (${rxDrafts.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TextButton(onClick = { showAddRxRow = !showAddRxRow }) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isUk) "Додати ліки" else "Add Rx")
+                    }
+                }
+
+                if (showAddRxRow) {
+                    var newMedName by remember { mutableStateOf("") }
+                    var newTimes by remember { mutableIntStateOf(2) }
+                    var newDays by remember { mutableStateOf("7") }
+                    var newMeal by remember { mutableStateOf(MealRelation.AFTER_MEAL) }
+                    ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = newMedName,
+                                onValueChange = { newMedName = it },
+                                label = { Text(if (isUk) "Назва препарату" else "Medication Name") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = newDays,
+                                    onValueChange = { newDays = it },
+                                    label = { Text(if (isUk) "Днів" else "Days") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                (1..3).forEach { cnt ->
+                                    FilterChip(
+                                        selected = newTimes == cnt,
+                                        onClick = { newTimes = cnt },
+                                        label = { Text("${cnt}x") }
+                                    )
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    MealRelation.EMPTY_STOMACH,
+                                    MealRelation.BEFORE_MEAL,
+                                    MealRelation.AFTER_MEAL,
+                                    MealRelation.BEDTIME
+                                ).forEach { mr ->
+                                    FilterChip(
+                                        selected = newMeal == mr,
+                                        onClick = { newMeal = mr },
+                                        label = { Text(mealRelationLabel(mr, isUk), maxLines = 1) }
+                                    )
+                                }
+                            }
+                            Button(
+                                enabled = newMedName.isNotBlank(),
+                                onClick = {
+                                    rxDrafts += ParsedPrescriptionDraft(
+                                        medicationName = newMedName.trim(),
+                                        activeIngredient = PrescriptionTextParser.inferActiveIngredient(newMedName),
+                                        timesPerDay = newTimes,
+                                        mealRelation = newMeal,
+                                        durationDays = newDays.toIntOrNull()?.coerceIn(1, 365)
+                                    )
+                                    newMedName = ""
+                                    showAddRxRow = false
+                                }
+                            ) { Text(stringResource(R.string.action_save)) }
                         }
                     }
                 }
-            }
 
-            Button(
-                enabled = specialty.isNotBlank() || diagnosis.isNotBlank() || clinic.isNotBlank() || rxDrafts.isNotEmpty(),
-                shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    val vDate = runCatching { LocalDate.parse(dateStr.trim()) }.getOrDefault(LocalDate.now())
-                    val fDate = followUpStr.trim().takeIf { it.isNotEmpty() }
-                        ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-                    val visit = DoctorVisitEntity(
-                        visitDate = vDate,
-                        clinicName = clinic.trim().takeIf { it.isNotEmpty() },
-                        doctorName = doctor.trim().takeIf { it.isNotEmpty() },
-                        specialty = specialty.trim().ifBlank { if (isUk) "Консультація" else "Consultation" },
-                        complaints = complaints.trim().takeIf { it.isNotEmpty() },
-                        diagnosis = diagnosis.trim().takeIf { it.isNotEmpty() },
-                        attachmentPathsJson = Json.encodeToString(attachedPaths),
-                        followUpDate = fDate
-                    )
-                    val rxEntities = rxDrafts.map { d ->
-                        MedicalPrescriptionEntity(
-                            medicationName = d.medicationName,
-                            activeIngredient = d.activeIngredient,
-                            doseAmount = d.doseAmount,
-                            unit = d.unit,
-                            timesPerDay = d.timesPerDay,
-                            mealRelation = d.mealRelation,
-                            durationDays = d.durationDays,
-                            startDate = vDate,
-                            endDate = d.durationDays?.let { vDate.plusDays((it - 1).coerceAtLeast(0).toLong()) },
-                            instructions = d.instructions
-                        )
+                rxDrafts.forEachIndexed { idx, draft ->
+                    val alerts = onEvaluateAlerts(draft.medicationName, draft.activeIngredient)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = CardElevated,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${draft.medicationName} (${draft.doseAmount} × ${draft.timesPerDay}/д)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = listOfNotNull(
+                                            mealRelationLabel(draft.mealRelation, isUk),
+                                            draft.durationDays?.let { if (isUk) "$it дн." else "${it}d" }
+                                        ).joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { rxDrafts.removeAt(idx) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = null)
+                                }
+                            }
+                            alerts.forEach { a ->
+                                val col = if (a.severity == MedicalSafetySeverity.CRITICAL) CoralEnergy else GoldPr
+                                Text(
+                                    text = "⚠️ " + if (isUk) a.titleUk else a.titleEn,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = col,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
-                    onSave(visit, rxEntities, caseTitle.trim().takeIf { it.isNotEmpty() })
                 }
-            ) {
-                Text(stringResource(R.string.action_save))
+
+                Spacer(Modifier.height(16.dp))
             }
-            Spacer(Modifier.height(18.dp))
         }
+    }
+
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text(stringResource(R.string.health_editor_discard_title)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDiscardConfirm = false
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralEnergy)
+                ) {
+                    Text(stringResource(R.string.health_editor_discard_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 

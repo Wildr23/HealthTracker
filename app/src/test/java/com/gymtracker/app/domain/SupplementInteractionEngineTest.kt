@@ -221,4 +221,34 @@ class SupplementInteractionEngineTest {
         )
         assertTrue(preview.any { it.id.startsWith("sep_zinc_mag") && it.kind == InteractionKind.CONFLICT })
     }
+
+    @Test
+    fun wordBoundaryClassification_avoidsShortTokenSubstringFalsePositives() {
+        val falsePositive = SupplementItemEntity(
+            nameEn = "B600 Botanical Nacelle Complex",
+            nameUk = "Боротьба Комплекс",
+            category = SupplementCategory.OTHER,
+            defaultDose = 1.0,
+            unit = SupplementUnit.CAPSULE
+        )
+        assertEquals(IngredientTag.OTHER, SupplementInteractionEngine.classify(falsePositive))
+
+        val trueB6 = SupplementItemEntity(
+            nameEn = "Vitamin B6 P-5-P",
+            nameUk = "Вітамін B6",
+            category = SupplementCategory.VITAMIN,
+            defaultDose = 20.0,
+            unit = SupplementUnit.MG
+        )
+        assertEquals(IngredientTag.B_COMPLEX, SupplementInteractionEngine.classify(trueB6))
+
+        val trueIron = SupplementItemEntity(
+            nameEn = "Iron Bisglycinate",
+            nameUk = "Залізо хелат",
+            category = SupplementCategory.MINERAL,
+            defaultDose = 25.0,
+            unit = SupplementUnit.MG
+        )
+        assertEquals(IngredientTag.IRON, SupplementInteractionEngine.classify(trueIron))
+    }
 }

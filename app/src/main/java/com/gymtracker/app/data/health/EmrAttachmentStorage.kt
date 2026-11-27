@@ -30,6 +30,8 @@ class EmrAttachmentStorage @Inject constructor(
             val ext = when {
                 mime.contains("pdf") || displayName.endsWith(".pdf", ignoreCase = true) -> "pdf"
                 mime.contains("png") || displayName.endsWith(".png", ignoreCase = true) -> "png"
+                mime.contains("markdown") || displayName.endsWith(".md", ignoreCase = true) -> "md"
+                mime.startsWith("text/") || displayName.endsWith(".txt", ignoreCase = true) -> "txt"
                 else -> "jpg"
             }
             val safePrefix = displayName.substringBeforeLast('.')
@@ -37,11 +39,39 @@ class EmrAttachmentStorage @Inject constructor(
                 .take(24)
                 .ifBlank { "doc" }
             val outFile = File(vaultDir(), "${safePrefix}_${UUID.randomUUID().toString().take(8)}.$ext")
+            var totalRead = 0L
+            val buf = ByteArray(8192)
+            var exceeded = false
             context.contentResolver.openInputStream(uri)?.use { input ->
-                outFile.outputStream().use { output -> input.copyTo(output) }
+                outFile.outputStream().use { output ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        totalRead += n
+                        if (totalRead > MAX_BINARY_BYTES) {
+                            exceeded = true
+                            break
+                        }
+                        output.write(buf, 0, n)
+                    }
+                }
             } ?: return@withContext null
+            if (exceeded) {
+                runCatching { outFile.delete() }
+                return@withContext null
+            }
             outFile.absolutePath
         }.getOrNull()
+    }
+
+    fun deleteAttachment(path: String?): Boolean {
+        if (path.isNullOrBlank()) return false
+        return runCatching {
+            val file = File(path)
+            val vaultRoot = vaultDir().canonicalPath + File.separator
+            if (!file.canonicalPath.startsWith(vaultRoot)) return@runCatching false
+            file.exists() && file.delete()
+        }.getOrDefault(false)
     }
 
     fun openAttachment(pathOrUri: String): Boolean {
@@ -52,8 +82,11 @@ class EmrAttachmentStorage @Inject constructor(
             } else {
                 Uri.parse(pathOrUri)
             }
+            val lower = pathOrUri.lowercase()
             val mime = when {
-                pathOrUri.endsWith(".pdf", ignoreCase = true) -> "application/pdf"
+                lower.endsWith(".pdf") -> "application/pdf"
+                lower.endsWith(".md") -> "text/markdown"
+                lower.endsWith(".txt") -> "text/plain"
                 else -> "image/*"
             }
             Intent(Intent.ACTION_VIEW).apply {
@@ -68,7 +101,29 @@ class EmrAttachmentStorage @Inject constructor(
         }.getOrDefault(false)
     }
 
+    suspend fun readTextFromUri(uri: Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = StringBuilder()
+                val buf = CharArray(4096)
+                input.bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (out.length < MAX_TEXT_CHARS) {
+                        val n = reader.read(buf, 0, minOf(buf.size, MAX_TEXT_CHARS - out.length))
+                        if (n <= 0) break
+                        out.append(buf, 0, n)
+                    }
+                }
+                out.toString()
+            }
+        }.getOrNull()
+    }
+
     fun isPdfPath(path: String): Boolean = path.lowercase().endsWith(".pdf")
+
+    companion object {
+        private const val MAX_BINARY_BYTES = 25L * 1024L * 1024L
+        private const val MAX_TEXT_CHARS = 2_000_000
+    }
 
     private fun resolveDisplayName(uri: Uri): String {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

@@ -75,6 +75,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.health.connect.client.PermissionController
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
@@ -94,6 +95,7 @@ import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.ObsidianCard
 import java.time.Instant
 import java.time.LocalDate
+import java.util.Locale
 import kotlin.math.roundToInt
 
 data class ScaleCompositionDisplay(
@@ -169,6 +171,12 @@ fun XiaomiScaleScreen(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         viewModel.refreshStatus(autoStartScan = true)
+    }
+
+    val hcPermLauncher = rememberLauncherForActivityResult(
+        contract = PermissionController.createRequestPermissionResultContract()
+    ) {
+        viewModel.refreshStatus(autoStartScan = false)
     }
 
     val context = LocalContext.current
@@ -586,6 +594,87 @@ fun XiaomiScaleScreen(
                 }
             }
 
+            // Health Connect Sync Card (Xiaomi Scale Write-Back)
+            item {
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.scale_hc_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = if (state.hcScaleWriteGranted) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = if (state.hcScaleWriteGranted) EmeraldRest else GoldPr,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.scale_hc_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (!state.hcScaleWriteGranted) {
+                            Button(
+                                onClick = {
+                                    val perms = viewModel.scaleWritePermissionsToRequest()
+                                    if (perms.isNotEmpty()) hcPermLauncher.launch(perms)
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(stringResource(R.string.scale_hc_grant_btn))
+                            }
+                        } else {
+                            OutlinedButton(
+                                enabled = !state.isExportingHc,
+                                onClick = { viewModel.exportScaleHistoryToHealthConnect() },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (state.isExportingHc) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Text(stringResource(R.string.scale_hc_export_btn))
+                            }
+                        }
+
+                        if (state.hcExportFailed) {
+                            Text(
+                                text = stringResource(R.string.scale_hc_export_failed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CoralEnergy
+                            )
+                        } else if (state.hcExportedDays != null && state.hcExportedRecords != null) {
+                            Text(
+                                text = stringResource(
+                                    R.string.scale_hc_export_done,
+                                    state.hcExportedDays!!,
+                                    state.hcExportedRecords!!
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldRest
+                            )
+                        }
+                    }
+                }
+            }
+
             // Background Capture & Family Weight Range Filter
             item {
                 var minText by remember(state.prefs.scaleMinWeightKg) {
@@ -820,7 +909,7 @@ fun ScaleCompositionDashboardCard(
                 add(
                     CompMetricCell(
                         label = stringResource(R.string.scale_metric_bmi),
-                        value = String.format("%.1f", data.bmi),
+                        value = String.format(Locale.US, "%.1f", data.bmi),
                         status = XiaomiBodyCompositionCalculator.bmiStatus(data.bmi),
                         metric = BodyCompositionMetric.BMI
                     )
@@ -829,7 +918,7 @@ fun ScaleCompositionDashboardCard(
                     add(
                         CompMetricCell(
                             label = stringResource(R.string.scale_metric_fat),
-                            value = String.format("%.1f%%", fat),
+                            value = String.format(Locale.US, "%.1f%%", fat),
                             status = XiaomiBodyCompositionCalculator.fatStatus(fat, isMale, age),
                             metric = BodyCompositionMetric.FAT_PERCENT
                         )
@@ -857,7 +946,7 @@ fun ScaleCompositionDashboardCard(
                     add(
                         CompMetricCell(
                             label = stringResource(R.string.scale_metric_water),
-                            value = String.format("%.1f%%", w),
+                            value = String.format(Locale.US, "%.1f%%", w),
                             status = XiaomiBodyCompositionCalculator.waterStatus(w, isMale),
                             metric = BodyCompositionMetric.WATER_PERCENT
                         )
@@ -867,7 +956,7 @@ fun ScaleCompositionDashboardCard(
                     add(
                         CompMetricCell(
                             label = stringResource(R.string.scale_metric_protein),
-                            value = String.format("%.1f%%", p),
+                            value = String.format(Locale.US, "%.1f%%", p),
                             status = XiaomiBodyCompositionCalculator.proteinStatus(p),
                             metric = BodyCompositionMetric.PROTEIN_PERCENT
                         )
@@ -885,7 +974,7 @@ fun ScaleCompositionDashboardCard(
                     add(
                         CompMetricCell(
                             label = stringResource(R.string.scale_metric_bone),
-                            value = "${String.format("%.2f", bone)} $kgUnit",
+                            value = "${String.format(Locale.US, "%.2f", bone)} $kgUnit",
                             metric = BodyCompositionMetric.BONE_MASS_KG
                         )
                     )

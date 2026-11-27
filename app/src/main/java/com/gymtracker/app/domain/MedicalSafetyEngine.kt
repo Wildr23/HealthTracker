@@ -4,6 +4,7 @@ import com.gymtracker.app.data.db.AllergyRecordEntity
 import com.gymtracker.app.data.db.AllergyType
 import com.gymtracker.app.data.db.MedicalPrescriptionEntity
 import com.gymtracker.app.data.db.SupplementWithSchedules
+import java.util.regex.Pattern
 
 enum class MedicalSafetySeverity {
     CRITICAL,
@@ -31,6 +32,13 @@ object MedicalSafetyEngine {
     private val nsaidKeywords = listOf("ібупроф", "нурофен", "диклофенак", "олфен", "німесил", "німесул", "мелоксикам", "ibuprofen", "diclofenac", "nimesulid")
     private val thyroidKeywords = listOf("еутирокс", "тироксин", "левотироксин", "levothyrox", "l-thyrox")
     private val statinKeywords = listOf("статин", "аторва", "розува", "крестор", "statin", "rosuva", "atorva")
+    private val anticoagulantRx = word("варфарин|ксарелто|еліквіс|прадакса|клопідогрел[\\p{L}]*|аспірин|кардіомагніл|warfarin|rivaroxaban|apixaban|clopidogrel|aspirin")
+    private val ssriRx = word("сертралін|есциталопрам|ципралекс|флуоксетин|пароксетин|венлафаксин|дулоксетин|sertraline|escitalopram|fluoxetine|paroxetine|venlafaxine|duloxetine")
+    private val aceArbRx = word("лізиноприл|еналаприл|периндоприл|раміприл|лозартан|валсартан|телмісартан|lisinopril|enalapril|perindopril|ramipril|losartan|valsartan|telmisartan")
+    private val ppiRx = word("омепразол|омез|пантопразол|нольпаза|езомепразол|рабепразол|omeprazole|pantoprazole|esomeprazole|rabeprazole")
+
+    private fun word(pattern: String): Regex =
+        Pattern.compile("(?<![\\p{L}\\p{N}])($pattern)(?![\\p{L}\\p{N}])", Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE).toRegex()
 
     fun evaluatePrescription(
         medicationName: String,
@@ -123,6 +131,54 @@ object MedicalSafetyEngine {
                 titleEn = "Statin course: consider CoQ10 (Ubiquinol) 100–200 mg",
                 detailUk = "Статини знижують ендогенний синтез CoQ10, що інколи дає м'язову втому.",
                 detailEn = "Statins reduce endogenous CoQ10 synthesis, which can contribute to muscle fatigue."
+            )
+        }
+
+        if (anticoagulantRx.containsMatchIn(combined)) {
+            val thinners = anyIn(stackTags, IngredientTag.OMEGA_3, IngredientTag.CURCUMIN, IngredientTag.VITAMIN_E)
+            val hasK2 = IngredientTag.VITAMIN_K2 in stackTags
+            if (thinners || hasK2) {
+                alerts += MedicalSafetyAlert(
+                    id = "rx_anticoagulant_stack",
+                    severity = MedicalSafetySeverity.WARNING,
+                    titleUk = if (hasK2) "Антикоагулянт + Вітамін K2 / Омега-3: потрібен контроль лікаря" else "Антикоагулянт + високі Омега-3/Куркумін/E",
+                    titleEn = if (hasK2) "Anticoagulant + Vitamin K2 / Omega-3: physician check advised" else "Anticoagulant + Omega-3/Curcumin/Vitamin E bleeding risk",
+                    detailUk = "Вітамін K2 антагонізує варфарин, а Омега-3, Куркумін і Вітамін E підсилюють антикоагулянтний ефект.",
+                    detailEn = "Vitamin K2 opposes warfarin while Omega-3, Curcumin, and Vitamin E add antiplatelet/bleeding effects."
+                )
+            }
+        }
+
+        if (ssriRx.containsMatchIn(combined) && IngredientTag.RHODIOLA in stackTags) {
+            alerts += MedicalSafetyAlert(
+                id = "rx_ssri_rhodiola",
+                severity = MedicalSafetySeverity.WARNING,
+                titleUk = "СІЗЗС/СІЗЗСН + Родіола: обережно з серотоніновими добавками",
+                titleEn = "SSRI/SNRI + Rhodiola: monitor serotonergic stack",
+                detailUk = "Поєднання антидепресантів із Родіолою чи 5-HTP/звіробоєм вимагає узгодження з лікарем.",
+                detailEn = "Combining SSRIs/SNRIs with adaptogens like Rhodiola or 5-HTP should be cleared by your clinician."
+            )
+        }
+
+        if (aceArbRx.containsMatchIn(combined) && anyIn(stackTags, IngredientTag.POTASSIUM, IngredientTag.ELECTROLYTES)) {
+            alerts += MedicalSafetyAlert(
+                id = "rx_ace_potassium",
+                severity = MedicalSafetySeverity.WARNING,
+                titleUk = "ІАПФ / БРА + Калій / Електроліти: ризик гіперкаліємії",
+                titleEn = "ACEi / ARB + Potassium / Electrolytes: monitor serum potassium",
+                detailUk = "Ці препарати затримують калій — уникай додаткового калію без контролю аналізу крові.",
+                detailEn = "ACE inhibitors and ARBs retain potassium; avoid extra supplemental potassium unless ordered."
+            )
+        }
+
+        if (ppiRx.containsMatchIn(combined)) {
+            alerts += MedicalSafetyAlert(
+                id = "rx_ppi_absorption",
+                severity = MedicalSafetySeverity.INFO,
+                titleUk = "ІПП (Омепразол/Пантопразол): стеж за B12, Магнієм і Залізом",
+                titleEn = "PPI course: monitor Vitamin B12, Magnesium & Iron absorption",
+                detailUk = "Тривале зниження кислотності шлунка погіршує засвоєння B12, Mg та негемового заліза.",
+                detailEn = "Prolonged acid suppression can impair B12, Magnesium, and non-heme Iron uptake."
             )
         }
 

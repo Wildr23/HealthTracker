@@ -173,4 +173,17 @@ class XiaomiScaleEngineTest {
         // Supports reversed args safely
         assertTrue(XiaomiScaleBleParser.isWithinUserRange(105.0, 117.0, 93.0))
     }
+
+    @Test
+    fun highImpedanceBodyFat_isClampedSmoothlyInsteadOfJumpingTo75Cliff() {
+        val highFat = XiaomiBodyCompositionCalculator.calculate(
+            weightKg = 155.0,
+            heightCm = 170,
+            age = 45,
+            isMale = false,
+            impedanceOhm = 900
+        )
+        assertNotNull(highFat.fatPercent)
+        assertTrue("Expected smooth clamp <= 65.0, got ${highFat.fatPercent}", highFat.fatPercent!! <= 65.0)
+    }
 }
