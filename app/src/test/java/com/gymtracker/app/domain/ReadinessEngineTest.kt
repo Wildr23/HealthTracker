@@ -4,6 +4,7 @@ import com.gymtracker.app.data.db.DailyVitalsEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDate
 
 class ReadinessEngineTest {
@@ -73,5 +74,44 @@ class ReadinessEngineTest {
         val snap = ReadinessEngine.computeReadiness(listOf(row), hasActiveIllness = true)
         assertTrue(snap.signals.any { it.id == "active_illness" && it.isWarning })
         assertTrue(snap.score0To100 <= 60)
+    }
+
+    @Test
+    fun `elevated daytime non-workout HR drops readiness while workout HR spikes are excluded`() {
+        val now = Instant.parse("2026-11-27T16:00:00Z")
+        val row = DailyVitalsEntity(
+            date = LocalDate.of(2026, 11, 27),
+            sleepMinutes = 450,
+            restingHr = 56
+        )
+
+        // Elevated non-workout daytime HR (~92 vs ~70 baseline)
+        val highCtx = LiveDaytimeHrContext(
+            todaySamples = listOf(
+                LiveDaytimeHrSample(now.minusSeconds(1800), 92),
+                LiveDaytimeHrSample(now.minusSeconds(900), 94),
+                LiveDaytimeHrSample(now.minusSeconds(300), 90)
+            ),
+            historicalDailyAvgBpms = listOf(70, 71, 69, 72),
+            now = now
+        )
+        val highSnap = ReadinessEngine.computeReadiness(listOf(row), liveHr = highCtx)
+        assertTrue(highSnap.signals.any { it.id == "live_hr_high" && it.isWarning })
+        assertTrue(highSnap.score0To100 < 80)
+
+        // High HR inside workout window is excluded, leaving calm daytime HR (~68)
+        val workoutFilteredCtx = LiveDaytimeHrContext(
+            todaySamples = listOf(
+                LiveDaytimeHrSample(now.minusSeconds(5400), 152), // inside workout
+                LiveDaytimeHrSample(now.minusSeconds(600), 66),   // calm later
+                LiveDaytimeHrSample(now.minusSeconds(300), 68)
+            ),
+            historicalDailyAvgBpms = listOf(72, 73, 71, 74),
+            workoutWindowsToday = listOf(now.minusSeconds(7200) to now.minusSeconds(3600)),
+            now = now
+        )
+        val calmSnap = ReadinessEngine.computeReadiness(listOf(row), liveHr = workoutFilteredCtx)
+        assertTrue(calmSnap.score0To100 > highSnap.score0To100)
+        assertTrue(calmSnap.describeActiveInputs(isUk = false).contains("Daytime HR"))
     }
 }

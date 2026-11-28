@@ -15,6 +15,7 @@ import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.VitalsRepository
+import com.gymtracker.app.data.repo.WorkoutMetricsRecomputer
 import com.gymtracker.app.data.repo.WorkoutRepository
 import com.gymtracker.app.domain.CaffeineDose
 import com.gymtracker.app.domain.CaffeineHalfLifeEngine
@@ -71,7 +72,8 @@ class TodayViewModel @Inject constructor(
     private val watchActivityRepository: WatchActivityRepository,
     private val supplementRepository: SupplementRepository,
     private val vitalsRepository: VitalsRepository,
-    prefsRepo: UserPreferencesRepository
+    private val metricsRecomputer: WorkoutMetricsRecomputer,
+    private val prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
 
     private val permState = MutableStateFlow<HcPermissionState?>(null)
@@ -165,11 +167,20 @@ class TodayViewModel @Inject constructor(
         }
         val effectivePre = extra.pw ?: (recentPreLog != null)
 
+        val cleanRoutines = routines.map { rwd ->
+            rwd.copy(
+                days = rwd.days
+                    .filter { it.day.deletedAt == null }
+                    .sortedBy { it.day.orderIndex }
+                    .map { d -> d.copy(exercises = d.exercises.filter { it.dayExercise.deletedAt == null }.sortedBy { it.dayExercise.orderIndex }) }
+            )
+        }
+
         TodayUiState(
             activeWorkout = active,
             lastWorkout = nonExcluded.firstOrNull(),
             totalWorkoutCount = nonExcluded.size,
-            routines = routines,
+            routines = cleanRoutines,
             pendingHcCount = pending,
             permissionState = extra.p,
             todaySummary = extra.s,
@@ -190,6 +201,15 @@ class TodayViewModel @Inject constructor(
 
     init {
         refreshHealth()
+        viewModelScope.launch {
+            runCatching {
+                val p = prefsRepo.getOnce()
+                if (!p.bwMetricsBackfillDone) {
+                    metricsRecomputer.recomputeBodyweightAndHighRepWorkouts()
+                    prefsRepo.setBwMetricsBackfillDone(true)
+                }
+            }
+        }
     }
 
     fun refreshHealth() {

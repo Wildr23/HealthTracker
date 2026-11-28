@@ -28,6 +28,7 @@ import com.gymtracker.app.domain.OneRmEngine
 import com.gymtracker.app.domain.RecoveryMuscleGroup
 import com.gymtracker.app.domain.TrainingInsightsEngine
 import com.gymtracker.app.domain.WorkoutSetFilter
+import com.gymtracker.app.work.CloudSyncWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -188,6 +189,7 @@ class AiCoachRepository @Inject constructor(
                 syncState = SyncState.PENDING_UPLOAD
             )
             val newId = periodicReportDao.insert(entity)
+            CloudSyncWorker.enqueueDebouncedIncremental(context)
             entity.copy(id = newId)
         }
     }

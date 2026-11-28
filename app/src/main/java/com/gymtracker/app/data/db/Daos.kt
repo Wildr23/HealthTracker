@@ -167,6 +167,24 @@ interface RoutineDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDayExercise(item: RoutineDayExerciseEntity): Long
+
+    @Query("SELECT * FROM routines WHERE id = :id LIMIT 1")
+    suspend fun getRoutineById(id: Long): RoutineEntity?
+
+    @Query("SELECT * FROM routine_days WHERE id = :id LIMIT 1")
+    suspend fun getDayById(id: Long): RoutineDayEntity?
+
+    @Query("SELECT * FROM routine_days WHERE routineId = :routineId AND deletedAt IS NULL ORDER BY orderIndex ASC, id ASC")
+    suspend fun getActiveDaysForRoutine(routineId: Long): List<RoutineDayEntity>
+
+    @Query("SELECT * FROM routine_day_exercises WHERE routineDayId = :dayId AND deletedAt IS NULL ORDER BY orderIndex ASC, id ASC")
+    suspend fun getActiveDayExercises(dayId: Long): List<RoutineDayExerciseEntity>
+
+    @Query("SELECT * FROM routine_day_exercises WHERE id = :id LIMIT 1")
+    suspend fun getDayExerciseById(id: Long): RoutineDayExerciseEntity?
+
+    @Query("DELETE FROM routine_day_exercises WHERE id = :id")
+    suspend fun deleteDayExerciseById(id: Long)
 }
 
 @Dao
@@ -732,4 +750,95 @@ interface PeriodicReportDao {
 
     @Query("UPDATE periodic_reports SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :id")
     suspend fun softDelete(id: Long, now: Instant)
+}
+
+@Dao
+interface SyncStateDao {
+    @Query("UPDATE exercises SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markExercisesSynced(cutoff: Instant)
+
+    @Query("UPDATE routines SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markRoutinesSynced(cutoff: Instant)
+
+    @Query("UPDATE routine_days SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markRoutineDaysSynced(cutoff: Instant)
+
+    @Query("UPDATE routine_day_exercises SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markRoutineDayExercisesSynced(cutoff: Instant)
+
+    @Query("UPDATE workouts SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND isInProgress = 0 AND updatedAt <= :cutoff")
+    suspend fun markWorkoutsSynced(cutoff: Instant)
+
+    @Query("UPDATE workout_exercises SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markWorkoutExercisesSynced(cutoff: Instant)
+
+    @Query("UPDATE workout_sets SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markWorkoutSetsSynced(cutoff: Instant)
+
+    @Query("UPDATE body_weights SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markBodyWeightsSynced(cutoff: Instant)
+
+    @Query("UPDATE supplement_items SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markSupplementItemsSynced(cutoff: Instant)
+
+    @Query("UPDATE supplement_schedules SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markSupplementSchedulesSynced(cutoff: Instant)
+
+    @Query("UPDATE supplement_logs SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markSupplementLogsSynced(cutoff: Instant)
+
+    @Query("UPDATE daily_vitals SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markDailyVitalsSynced(cutoff: Instant)
+
+    @Query("UPDATE lab_reports SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markLabReportsSynced(cutoff: Instant)
+
+    @Query("UPDATE lab_markers SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markLabMarkersSynced(cutoff: Instant)
+
+    @Query("UPDATE health_events SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markHealthEventsSynced(cutoff: Instant)
+
+    @Query("UPDATE body_pain_logs SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markBodyPainLogsSynced(cutoff: Instant)
+
+    @Query("UPDATE medical_cases SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markMedicalCasesSynced(cutoff: Instant)
+
+    @Query("UPDATE doctor_visits SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markDoctorVisitsSynced(cutoff: Instant)
+
+    @Query("UPDATE medical_prescriptions SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markMedicalPrescriptionsSynced(cutoff: Instant)
+
+    @Query("UPDATE allergy_records SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markAllergiesSynced(cutoff: Instant)
+
+    @Query("UPDATE periodic_reports SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markPeriodicReportsSynced(cutoff: Instant)
+
+    @Transaction
+    suspend fun markAllSyncedUpTo(cutoff: Instant) {
+        markExercisesSynced(cutoff)
+        markRoutinesSynced(cutoff)
+        markRoutineDaysSynced(cutoff)
+        markRoutineDayExercisesSynced(cutoff)
+        markWorkoutsSynced(cutoff)
+        markWorkoutExercisesSynced(cutoff)
+        markWorkoutSetsSynced(cutoff)
+        markBodyWeightsSynced(cutoff)
+        markSupplementItemsSynced(cutoff)
+        markSupplementSchedulesSynced(cutoff)
+        markSupplementLogsSynced(cutoff)
+        markDailyVitalsSynced(cutoff)
+        markLabReportsSynced(cutoff)
+        markLabMarkersSynced(cutoff)
+        markHealthEventsSynced(cutoff)
+        markBodyPainLogsSynced(cutoff)
+        markMedicalCasesSynced(cutoff)
+        markDoctorVisitsSynced(cutoff)
+        markMedicalPrescriptionsSynced(cutoff)
+        markAllergiesSynced(cutoff)
+        markPeriodicReportsSynced(cutoff)
+    }
 }

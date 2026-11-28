@@ -158,7 +158,7 @@ class MedicalRecordsRepository @Inject constructor(
                 }
             }
             savedVisitId
-        }
+        }.also { emrAttachmentStorage.notifyDataChanged() }
     }
 
     suspend fun deleteVisit(visitId: Long) = withContext(Dispatchers.IO) {
@@ -171,6 +171,7 @@ class MedicalRecordsRepository @Inject constructor(
             Json.decodeFromString<List<String>>(existing.attachmentPathsJson)
         }.getOrDefault(emptyList())
         paths.forEach { emrAttachmentStorage.deleteAttachment(it) }
+        emrAttachmentStorage.notifyDataChanged()
     }
 
     suspend fun deletePrescription(rxId: Long) = withContext(Dispatchers.IO) {

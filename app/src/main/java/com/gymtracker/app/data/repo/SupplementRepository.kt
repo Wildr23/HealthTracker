@@ -281,6 +281,7 @@ class SupplementRepository @Inject constructor(
         if (scheduleId != null && logId > 0L) {
             prefsRepo.recordLogScheduleMapping(logId, scheduleId)
         }
+        reminderScheduler.notifyStackChanged()
         logId
     }
 
@@ -308,6 +309,7 @@ class SupplementRepository @Inject constructor(
         if (mappings.isNotEmpty()) {
             prefsRepo.recordLogScheduleMappings(mappings)
         }
+        reminderScheduler.notifyStackChanged()
         created.map { it.first }
     }
 
@@ -396,7 +398,7 @@ class SupplementRepository @Inject constructor(
                     syncState = SyncState.PENDING_UPLOAD
                 )
             )
-        }
+        }.also { reminderScheduler.notifyStackChanged() }
     }
 
     suspend fun updateLogTime(
@@ -416,6 +418,7 @@ class SupplementRepository @Inject constructor(
                 )
             )
         }
+        reminderScheduler.notifyStackChanged()
     }
 
     suspend fun undoLog(logId: Long) = undoLogs(listOf(logId))

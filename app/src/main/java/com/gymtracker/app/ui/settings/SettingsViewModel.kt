@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import com.gymtracker.app.data.cloud.CloudSyncManager
 import com.gymtracker.app.data.cloud.SupabaseAuthResult
 import com.gymtracker.app.data.db.BodyWeightDao
+import com.gymtracker.app.data.export.ReportPdfExporter
+import com.gymtracker.app.data.health.HcAuditReport
 import com.gymtracker.app.data.health.HcOriginInfo
 import com.gymtracker.app.data.health.HcPermissionState
 import com.gymtracker.app.data.health.HealthDataSource
@@ -33,7 +35,9 @@ data class SettingsUiState(
     val statusMessage: String? = null,
     val isSyncingCloud: Boolean = false,
     val isIgnoringBatteryOpt: Boolean = false,
-    val scaleWeightRange: Pair<Double, Double> = 93.0 to 117.0
+    val scaleWeightRange: Pair<Double, Double> = 93.0 to 117.0,
+    val isRunningHcAudit: Boolean = false,
+    val hcAuditReport: HcAuditReport? = null
 )
 
 @HiltViewModel
@@ -43,7 +47,8 @@ class SettingsViewModel @Inject constructor(
     private val backupRepository: BackupRepository,
     private val cloudSyncManager: CloudSyncManager,
     private val bodyWeightDao: BodyWeightDao,
-    private val scaleBleController: XiaomiScaleBleController
+    private val scaleBleController: XiaomiScaleBleController,
+    private val reportPdfExporter: ReportPdfExporter
 ) : ViewModel() {
 
     private val hcState = MutableStateFlow<HcPermissionState?>(null)
@@ -51,6 +56,15 @@ class SettingsViewModel @Inject constructor(
     private val statusMsg = MutableStateFlow<String?>(null)
     private val syncingCloud = MutableStateFlow(false)
     private val batteryOptOk = MutableStateFlow(scaleBleController.isIgnoringBatteryOptimizations())
+    private val runningAudit = MutableStateFlow(false)
+    private val auditReportFlow = MutableStateFlow<HcAuditReport?>(null)
+
+    private data class ExtraSettingsFlags(
+        val syncingCloud: Boolean,
+        val batteryOptOk: Boolean,
+        val runningAudit: Boolean,
+        val auditReport: HcAuditReport?
+    )
 
     val uiState: StateFlow<SettingsUiState> = combine(
         combine(prefsRepo.preferences, bodyWeightDao.observeAll()) { p, bw ->
@@ -60,16 +74,20 @@ class SettingsViewModel @Inject constructor(
         hcState,
         origins,
         statusMsg,
-        combine(syncingCloud, batteryOptOk) { s, b -> s to b }
-    ) { (p, range), hc, orig, msg, (syncing, batOk) ->
+        combine(syncingCloud, batteryOptOk, runningAudit, auditReportFlow) { s, b, ra, ar ->
+            ExtraSettingsFlags(s, b, ra, ar)
+        }
+    ) { (p, range), hc, orig, msg, flags ->
         SettingsUiState(
             prefs = p,
             hcPermState = hc,
             discoveredOrigins = orig,
             statusMessage = msg,
-            isSyncingCloud = syncing,
-            isIgnoringBatteryOpt = batOk,
-            scaleWeightRange = range
+            isSyncingCloud = flags.syncingCloud,
+            isIgnoringBatteryOpt = flags.batteryOptOk,
+            scaleWeightRange = range,
+            isRunningHcAudit = flags.runningAudit,
+            hcAuditReport = flags.auditReport
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsUiState())
 
@@ -134,6 +152,23 @@ class SettingsViewModel @Inject constructor(
         val st = hcState.value
         val core = healthDataSource.requiredCorePermissions() + healthDataSource.scaleWritePermissions()
         return if (st != null) core + healthDataSource.optionalHistoryAndBgPermissions(st) else core
+    }
+
+    fun auditPermissionsToRequest(): Set<String> {
+        val st = hcState.value
+        val base = permissionsToRequest() + healthDataSource.auditReadPermissions()
+        return if (st != null) base + healthDataSource.optionalHistoryAndBgPermissions(st) else base
+    }
+
+    fun runHcFullAudit(days: Int = 30) {
+        if (runningAudit.value) return
+        viewModelScope.launch {
+            runningAudit.value = true
+            runCatching { healthDataSource.runFullHealthConnectAudit(days) }
+                .onSuccess { report -> auditReportFlow.value = report }
+                .onFailure { err -> statusMsg.value = err.message ?: "Audit failed" }
+            runningAudit.value = false
+        }
     }
 
     fun setLanguage(lang: AppLanguage) {
@@ -268,6 +303,25 @@ class SettingsViewModel @Inject constructor(
                     statusMsg.value = err.message ?: "Cloud restore error"
                 }
             syncingCloud.value = false
+        }
+    }
+
+    fun exportDoctorCoachReport(days: Int, isPdf: Boolean, isUk: Boolean, chooserTitle: String) {
+        viewModelScope.launch {
+            runCatching {
+                val file = if (isPdf) {
+                    reportPdfExporter.exportPdfFile(days, isUk)
+                } else {
+                    reportPdfExporter.exportMarkdownFile(days, isUk)
+                }
+                val mime = if (isPdf) "application/pdf" else "text/markdown"
+                reportPdfExporter.shareExportedFile(file, mime, chooserTitle)
+                file.name
+            }.onSuccess { fileName ->
+                statusMsg.value = "Exported: $fileName"
+            }.onFailure { err ->
+                statusMsg.value = err.message ?: "Export error"
+            }
         }
     }
 }

@@ -10,6 +10,7 @@ import com.gymtracker.app.data.db.ReportPeriodType
 import com.gymtracker.app.data.db.RoutineDao
 import com.gymtracker.app.data.db.RoutineDayWithExercises
 import com.gymtracker.app.data.db.WorkoutFull
+import com.gymtracker.app.data.export.ReportPdfExporter
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.AiCoachRepository
@@ -60,6 +61,7 @@ class InsightsViewModel @Inject constructor(
     supplementRepository: SupplementRepository,
     healthJournalRepository: HealthJournalRepository,
     private val aiCoachRepository: AiCoachRepository,
+    private val reportPdfExporter: ReportPdfExporter,
     prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
 
@@ -136,7 +138,15 @@ class InsightsViewModel @Inject constructor(
             bodyweightKg = bwKg
         )
 
-        val allDays = routines.flatMap { it.days }.sortedBy { it.day.orderIndex }
+        val cleanRoutines = routines.map { rwd ->
+            rwd.copy(
+                days = rwd.days
+                    .filter { it.day.deletedAt == null }
+                    .sortedBy { it.day.orderIndex }
+                    .map { d -> d.copy(exercises = d.exercises.filter { it.dayExercise.deletedAt == null }.sortedBy { it.dayExercise.orderIndex }) }
+            )
+        }
+        val allDays = cleanRoutines.flatMap { it.days }.sortedBy { it.day.orderIndex }
         val resolvedDayId = ctrl.selectedDayId ?: allDays.firstOrNull()?.day?.id
 
         InsightsUiState(
@@ -187,6 +197,25 @@ class InsightsViewModel @Inject constructor(
 
     fun deleteReport(reportId: Long) {
         viewModelScope.launch { aiCoachRepository.deleteReport(reportId) }
+    }
+
+    fun exportDoctorCoachReport(days: Int, isPdf: Boolean, isUk: Boolean, chooserTitle: String) {
+        viewModelScope.launch {
+            runCatching {
+                val file = if (isPdf) {
+                    reportPdfExporter.exportPdfFile(days, isUk)
+                } else {
+                    reportPdfExporter.exportMarkdownFile(days, isUk)
+                }
+                val mime = if (isPdf) "application/pdf" else "text/markdown"
+                reportPdfExporter.shareExportedFile(file, mime, chooserTitle)
+                file.name
+            }.onSuccess { fileName ->
+                statusMsgFlow.value = "Exported: $fileName"
+            }.onFailure { err ->
+                statusMsgFlow.value = err.message ?: "Export error"
+            }
+        }
     }
 
     fun clearStatusMessage() {

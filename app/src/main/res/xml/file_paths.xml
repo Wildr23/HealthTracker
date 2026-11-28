@@ -3,4 +3,7 @@
     <files-path
         name="emr_vault"
         path="emr_vault/" />
+    <files-path
+        name="exports"
+        path="exports/" />
 </paths>

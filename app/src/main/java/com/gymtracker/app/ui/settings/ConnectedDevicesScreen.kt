@@ -1,8 +1,11 @@
 package com.gymtracker.app.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,8 +23,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Biotech
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -30,6 +36,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -59,6 +66,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
 import com.gymtracker.app.ui.common.formatInstantShort
+import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.scale.ScaleBadgePill
 import com.gymtracker.app.ui.theme.CoralEnergy
 import com.gymtracker.app.ui.theme.ElectricBlue
@@ -209,6 +217,143 @@ fun ConnectedDevicesScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+            }
+
+            // Section 1.5: Full Health Connect Audit Inspector
+            item {
+                val isUk = isUkrainianLocale()
+                val copiedToast = stringResource(R.string.devices_hc_audit_copied)
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Biotech, contentDescription = null, tint = ElectricBlue)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.devices_hc_audit_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = stringResource(R.string.devices_hc_audit_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (state.isRunningHcAudit) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val req = viewModel.auditPermissionsToRequest()
+                                    if (req.isNotEmpty()) permLauncher.launch(req)
+                                },
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.devices_hc_audit_perms_btn), maxLines = 1)
+                            }
+                            Button(
+                                onClick = { viewModel.runHcFullAudit(30) },
+                                enabled = !state.isRunningHcAudit,
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.devices_hc_audit_scan_btn), maxLines = 1)
+                            }
+                        }
+
+                        state.hcAuditReport?.let { rep ->
+                            val found = rep.items.filter { it.recordCount > 0 }
+                            val emptyOrDenied = rep.items.filter { it.recordCount == 0 }
+                            val shareText = rep.toShareableText(isUk)
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            Text(
+                                text = stringResource(R.string.devices_hc_audit_found_header, found.size, rep.daysScanned),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = EmeraldRest,
+                                fontWeight = FontWeight.Bold
+                            )
+                            found.forEach { itItem ->
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        text = "${itItem.recordType}: ${itItem.recordCount} rec (${itItem.sampleCount} samples)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    val detail = buildString {
+                                        if (itItem.origins.isNotEmpty()) append(itItem.origins.joinToString(", "))
+                                        itItem.preview?.let { p ->
+                                            if (isNotEmpty()) append(" • ")
+                                            append(p)
+                                        }
+                                    }
+                                    if (detail.isNotBlank()) {
+                                        Text(
+                                            text = detail,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            if (emptyOrDenied.isNotEmpty()) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.devices_hc_audit_empty_header,
+                                        emptyOrDenied.count { it.granted },
+                                        emptyOrDenied.count { !it.granted }
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(ClipboardManager::class.java)
+                                        cm?.setPrimaryClip(ClipData.newPlainText("HC Audit", shareText))
+                                        Toast.makeText(context, copiedToast, Toast.LENGTH_SHORT).show()
+                                    },
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.devices_hc_audit_copy_btn), maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val send = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, shareText)
+                                        }
+                                        runCatching { context.startActivity(Intent.createChooser(send, "Health Connect Audit")) }
+                                    },
+                                    shape = RoundedCornerShape(18.dp)
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
                     }
                 }
             }

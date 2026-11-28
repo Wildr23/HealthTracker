@@ -20,6 +20,7 @@ import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
+import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.MuscleRecoveryEngine
 import com.gymtracker.app.domain.SupplementScheduleEngine
 import com.gymtracker.app.domain.WorkoutMuscleAnalysis
@@ -51,6 +52,7 @@ data class SummaryUiState(
     val muscleAnalysis: WorkoutMuscleAnalysis? = null,
     val pendingPostWorkoutSupplements: List<PendingPostWorkoutDose> = emptyList(),
     val spo2Summary: WorkoutSpo2Summary? = null,
+    val userBodyWeightKg: Double = 105.0,
     val hrMax: Int = 185,
     val isSyncingHc: Boolean = false,
     val candidateSessions: List<HcSession>? = null
@@ -91,17 +93,25 @@ class WorkoutSummaryViewModel @Inject constructor(
             syncing,
             candidates,
             inferredSupersets,
-            combine(postWorkoutStackFlow, spo2Flow) { st, sp -> st to sp }
-        ) { p, s, c, ss, (stackPair, spo2) ->
-            ExtraSummary(p, s, c, ss, stackPair.first, stackPair.second, spo2)
+            combine(postWorkoutStackFlow, spo2Flow, database.bodyWeightDao().observeAll()) { st, sp, bws ->
+                Triple(st, sp, bws)
+            }
+        ) { p, s, c, ss, (stackPair, spo2, bodyWeights) ->
+            ExtraSummary(p, s, c, ss, stackPair.first, stackPair.second, spo2, bodyWeights)
         }
     ) { wf, hr, setMetrics, completedHistory, extra ->
+        val wDate = wf?.workout?.startedAt?.atZone(ZoneId.systemDefault())?.toLocalDate() ?: LocalDate.now()
+        val userBw = EffectiveLoadCalculator.resolveBodyWeightForDate(
+            date = wDate,
+            bodyWeights = extra.bodyWeights,
+            fallbackKg = extra.prefs.defaultBodyWeightKg
+        )
         val mAnalysis = wf?.let {
             MuscleRecoveryEngine.analyzeWorkoutStimulus(
                 workout = it,
                 history = completedHistory,
                 formula = extra.prefs.preferredFormula,
-                bodyweightKg = extra.prefs.defaultBodyWeightKg
+                bodyweightKg = userBw
             )
         }
 
@@ -138,6 +148,7 @@ class WorkoutSummaryViewModel @Inject constructor(
             muscleAnalysis = mAnalysis,
             pendingPostWorkoutSupplements = pendingPost,
             spo2Summary = extra.spo2,
+            userBodyWeightKg = userBw,
             hrMax = extra.prefs.hrMax,
             isSyncingHc = extra.syncing,
             candidateSessions = extra.candidates
@@ -151,7 +162,8 @@ class WorkoutSummaryViewModel @Inject constructor(
         val inferredSupersets: Map<Long, Int>,
         val visibleStack: List<com.gymtracker.app.data.db.SupplementWithSchedules>,
         val todayLogs: List<com.gymtracker.app.data.db.SupplementLogEntity>,
-        val spo2: WorkoutSpo2Summary?
+        val spo2: WorkoutSpo2Summary?,
+        val bodyWeights: List<com.gymtracker.app.data.db.BodyWeightEntity>
     )
 
     init {

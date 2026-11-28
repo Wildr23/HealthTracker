@@ -17,6 +17,8 @@ data class RepMaxRow(
 
 object OneRmEngine {
 
+    const val MAX_REPS = 30
+
     private val percentageLadder = listOf(
         100 to 1,
         95 to 2,
@@ -28,9 +30,9 @@ object OneRmEngine {
     )
 
     /**
-     * Computes Estimated 1RM (e1RM) for a weighted working set.
+     * Computes Estimated 1RM (e1RM) for a weighted or bodyweight working set.
      * Supports Epley, Brzycki, Lombardi, and optional RPE adjustment (RIR = 10 - RPE).
-     * Returns null when weightKg <= 0 or reps outside [1, 15].
+     * Returns null when weightKg <= 0 or reps outside [1, MAX_REPS].
      */
     fun calculate(
         weightKg: Double,
@@ -38,7 +40,7 @@ object OneRmEngine {
         formula: OneRmFormula = OneRmFormula.EPLEY,
         rpe: Float? = null
     ): OneRmResult? {
-        if (weightKg <= 0.0 || reps < 1 || reps > 15) return null
+        if (weightKg <= 0.0 || reps < 1 || reps > MAX_REPS) return null
         val rir = if (rpe != null) (10f - rpe).coerceIn(0f, 5f) else 0f
         val effReps = reps.toDouble() + rir.toDouble()
 
@@ -47,7 +49,11 @@ object OneRmEngine {
         } else {
             when (formula) {
                 OneRmFormula.EPLEY -> weightKg * (1.0 + effReps / 30.0)
-                OneRmFormula.BRZYCKI -> weightKg * (36.0 / (37.0 - effReps).coerceAtLeast(1.0))
+                OneRmFormula.BRZYCKI -> if (effReps <= 15.0) {
+                    weightKg * (36.0 / (37.0 - effReps).coerceAtLeast(1.0))
+                } else {
+                    weightKg * (1.0 + effReps / 30.0)
+                }
                 OneRmFormula.LOMBARDI -> weightKg * effReps.pow(0.10)
             }
         }

@@ -206,7 +206,7 @@ object MuscleRecoveryEngine {
     ): WorkoutMuscleAnalysis {
         val combinedForE1rm = if (history.any { it.workout.id == workout.workout.id }) history else history + workout
         val validForE1rm = combinedForE1rm.filter { !it.workout.excludedFromStats }
-        val bestE1rmByExId = buildBestE1rmMap(validForE1rm, formula)
+        val bestE1rmByExId = buildBestE1rmMap(validForE1rm, formula, bodyweightKg)
         val baselines = computePersonalBaselines(history, formula, bodyweightKg)
         val acc = accumulateWorkoutDoses(workout, bestE1rmByExId, formula, bodyweightKg)
 
@@ -262,7 +262,7 @@ object MuscleRecoveryEngine {
         bodyweightKg: Double = 70.0
     ): MuscleRecoverySnapshot {
         val baselines = computePersonalBaselines(completedWorkouts, formula, bodyweightKg)
-        val bestE1rmByExId = buildBestE1rmMap(completedWorkouts.filter { !it.workout.excludedFromStats }, formula)
+        val bestE1rmByExId = buildBestE1rmMap(completedWorkouts.filter { !it.workout.excludedFromStats }, formula, bodyweightKg)
 
         val (sleepFactor, sleepImpact) = when {
             sleepMinutesLastNight == null || sleepMinutesLastNight <= 0 -> 1.0 to RecoverySleepImpact.UNKNOWN
@@ -431,12 +431,14 @@ object MuscleRecoveryEngine {
 
                 val w = s.weightKg ?: 0.0
                 val setLoad = if (ex.type == ExerciseType.BODYWEIGHT || w <= 0.0) {
+                    val effW = EffectiveLoadCalculator.effectiveWeightKg(ExerciseType.BODYWEIGHT, s.weightKg, bodyweightKg)
                     val bwMult = when (s.setType) {
                         SetType.FAILURE -> 1.15
                         SetType.DROP -> 1.05
                         else -> 1.0
                     }
-                    bodyweightKg * reps * bwMult
+                    exVol += effW * reps
+                    effW * reps * bwMult
                 } else {
                     exVol += w * reps
                     val kBase = if (s.rpe != null) {
@@ -445,7 +447,7 @@ object MuscleRecoveryEngine {
                         val rel = (w / bestE1rm).coerceIn(0.35, 1.05)
                         0.70 + (rel - 0.35) * 0.72
                     } else {
-                        val setEst = OneRmEngine.calculate(w, reps.coerceIn(1, 15), formula)?.e1rmKg
+                        val setEst = OneRmEngine.calculate(w, reps.coerceIn(1, OneRmEngine.MAX_REPS), formula)?.e1rmKg
                         if (setEst != null && setEst > 0.0) {
                             val rel = (w / setEst).coerceIn(0.35, 1.05)
                             0.70 + (rel - 0.35) * 0.72
@@ -499,16 +501,20 @@ object MuscleRecoveryEngine {
         return WorkoutDoseAccum(groupMap, subMap)
     }
 
-    private fun buildBestE1rmMap(workouts: List<WorkoutFull>, formula: OneRmFormula): Map<Long, Double> {
+    private fun buildBestE1rmMap(
+        workouts: List<WorkoutFull>,
+        formula: OneRmFormula,
+        bodyweightKg: Double = 70.0
+    ): Map<Long, Double> {
         val map = mutableMapOf<Long, Double>()
         for (wf in workouts) {
             for (we in wf.exercises) {
-                if (we.exercise.type != ExerciseType.WEIGHTED) continue
+                if (we.exercise.type == ExerciseType.CARDIO) continue
                 for (s in we.sets) {
                     if (s.setType == SetType.WARMUP || !WorkoutSetFilter.isCompletedForStats(wf.workout, s)) continue
-                    val w = s.weightKg ?: continue
                     val r = s.reps ?: continue
-                    if (w <= 0.0 || r !in 1..15) continue
+                    val w = EffectiveLoadCalculator.effectiveWeightKg(we.exercise.type, s.weightKg, bodyweightKg)
+                    if (w <= 0.0 || r !in 1..OneRmEngine.MAX_REPS) continue
                     val e1 = OneRmEngine.calculate(w, r, formula, s.rpe)?.e1rmKg ?: continue
                     val prev = map[we.exercise.id] ?: 0.0
                     if (e1 > prev) map[we.exercise.id] = e1

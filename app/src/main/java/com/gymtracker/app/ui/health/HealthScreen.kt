@@ -141,6 +141,7 @@ import com.gymtracker.app.ui.common.openWatchCompanionApp
 import com.gymtracker.app.ui.components.BodyCompositionMetricChart
 import com.gymtracker.app.ui.components.BodyMapCanvas
 import com.gymtracker.app.ui.components.BodyMapMode
+import com.gymtracker.app.ui.components.DailyHeartRateChart
 import com.gymtracker.app.ui.components.LabMarkerTrendChart
 import com.gymtracker.app.ui.components.VitalsTrendChart
 import com.gymtracker.app.ui.scale.ScaleBadgePill
@@ -155,6 +156,8 @@ import com.gymtracker.app.ui.theme.ObsidianCard
 import com.gymtracker.app.ui.theme.TealAccent
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -410,31 +413,41 @@ private fun VitalsReadinessTab(
         val cutoff = LocalDate.now().minusDays((state.selectedVitalsDays - 1).toLong())
         state.vitals.filter { !it.date.isBefore(cutoff) }
     }
-    val points = remember(filteredVitals, state.selectedVitalsMetric) {
-        filteredVitals.mapNotNull { v ->
-            val value = when (state.selectedVitalsMetric) {
-                VitalsMetric.SLEEP_HOURS -> v.sleepMinutes?.let { it / 60.0 }
-                VitalsMetric.RESTING_HR -> v.restingHr?.toDouble()
-                VitalsMetric.SPO2_PCT -> v.spo2Avg
-                VitalsMetric.WRIST_TEMP_C -> v.wristTempDeltaC
-            } ?: return@mapNotNull null
-            v.date to value
+    val points = remember(filteredVitals, state.dailyHrByDate, state.selectedVitalsMetric, state.selectedVitalsDays) {
+        if (state.selectedVitalsMetric == VitalsMetric.DAILY_HR) {
+            val cutoff = LocalDate.now().minusDays((state.selectedVitalsDays - 1).toLong())
+            state.dailyHrByDate.entries
+                .filter { !it.key.isBefore(cutoff) }
+                .sortedBy { it.key }
+                .map { it.key to it.value.avgBpm.toDouble() }
+        } else {
+            filteredVitals.mapNotNull { v ->
+                val value = when (state.selectedVitalsMetric) {
+                    VitalsMetric.SLEEP_HOURS -> v.sleepMinutes?.let { it / 60.0 }
+                    VitalsMetric.DAILY_HR -> null
+                    VitalsMetric.RESTING_HR -> v.restingHr?.toDouble()
+                    VitalsMetric.SPO2_PCT -> v.spo2Avg
+                    VitalsMetric.WRIST_TEMP_C -> v.wristTempDeltaC
+                } ?: return@mapNotNull null
+                v.date to value
+            }
         }
     }
     val baseline = when (state.selectedVitalsMetric) {
         VitalsMetric.SLEEP_HOURS -> readiness.avgSleep7dMinutes?.let { it / 60.0 }
+        VitalsMetric.DAILY_HR -> readiness.liveHrBaselineBpm
         VitalsMetric.RESTING_HR -> readiness.baselineRhr14d
         else -> null
     }
     val unitStr = when (state.selectedVitalsMetric) {
         VitalsMetric.SLEEP_HOURS -> "h"
-        VitalsMetric.RESTING_HR -> "bpm"
+        VitalsMetric.DAILY_HR, VitalsMetric.RESTING_HR -> "bpm"
         VitalsMetric.SPO2_PCT -> "%"
         VitalsMetric.WRIST_TEMP_C -> "°C"
     }
     val metricColor = when (state.selectedVitalsMetric) {
         VitalsMetric.SLEEP_HOURS -> ElectricBlue
-        VitalsMetric.RESTING_HR -> CoralEnergy
+        VitalsMetric.DAILY_HR, VitalsMetric.RESTING_HR -> CoralEnergy
         VitalsMetric.SPO2_PCT -> TealAccent
         VitalsMetric.WRIST_TEMP_C -> GoldPr
     }
@@ -534,6 +547,113 @@ private fun VitalsReadinessTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // 1.5 Today's Intraday Heart Rate Card (restored to Vitals!)
+        item {
+            val todaySamples = state.todayHrSamples
+            val latestSample = todaySamples.maxByOrNull { it.time }
+            val dayAvg = todaySamples.takeIf { it.isNotEmpty() }?.map { it.bpm }?.average()?.roundToInt()
+            val dayMin = todaySamples.minOfOrNull { it.bpm }
+            val dayMax = todaySamples.maxOfOrNull { it.bpm }
+            val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
+            val zone = remember { ZoneId.systemDefault() }
+
+            ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Favorite, contentDescription = null, tint = CoralEnergy)
+                        Text(
+                            text = stringResource(R.string.health_vitals_today_hr_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        latestSample?.let { s ->
+                            val tStr = s.time.atZone(zone).toLocalTime().format(timeFmt)
+                            ScaleBadgePill(text = "${s.bpm} bpm • $tStr", color = CoralEnergy)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = latestSample?.let { "${it.bpm} bpm" } ?: "—",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = stringResource(R.string.health_vitals_hr_latest),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = dayAvg?.let { "$it bpm" } ?: "—",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = stringResource(R.string.health_vitals_hr_avg),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = if (dayMin != null && dayMax != null) "$dayMin–$dayMax" else "—",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = stringResource(R.string.health_vitals_hr_range),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Column {
+                            val rhr = readiness.latestRhr
+                            Text(
+                                text = if (rhr != null) {
+                                    "${if (state.isRhrEstimated) "~" else ""}$rhr bpm"
+                                } else "—",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = stringResource(R.string.health_vitals_rhr),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (todaySamples.isNotEmpty()) {
+                        DailyHeartRateChart(
+                            samples = todaySamples,
+                            baselineBpm = readiness.liveHrBaselineBpm,
+                            hrMax = state.hrMax
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.health_vitals_today_hr_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -2168,6 +2288,7 @@ private fun bodyZoneLabel(zone: BodyZone, isUk: Boolean): String = when (zone) {
 @StringRes
 private fun vitalsMetricLabelRes(vm: VitalsMetric): Int = when (vm) {
     VitalsMetric.SLEEP_HOURS -> R.string.health_vitals_sleep
+    VitalsMetric.DAILY_HR -> R.string.health_vitals_daily_hr
     VitalsMetric.RESTING_HR -> R.string.health_vitals_rhr
     VitalsMetric.SPO2_PCT -> R.string.health_vitals_spo2
     VitalsMetric.WRIST_TEMP_C -> R.string.health_vitals_temp

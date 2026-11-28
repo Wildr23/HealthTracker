@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
@@ -67,11 +69,13 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,7 +99,9 @@ import com.gymtracker.app.data.db.ExerciseType
 import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.WorkoutExerciseWithSets
 import com.gymtracker.app.data.db.WorkoutSetEntity
+import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.PrEngine
+import com.gymtracker.app.domain.SupersetEngine
 import com.gymtracker.app.ui.common.formatDurationMinSec
 import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.common.labelRes
@@ -147,14 +153,32 @@ fun ActiveWorkoutScreen(
     val orderedExercises = remember(wf) {
         wf?.exercises?.sortedBy { it.workoutExercise.orderIndex }.orEmpty()
     }
-    val completedVolume = remember(orderedExercises) {
+    val completedVolume = remember(orderedExercises, state.userBodyWeightKg) {
         orderedExercises.sumOf { ex ->
             ex.sets.filter { it.completedAt != null && it.setType != SetType.WARMUP }
-                .sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
+                .sumOf {
+                    EffectiveLoadCalculator.effectiveWeightKg(
+                        ex.exercise.type,
+                        it.weightKg,
+                        state.userBodyWeightKg
+                    ) * (it.reps ?: 0)
+                }
         }
     }
 
     val pagerState = rememberPagerState(pageCount = { orderedExercises.size.coerceAtLeast(1) })
+    val latestOrderedExercises by rememberUpdatedState(orderedExercises)
+    LaunchedEffect(Unit) {
+        viewModel.autoScrollToPage.collect { targetPage ->
+            if (targetPage !in latestOrderedExercises.indices) {
+                kotlinx.coroutines.delay(50L)
+            }
+            val list = latestOrderedExercises
+            if (targetPage in list.indices && targetPage != pagerState.currentPage) {
+                pagerState.animateScrollToPage(targetPage)
+            }
+        }
+    }
     val currentExercise = orderedExercises.getOrNull(pagerState.currentPage)
 
     Scaffold(
@@ -294,18 +318,40 @@ fun ActiveWorkoutScreen(
                         .fillMaxWidth()
                 ) { pageIdx ->
                     val exItem = orderedExercises.getOrNull(pageIdx) ?: return@HorizontalPager
+                    val ssGroup = exItem.workoutExercise.supersetGroup
+                    val groupIndices = if (ssGroup != null) {
+                        orderedExercises.indices.filter { orderedExercises[it].workoutExercise.supersetGroup == ssGroup }
+                    } else emptyList()
+                    val ssPos = groupIndices.indexOf(pageIdx)
+                    val partnerIdx = if (groupIndices.size >= 2 && ssPos >= 0) {
+                        groupIndices[(ssPos + 1) % groupIndices.size]
+                    } else null
+                    val partnerName = partnerIdx?.let { orderedExercises[it].exercise.localizedName(isUk) }
+
                     ExercisePagerPage(
                         item = exItem,
                         isUk = isUk,
+                        userBodyWeightKg = state.userBodyWeightKg,
                         bestE1rmKg = state.exerciseBestE1rmMap[exItem.exercise.id],
                         restSec = state.exerciseRestSecMap[exItem.exercise.id] ?: state.defaultRestSec,
                         painWarnings = state.painWarningsByExerciseId[exItem.exercise.id].orEmpty(),
                         activeIllnessTitle = state.activeIllnessTitle,
+                        supersetPosInGroup = if (groupIndices.size >= 2 && ssPos >= 0) ssPos + 1 else null,
+                        supersetGroupSize = if (groupIndices.size >= 2) groupIndices.size else null,
+                        supersetPartnerName = partnerName,
+                        onJumpToSupersetPartner = partnerIdx?.let { pIdx ->
+                            { scope.launch { pagerState.animateScrollToPage(pIdx) } }
+                        },
                         onChangeRestSec = { sec -> viewModel.setExerciseRestSeconds(exItem.exercise.id, sec) },
                         onOpenDetail = { onOpenExerciseDetail(exItem.exercise.id) },
                         onOpenPlates = { w -> viewModel.showPlateCalculator(w) },
                         onOpenRepMax = { w, r ->
-                            viewModel.showRepMaxTable(w, r, state.exerciseBestE1rmMap[exItem.exercise.id])
+                            viewModel.showRepMaxTable(
+                                exerciseType = exItem.exercise.type,
+                                weightKg = w,
+                                reps = r,
+                                fallbackE1rm = state.exerciseBestE1rmMap[exItem.exercise.id]
+                            )
                         },
                         onEditNote = { editingNoteFor = exItem },
                         onTapSetValues = { set -> editingSetTarget = exItem to set },
@@ -435,30 +481,82 @@ fun ActiveWorkoutScreen(
                             )
                         }
                     } else {
-                        val isLast = orderedExercises.isNotEmpty() && pagerState.currentPage >= orderedExercises.lastIndex
+                        val currentSetsSorted = currentExercise?.sets
+                            ?.filter { it.deletedAt == null }
+                            ?.sortedBy { it.setIndex }
+                            .orEmpty()
+                        val nextPendingSet = currentSetsSorted.firstOrNull { it.completedAt == null }
+                        val nextPendingSetNum = nextPendingSet?.let { currentSetsSorted.indexOf(it) + 1 }
+                        val nextIncompleteExIdx = SupersetEngine.findNextIncompleteExerciseIndex(
+                            orderedExercises = orderedExercises,
+                            currentIndex = pagerState.currentPage
+                        )
+                        val allDone = orderedExercises.isNotEmpty() && nextPendingSet == null && nextIncompleteExIdx == null
+
                         Button(
                             onClick = {
-                                if (orderedExercises.isEmpty() || isLast) {
-                                    showFinishDialog = true
-                                } else {
-                                    scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                                when {
+                                    orderedExercises.isEmpty() -> showAddExerciseDialog = true
+                                    nextPendingSet != null && currentExercise != null -> {
+                                        viewModel.toggleSetDone(
+                                            workoutExerciseId = currentExercise.workoutExercise.id,
+                                            exerciseId = currentExercise.exercise.id,
+                                            set = nextPendingSet,
+                                            weightKg = nextPendingSet.weightKg,
+                                            reps = nextPendingSet.reps,
+                                            rpe = nextPendingSet.rpe,
+                                            setType = nextPendingSet.setType
+                                        )
+                                    }
+                                    nextIncompleteExIdx != null -> {
+                                        scope.launch { pagerState.animateScrollToPage(nextIncompleteExIdx) }
+                                    }
+                                    else -> showFinishDialog = true
                                 }
                             },
                             shape = RoundedCornerShape(26.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = when {
+                                    nextPendingSet != null || allDone -> EmeraldRest
+                                    else -> ElectricBlue
+                                }
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
                         ) {
+                            val ctaLabel = when {
+                                orderedExercises.isEmpty() -> stringResource(R.string.workout_add_exercise)
+                                nextPendingSetNum != null -> stringResource(R.string.active_log_set_cta, nextPendingSetNum)
+                                nextIncompleteExIdx != null -> stringResource(R.string.active_next_exercise)
+                                else -> stringResource(R.string.active_finish_workout_cta)
+                            }
                             Text(
-                                text = stringResource(
-                                    if (orderedExercises.isEmpty() || isLast) R.string.action_finish
-                                    else R.string.active_next_exercise
-                                ),
+                                text = ctaLabel,
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        if (orderedExercises.size > 1 && nextPendingSet != null) {
+                            val jumpTarget = nextIncompleteExIdx
+                                ?: ((pagerState.currentPage + 1) % orderedExercises.size)
+                            Surface(
+                                onClick = { scope.launch { pagerState.animateScrollToPage(jumpTarget) } },
+                                shape = RoundedCornerShape(14.dp),
+                                color = CardSurface,
+                                modifier = Modifier.size(50.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = stringResource(R.string.active_next_exercise),
+                                        tint = ElectricBlue
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -472,6 +570,7 @@ fun ActiveWorkoutScreen(
             setNumber = exItem.sets.sortedBy { it.setIndex }.indexOfFirst { it.id == set.id } + 1,
             exerciseName = exItem.exercise.localizedName(isUk),
             isBodyweight = exItem.exercise.type == ExerciseType.BODYWEIGHT,
+            userBodyWeightKg = state.userBodyWeightKg,
             set = set,
             onSave = { w, r, st ->
                 viewModel.updateSetDraft(set, w, r, st, set.rpe)
@@ -611,10 +710,6 @@ fun ActiveWorkoutScreen(
             onSelect = { exId ->
                 viewModel.addExercise(exId)
                 showAddExerciseDialog = false
-                scope.launch {
-                    val target = orderedExercises.size
-                    if (target > 0) pagerState.animateScrollToPage(target.coerceAtMost(orderedExercises.size))
-                }
             },
             onDismiss = { showAddExerciseDialog = false }
         )
@@ -750,6 +845,7 @@ fun ActiveWorkoutScreen(
 private fun ExercisePagerPage(
     item: WorkoutExerciseWithSets,
     isUk: Boolean,
+    userBodyWeightKg: Double,
     bestE1rmKg: Double?,
     restSec: Int,
     onChangeRestSec: (Int) -> Unit,
@@ -764,7 +860,11 @@ private fun ExercisePagerPage(
     onAddSet: () -> Unit,
     onRemoveLastSet: () -> Unit,
     painWarnings: List<BodyPainLogEntity> = emptyList(),
-    activeIllnessTitle: String? = null
+    activeIllnessTitle: String? = null,
+    supersetPosInGroup: Int? = null,
+    supersetGroupSize: Int? = null,
+    supersetPartnerName: String? = null,
+    onJumpToSupersetPartner: (() -> Unit)? = null
 ) {
     val ex = item.exercise
     val sets = item.sets.sortedBy { it.setIndex }
@@ -802,7 +902,7 @@ private fun ExercisePagerPage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (ex.type == ExerciseType.WEIGHTED && bestE1rmKg != null) {
+            if (ex.type != ExerciseType.CARDIO && bestE1rmKg != null) {
                 Column(horizontalAlignment = Alignment.End) {
                     Text("1RM", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
@@ -810,6 +910,43 @@ private fun ExercisePagerPage(
                         style = MaterialTheme.typography.titleMedium,
                         color = ElectricBlue,
                         fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        if (supersetPosInGroup != null && supersetGroupSize != null && !supersetPartnerName.isNullOrBlank()) {
+            Surface(
+                onClick = { onJumpToSupersetPartner?.invoke() },
+                shape = RoundedCornerShape(12.dp),
+                color = ElectricBlue.copy(alpha = 0.14f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Link, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.active_superset_badge,
+                            supersetPosInGroup,
+                            supersetGroupSize,
+                            supersetPartnerName
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ElectricBlue,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = ElectricBlue,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -913,10 +1050,12 @@ private fun ExercisePagerPage(
             IconButton(onClick = onOpenDetail) {
                 Icon(Icons.Default.BarChart, contentDescription = null, tint = ElectricBlue)
             }
-            if (ex.type == ExerciseType.WEIGHTED) {
-                val activeW = sets.getOrNull(activeSetIdx.coerceAtLeast(0))?.weightKg ?: 60.0
-                IconButton(onClick = { onOpenPlates(activeW) }) {
-                    Icon(Icons.Default.Calculate, contentDescription = stringResource(R.string.workout_plates))
+            if (ex.type != ExerciseType.CARDIO) {
+                if (ex.type == ExerciseType.WEIGHTED) {
+                    val activeW = sets.getOrNull(activeSetIdx.coerceAtLeast(0))?.weightKg ?: 60.0
+                    IconButton(onClick = { onOpenPlates(activeW) }) {
+                        Icon(Icons.Default.Calculate, contentDescription = stringResource(R.string.workout_plates))
+                    }
                 }
                 IconButton(onClick = {
                     val ref = sets.getOrNull(activeSetIdx.coerceAtLeast(0))
@@ -969,7 +1108,11 @@ private fun ExercisePagerPage(
                     modifier = Modifier.width(44.dp)
                 )
                 Text(
-                    text = stringResource(R.string.active_col_kg),
+                    text = if (ex.type == ExerciseType.BODYWEIGHT) {
+                        stringResource(R.string.active_col_bw_extra, userBodyWeightKg.roundToInt())
+                    } else {
+                        stringResource(R.string.active_col_kg)
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -1010,7 +1153,12 @@ private fun ExercisePagerPage(
                             modifier = Modifier.width(40.dp)
                         )
 
-                        val wDisplay = s.weightKg?.let { PrEngine.formatKg(it) } ?: "0"
+                        val wDisplay = if (ex.type == ExerciseType.BODYWEIGHT) {
+                            val extra = (s.weightKg ?: 0.0).coerceAtLeast(0.0)
+                            if (extra > 0.0) "+${PrEngine.formatKg(extra)}" else "BW"
+                        } else {
+                            s.weightKg?.let { PrEngine.formatKg(it) } ?: "0"
+                        }
                         Text(
                             text = wDisplay,
                             fontSize = 22.sp,
@@ -1201,6 +1349,7 @@ private fun SetEditBottomSheet(
     setNumber: Int,
     exerciseName: String,
     isBodyweight: Boolean,
+    userBodyWeightKg: Double,
     set: WorkoutSetEntity,
     onSave: (Double?, Int?, SetType) -> Unit,
     onSaveAndDone: (Double?, Int?, SetType) -> Unit,
@@ -1243,7 +1392,15 @@ private fun SetEditBottomSheet(
             OutlinedTextField(
                 value = weightText,
                 onValueChange = { weightText = it },
-                label = { Text(stringResource(R.string.active_col_kg)) },
+                label = {
+                    Text(
+                        if (isBodyweight) {
+                            stringResource(R.string.active_bw_extra_field_label, userBodyWeightKg.roundToInt())
+                        } else {
+                            stringResource(R.string.active_col_kg)
+                        }
+                    )
+                },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()

@@ -11,6 +11,7 @@ import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.WorkoutDao
 import com.gymtracker.app.data.db.WorkoutMetricsEntity
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.HrAnalyticsEngine
 import com.gymtracker.app.domain.HrPoint
 import com.gymtracker.app.domain.OneRmEngine
@@ -21,6 +22,7 @@ import com.gymtracker.app.domain.WatchCalorieBucket
 import com.gymtracker.app.domain.WorkoutSetFilter
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
@@ -39,7 +41,12 @@ class WorkoutMetricsRecomputer @Inject constructor(
     suspend fun recompute(workoutId: Long) {
         val full = workoutDao.getWorkoutFullOnce(workoutId) ?: return
         val prefs = prefsRepo.getOnce()
-        val bwKg = bodyWeightDao.getLatestValid()?.kg ?: prefs.defaultBodyWeightKg
+        val workoutDate = full.workout.startedAt.atZone(ZoneId.systemDefault()).toLocalDate()
+        val bwKg = EffectiveLoadCalculator.resolveBodyWeightForDate(
+            date = workoutDate,
+            bodyWeights = bodyWeightDao.getAllAsc(),
+            fallbackKg = prefs.defaultBodyWeightKg
+        )
         val hrSamples = metricsDao.getHrSamplesOnce(workoutId)
         val calBuckets = metricsDao.getCalorieBucketsOnce(workoutId)
 
@@ -79,10 +86,13 @@ class WorkoutMetricsRecomputer @Inject constructor(
 
         val e1rmEstimateByWorkoutEx = mutableMapOf<Long, Double>()
         for (ex in orderedExercises) {
-            if (ex.exercise.type == ExerciseType.WEIGHTED) {
+            if (ex.exercise.type != ExerciseType.CARDIO) {
                 val maxE1rm = completedSetsByExId[ex.workoutExercise.id].orEmpty()
-                    .filter { it.setType != SetType.WARMUP && (it.weightKg ?: 0.0) > 0.0 && (it.reps ?: 0) in 1..15 }
-                    .mapNotNull { OneRmEngine.calculate(it.weightKg!!, it.reps!!, OneRmFormula.EPLEY, it.rpe)?.e1rmKg }
+                    .filter { it.setType != SetType.WARMUP && (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS }
+                    .mapNotNull {
+                        val effW = EffectiveLoadCalculator.effectiveWeightKg(ex.exercise.type, it.weightKg, bwKg)
+                        if (effW <= 0.0) null else OneRmEngine.calculate(effW, it.reps!!, OneRmFormula.EPLEY, it.rpe)?.e1rmKg
+                    }
                     .maxOrNull()
                 if (maxE1rm != null) {
                     e1rmEstimateByWorkoutEx[ex.workoutExercise.id] = maxE1rm
@@ -121,17 +131,17 @@ class WorkoutMetricsRecomputer @Inject constructor(
 
         val setMetricsToSave = allOrderedSets.map { (ex, s) ->
             val hr = setHrList[s.id]
-            val w = s.weightKg ?: 0.0
             val r = s.reps ?: 0
-            val isWeightedWork = ex.exercise.type == ExerciseType.WEIGHTED && s.setType != SetType.WARMUP
-            if (isWeightedWork && w > 0.0 && r > 0) {
-                totalVolumeKg += w * r
+            val isResistanceWork = ex.exercise.type != ExerciseType.CARDIO && s.setType != SetType.WARMUP
+            val effW = EffectiveLoadCalculator.effectiveWeightKg(ex.exercise.type, s.weightKg, bwKg)
+            if (isResistanceWork && effW > 0.0 && r > 0) {
+                totalVolumeKg += effW * r
             }
             if (ex.exercise.type != ExerciseType.CARDIO) {
                 totalSets++
                 totalReps += r
             }
-            val canE1rm = isWeightedWork && w > 0.0 && r in 1..15
+            val canE1rm = isResistanceWork && effW > 0.0 && r in 1..OneRmEngine.MAX_REPS
             SetMetricsEntity(
                 setId = s.id,
                 peakHr = hr?.peakHr,
@@ -140,9 +150,9 @@ class WorkoutMetricsRecomputer @Inject constructor(
                 restAvgHr = hr?.restAvgHr,
                 hrRecovery60 = hr?.hrRecovery60,
                 sampleCount = hr?.sampleCount ?: 0,
-                e1rmEpley = if (canE1rm) OneRmEngine.calculate(w, r, OneRmFormula.EPLEY, s.rpe)?.e1rmKg else null,
-                e1rmBrzycki = if (canE1rm) OneRmEngine.calculate(w, r, OneRmFormula.BRZYCKI, s.rpe)?.e1rmKg else null,
-                e1rmLombardi = if (canE1rm) OneRmEngine.calculate(w, r, OneRmFormula.LOMBARDI, s.rpe)?.e1rmKg else null
+                e1rmEpley = if (canE1rm) OneRmEngine.calculate(effW, r, OneRmFormula.EPLEY, s.rpe)?.e1rmKg else null,
+                e1rmBrzycki = if (canE1rm) OneRmEngine.calculate(effW, r, OneRmFormula.BRZYCKI, s.rpe)?.e1rmKg else null,
+                e1rmLombardi = if (canE1rm) OneRmEngine.calculate(effW, r, OneRmFormula.LOMBARDI, s.rpe)?.e1rmKg else null
             )
         }
 
@@ -199,6 +209,21 @@ class WorkoutMetricsRecomputer @Inject constructor(
         }
         if (blockMetricsToSave.isNotEmpty()) {
             metricsDao.upsertExerciseBlockMetrics(blockMetricsToSave)
+        }
+    }
+
+    suspend fun recomputeBodyweightAndHighRepWorkouts() {
+        val completed = workoutDao.getAllWorkoutsOnce()
+            .filter { !it.isInProgress && !it.excludedFromStats && it.deletedAt == null }
+        for (w in completed) {
+            val full = workoutDao.getWorkoutFullOnce(w.id) ?: continue
+            val needsRecompute = full.exercises.any { ex ->
+                ex.exercise.type == ExerciseType.BODYWEIGHT ||
+                    ex.sets.any { it.deletedAt == null && it.setType != SetType.WARMUP && (it.reps ?: 0) in 13..OneRmEngine.MAX_REPS }
+            }
+            if (needsRecompute) {
+                recompute(w.id)
+            }
         }
     }
 }

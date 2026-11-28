@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
+import com.gymtracker.app.widget.WidgetRefresher
+import com.gymtracker.app.work.CloudSyncWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -119,6 +121,11 @@ class EmrAttachmentStorage @Inject constructor(
     }
 
     fun isPdfPath(path: String): Boolean = path.lowercase().endsWith(".pdf")
+
+    fun notifyDataChanged() {
+        WidgetRefresher.refreshAll(context)
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
+    }
 
     companion object {
         private const val MAX_BINARY_BYTES = 25L * 1024L * 1024L

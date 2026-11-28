@@ -35,7 +35,7 @@ class LabsRepository @Inject constructor(
         markers: List<LabMarkerEntity>
     ): Long = withContext(Dispatchers.IO) {
         val now = Instant.now()
-        database.withTransaction {
+        val savedId = database.withTransaction {
             val savedReportId = if (report.id == 0L) {
                 labDao.insertReport(
                     report.copy(updatedAt = now, deletedAt = null, syncState = SyncState.PENDING_UPLOAD)
@@ -81,6 +81,8 @@ class LabsRepository @Inject constructor(
             }
             savedReportId
         }
+        emrAttachmentStorage.notifyDataChanged()
+        savedId
     }
 
     suspend fun deleteReport(reportId: Long) = withContext(Dispatchers.IO) {
@@ -95,5 +97,6 @@ class LabsRepository @Inject constructor(
             labDao.softDeleteMarkersForReport(reportId, now)
         }
         emrAttachmentStorage.deleteAttachment(attachmentToDelete)
+        emrAttachmentStorage.notifyDataChanged()
     }
 }

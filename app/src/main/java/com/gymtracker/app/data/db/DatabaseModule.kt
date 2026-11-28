@@ -37,4 +37,5 @@ object DatabaseModule {
     @Provides fun provideHealthJournalDao(db: GymTrackerDatabase): HealthJournalDao = db.healthJournalDao()
     @Provides fun provideMedicalRecordDao(db: GymTrackerDatabase): MedicalRecordDao = db.medicalRecordDao()
     @Provides fun providePeriodicReportDao(db: GymTrackerDatabase): PeriodicReportDao = db.periodicReportDao()
+    @Provides fun provideSyncStateDao(db: GymTrackerDatabase): SyncStateDao = db.syncStateDao()
 }

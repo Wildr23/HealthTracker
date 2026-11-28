@@ -22,12 +22,14 @@ import com.gymtracker.app.data.db.MedicalPrescriptionEntity
 import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import com.gymtracker.app.data.health.EmrAttachmentStorage
+import com.gymtracker.app.data.health.HcHrSample
 import com.gymtracker.app.data.health.HcPermissionState
 import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.data.health.MedicalDocumentOcrEngine
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.AiCoachRepository
+import com.gymtracker.app.data.repo.DailyHrCacheEntry
 import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.LabsRepository
 import com.gymtracker.app.data.repo.MedicalRecordsRepository
@@ -45,6 +47,8 @@ import com.gymtracker.app.domain.DailyReadinessSnapshot
 import com.gymtracker.app.domain.DoctorBriefGenerator
 import com.gymtracker.app.domain.LabDocumentTextParser
 import com.gymtracker.app.domain.LabReferenceCatalog
+import com.gymtracker.app.domain.LiveDaytimeHrContext
+import com.gymtracker.app.domain.LiveDaytimeHrSample
 import com.gymtracker.app.domain.MedicalDocumentType
 import com.gymtracker.app.domain.MedicalSafetyAlert
 import com.gymtracker.app.domain.MedicalSafetyEngine
@@ -69,6 +73,9 @@ import javax.inject.Inject
 
 data class HealthUiState(
     val vitals: List<DailyVitalsEntity> = emptyList(),
+    val todayHrSamples: List<HcHrSample> = emptyList(),
+    val dailyHrByDate: Map<LocalDate, DailyHrCacheEntry> = emptyMap(),
+    val hrMax: Int = 185,
     val readiness: DailyReadinessSnapshot = DailyReadinessSnapshot(
         score0To100 = 80,
         status = ReadinessStatus.GOOD,
@@ -195,22 +202,32 @@ class HealthViewModel @Inject constructor(
         OcrUiBundle(scanning, draft, path, err, added, labOcr, unlocked)
     }
 
+    private val vitalsLiveHrFlow = combine(
+        vitalsRepository.todayHrSamples,
+        vitalsRepository.dailyHrByDate,
+        vitalsRepository.todayHcWorkoutWindows
+    ) { samples, dailyMap, hcWindows ->
+        Triple(samples, dailyMap, hcWindows)
+    }
+
+    private val vitalsBaseCtrlFlow = combine(
+        selectedVitalsMetric,
+        selectedVitalsDays,
+        syncingVitals,
+        hcPermStateFlow,
+        vitalsRepository.estimatedRhrDates
+    ) { vm, vd, sv, hc, estDates ->
+        VitalsUiBundle(vm, vd, sv, hc, estDates)
+    }
+
     private val uiControlsFlow = combine(
         savedFlag,
         selectedMetric,
         selectedRange,
         weightOverlay,
-        combine(
-            selectedVitalsMetric,
-            selectedVitalsDays,
-            syncingVitals,
-            hcPermStateFlow,
-            vitalsRepository.estimatedRhrDates
-        ) { vm, vd, sv, hc, estDates ->
-            VitalsUiBundle(vm, vd, sv, hc, estDates)
-        }
-    ) { saved, metric, range, overlay, vitalsCtrl ->
-        ControlsBundle(saved, metric, range, overlay, vitalsCtrl)
+        combine(vitalsBaseCtrlFlow, vitalsLiveHrFlow) { vc, live -> vc to live }
+    ) { saved, metric, range, overlay, (vitalsCtrl, liveHrTriple) ->
+        ControlsBundle(saved, metric, range, overlay, vitalsCtrl, liveHrTriple)
     }
 
     private val emrFlow = combine(
@@ -252,12 +269,31 @@ class HealthViewModel @Inject constructor(
         )
 
         val today = LocalDate.now()
+        val zone = java.time.ZoneId.systemDefault()
         val hasActiveIllness = hp.events.any { ev ->
             ev.deletedAt == null &&
                 ev.type == HealthEventType.ILLNESS &&
                 (ev.endDate == null || !ev.endDate.isBefore(today))
         }
-        val readiness = ReadinessEngine.computeReadiness(hp.vitals, hasActiveIllness)
+        val (todayHrList, dailyHrMap, hcWorkoutWindows) = ctrl.liveHrTriple
+        val appWorkoutWindowsToday = completedWorkouts
+            .filter {
+                !it.workout.excludedFromStats &&
+                    !it.workout.isInProgress &&
+                    it.workout.startedAt.atZone(zone).toLocalDate() == today
+            }
+            .map {
+                it.workout.startedAt to (it.workout.endedAt ?: it.workout.startedAt.plusSeconds(45 * 60L))
+            }
+        val liveHrContext = LiveDaytimeHrContext(
+            todaySamples = todayHrList.map { LiveDaytimeHrSample(it.time, it.bpm) },
+            historicalDailyAvgBpms = dailyHrMap
+                .filterKeys { it != today }
+                .values
+                .map { it.avgBpm },
+            workoutWindowsToday = hcWorkoutWindows + appWorkoutWindowsToday
+        )
+        val readiness = ReadinessEngine.computeReadiness(hp.vitals, hasActiveIllness, liveHrContext)
 
         val currentWeightKg = valid?.kg ?: latestScale?.weightKg ?: prefs.defaultBodyWeightKg
         val lastWorkoutAt = completedWorkouts
@@ -291,6 +327,9 @@ class HealthViewModel @Inject constructor(
 
         HealthUiState(
             vitals = hp.vitals,
+            todayHrSamples = todayHrList,
+            dailyHrByDate = dailyHrMap,
+            hrMax = prefs.hrMax,
             readiness = readiness,
             isRhrEstimated = hp.vitals.any { it.restingHr != null && it.date in ctrl.vitals.estRhrDates },
             selectedVitalsMetric = ctrl.vitals.vitalsMetric,
@@ -878,7 +917,8 @@ class HealthViewModel @Inject constructor(
         val metric: BodyCompositionMetric,
         val range: BodyMetricRange,
         val overlay: Boolean,
-        val vitals: VitalsUiBundle
+        val vitals: VitalsUiBundle,
+        val liveHrTriple: Triple<List<HcHrSample>, Map<LocalDate, DailyHrCacheEntry>, List<Pair<Instant, Instant>>>
     )
 
     private data class EmrBundle(

@@ -213,7 +213,7 @@ class GymTrackerDatabaseTest {
                 activeKcal = 410.0
             )
         )
-        val vitalsRepo = VitalsRepository(db.dailyVitalsDao(), fakeHc, prefs)
+        val vitalsRepo = VitalsRepository(context, db.dailyVitalsDao(), fakeHc, prefs)
         val synced = vitalsRepo.syncFromHealthConnect(days = 7)
         assertEquals(2, synced)
         assertEquals(2, vitalsRepo.getVitalsOnce().size)

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Button
@@ -444,6 +445,52 @@ fun SettingsScreen(
                             Icon(Icons.Default.Download, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.settings_import_json))
+                        }
+                        HorizontalDivider()
+                        Text(
+                            text = stringResource(R.string.export_report_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        val isUkExport = com.gymtracker.app.ui.common.isUkrainianLocale()
+                        val chooserTitle = stringResource(R.string.export_share_chooser)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.exportDoctorCoachReport(30, isPdf = true, isUk = isUkExport, chooserTitle = chooserTitle) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("PDF 30d", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.exportDoctorCoachReport(90, isPdf = true, isUk = isUkExport, chooserTitle = chooserTitle) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("PDF 90d", maxLines = 1)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.exportDoctorCoachReport(30, isPdf = false, isUk = isUkExport, chooserTitle = chooserTitle) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Markdown 30d", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.exportDoctorCoachReport(90, isPdf = false, isUk = isUkExport, chooserTitle = chooserTitle) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Markdown 90d", maxLines = 1)
+                            }
                         }
                     }
                 }

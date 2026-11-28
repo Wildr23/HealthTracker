@@ -97,11 +97,57 @@ data class HcDailyVitals(
     val sleepMinutes: Int?,
     val restingHr: Int?,
     val isRestingHrEstimated: Boolean = false,
+    val dailyHrAvg: Int? = null,
+    val dailyHrMin: Int? = null,
+    val dailyHrMax: Int? = null,
     val spo2Avg: Double?,
     val wristTempDeltaC: Double?,
     val steps: Int?,
     val activeKcal: Double?
 )
+
+data class HcAuditItem(
+    val recordType: String,
+    val granted: Boolean,
+    val recordCount: Int,
+    val sampleCount: Int,
+    val origins: List<String>,
+    val latestTimestamp: Instant?,
+    val preview: String?
+)
+
+data class HcAuditReport(
+    val generatedAt: Instant,
+    val daysScanned: Int,
+    val historyGranted: Boolean,
+    val grantedPermissionsCount: Int,
+    val items: List<HcAuditItem>
+) {
+    fun toShareableText(isUk: Boolean): String = buildString {
+        appendLine("# Health Connect Audit ($daysScanned d, history=$historyGranted, perms=$grantedPermissionsCount)")
+        val withData = items.filter { it.recordCount > 0 }
+        val empty = items.filter { it.granted && it.recordCount == 0 }
+        val denied = items.filter { !it.granted }
+        appendLine(
+            if (isUk) "З даними: ${withData.size} • Порожніх: ${empty.size} • Без дозволу: ${denied.size}"
+            else "With data: ${withData.size} • Empty: ${empty.size} • Ungranted: ${denied.size}"
+        )
+        appendLine()
+        for (it in withData) {
+            val orig = it.origins.joinToString(", ").ifBlank { "-" }
+            val prev = it.preview?.let { p -> " | $p" }.orEmpty()
+            appendLine("- **${it.recordType}**: ${it.recordCount} rec / ${it.sampleCount} samples [$orig]$prev")
+        }
+        if (empty.isNotEmpty()) {
+            appendLine()
+            appendLine((if (isUk) "Порожні (дозвіл є): " else "Empty (granted): ") + empty.joinToString(", ") { it.recordType })
+        }
+        if (denied.isNotEmpty()) {
+            appendLine()
+            appendLine((if (isUk) "Без дозволу: " else "Ungranted: ") + denied.joinToString(", ") { it.recordType })
+        }
+    }
+}
 
 data class HcWatchActivity(
     val id: String,
@@ -135,4 +181,7 @@ interface HealthDataSource {
     suspend fun readDailyVitalsHistory(days: Int = 60, originPackage: String?): List<HcDailyVitals>
     suspend fun readWatchActivities(start: Instant, end: Instant, originPackage: String?): List<HcWatchActivity>
     suspend fun writeScaleReading(payload: HcScaleWritePayload): Int
+    fun auditReadPermissions(): Set<String> = emptySet()
+    suspend fun runFullHealthConnectAudit(days: Int = 30): HcAuditReport =
+        HcAuditReport(Instant.now(), days, false, 0, emptyList())
 }

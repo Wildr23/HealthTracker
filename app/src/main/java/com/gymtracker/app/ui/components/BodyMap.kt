@@ -52,6 +52,7 @@ import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.RoutineDayExerciseWithExercise
 import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.WorkoutExerciseWithSets
+import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.RecoveryMuscleGroup
 import com.gymtracker.app.domain.WorkoutMuscleStimulusItem
 import com.gymtracker.app.ui.common.labelRes
@@ -135,7 +136,8 @@ fun muscleIntensityForExercise(exercise: ExerciseEntity): Map<Muscle, Float> {
 
 fun computeWorkoutMuscleBreakdown(
     exercises: List<WorkoutExerciseWithSets>,
-    onlyCompleted: Boolean = false
+    onlyCompleted: Boolean = false,
+    bodyWeightKg: Double = 0.0
 ): Pair<Map<Muscle, Float>, List<MuscleBreakdownItem>> {
     val weights = mutableMapOf<Muscle, Double>()
     val setCounts = mutableMapOf<Muscle, Int>()
@@ -151,7 +153,10 @@ fun computeWorkoutMuscleBreakdown(
         val count = workSets.size
         if (count == 0) continue
 
-        val vol = workSets.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
+        val vol = workSets.sumOf {
+            EffectiveLoadCalculator.effectiveWeightKg(item.exercise.type, it.weightKg, bodyWeightKg) *
+                (it.reps ?: 0)
+        }
         val pm = item.exercise.primaryMuscle
         weights[pm] = (weights[pm] ?: 0.0) + count.toDouble()
         setCounts[pm] = (setCounts[pm] ?: 0) + count

@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,13 +20,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -138,15 +145,29 @@ fun GymScreen(
             0 -> RoutinesTab(
                 state = state,
                 isUk = isUk,
+                onSelectRoutine = viewModel::selectRoutine,
                 onSelectDay = viewModel::selectRoutineDay,
-                onStartDay = { dayId, name -> viewModel.startRoutineDay(dayId, name, onOpenActiveWorkout) }
+                onStartDay = { dayId, name -> viewModel.startRoutineDay(dayId, name, onOpenActiveWorkout) },
+                onCreateRoutine = viewModel::createRoutine,
+                onRenameRoutine = viewModel::renameRoutine,
+                onDeleteRoutine = viewModel::deleteRoutine,
+                onAddDay = viewModel::addRoutineDay,
+                onRenameDay = viewModel::renameRoutineDay,
+                onMoveDay = viewModel::moveRoutineDay,
+                onDeleteDay = viewModel::deleteRoutineDay,
+                onAddExerciseToDay = viewModel::addExerciseToDay,
+                onUpdateDayExercise = viewModel::updateDayExercise,
+                onMoveDayExercise = viewModel::moveDayExercise,
+                onToggleSupersetWithNext = viewModel::toggleSupersetWithNext,
+                onRemoveExerciseFromDay = viewModel::removeExerciseFromDay
             )
             1 -> ExercisesTab(
                 state = state,
                 isUk = isUk,
                 onQueryChange = viewModel::setSearchQuery,
                 onSelectCategory = viewModel::selectCategory,
-                onOpenExercise = onOpenExerciseDetail
+                onOpenExercise = onOpenExerciseDetail,
+                onCreateCustomExercise = viewModel::createCustomExercise
             )
             2 -> ProgressTab(
                 state = state,
@@ -165,14 +186,38 @@ fun GymScreen(
 private fun RoutinesTab(
     state: GymUiState,
     isUk: Boolean,
+    onSelectRoutine: (Long) -> Unit,
     onSelectDay: (Long) -> Unit,
-    onStartDay: (Long, String) -> Unit
+    onStartDay: (Long, String) -> Unit,
+    onCreateRoutine: (String, String) -> Unit,
+    onRenameRoutine: (Long, String) -> Unit,
+    onDeleteRoutine: (Long) -> Unit,
+    onAddDay: (Long, String) -> Unit,
+    onRenameDay: (Long, String) -> Unit,
+    onMoveDay: (Long, Long, Int) -> Unit,
+    onDeleteDay: (Long) -> Unit,
+    onAddExerciseToDay: (Long, Long, Int, String?, Int?) -> Unit,
+    onUpdateDayExercise: (Long, Int, String?, Int?) -> Unit,
+    onMoveDayExercise: (Long, Long, Int) -> Unit,
+    onToggleSupersetWithNext: (Long, Long) -> Unit,
+    onRemoveExerciseFromDay: (Long, Long) -> Unit
 ) {
     var subMode by rememberSaveable { mutableIntStateOf(0) } // 0 = Overview, 1 = Day Details
+    var editMode by rememberSaveable { mutableStateOf(false) }
     var showBodyMapForDay by remember { mutableStateOf<RoutineDayWithExercises?>(null) }
 
-    val allDays = remember(state.routines) {
-        state.routines.flatMap { it.days }.sortedBy { it.day.orderIndex }
+    var showCreateRoutineDialog by remember { mutableStateOf(false) }
+    var renameRoutineTarget by remember { mutableStateOf<com.gymtracker.app.data.db.RoutineWithDays?>(null) }
+    var showAddDayDialog by remember { mutableStateOf(false) }
+    var renameDayTarget by remember { mutableStateOf<RoutineDayWithExercises?>(null) }
+    var showAddExDialog by remember { mutableStateOf(false) }
+    var editDayExTarget by remember { mutableStateOf<com.gymtracker.app.data.db.RoutineDayExerciseWithExercise?>(null) }
+
+    val selectedRoutine = remember(state.routines, state.selectedRoutineId) {
+        state.routines.firstOrNull { it.routine.id == state.selectedRoutineId } ?: state.routines.firstOrNull()
+    }
+    val allDays = remember(selectedRoutine) {
+        selectedRoutine?.days?.filter { it.day.deletedAt == null }?.sortedBy { it.day.orderIndex }.orEmpty()
     }
     val selectedDay = remember(allDays, state.selectedRoutineDayId) {
         allDays.firstOrNull { it.day.id == state.selectedRoutineDayId } ?: allDays.firstOrNull()
@@ -180,18 +225,67 @@ private fun RoutinesTab(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Split Title + Sub-tabs (Overview | Day Details) matching Jefit 110727
+            // Split Selector Chips + Title + Edit Toggle + Watch Reminder
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = state.routines.firstOrNull()?.routine?.name ?: stringResource(R.string.gym_tab_routines),
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    state.routines.forEach { r ->
+                        FilterChip(
+                            selected = r.routine.id == selectedRoutine?.routine?.id,
+                            onClick = { onSelectRoutine(r.routine.id) },
+                            label = { Text(r.routine.name, maxLines = 1) }
+                        )
+                    }
+                    AssistChip(
+                        onClick = { showCreateRoutineDialog = true },
+                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(stringResource(R.string.builder_new_routine_chip), maxLines = 1) }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = selectedRoutine?.routine?.name ?: stringResource(R.string.gym_tab_routines),
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (selectedRoutine != null) {
+                        IconButton(onClick = { editMode = !editMode }) {
+                            Icon(
+                                Icons.Default.Edit,
+                                contentDescription = stringResource(R.string.builder_edit_mode),
+                                tint = if (editMode) ElectricBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (editMode) {
+                            IconButton(onClick = { renameRoutineTarget = selectedRoutine }) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                            if (state.routines.size > 1) {
+                                IconButton(onClick = { onDeleteRoutine(selectedRoutine.routine.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = null, tint = CoralEnergy)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 AssistChip(
                     onClick = {},
                     leadingIcon = { Icon(Icons.Default.Watch, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(16.dp)) },
@@ -218,8 +312,26 @@ private fun RoutinesTab(
             }
 
             if (allDays.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text(stringResource(R.string.gym_no_routines), style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.height(12.dp))
+                    if (selectedRoutine != null) {
+                        Button(onClick = { showAddDayDialog = true }) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.builder_add_day_btn))
+                        }
+                    } else {
+                        Button(onClick = { showCreateRoutineDialog = true }) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.builder_new_routine_chip))
+                        }
+                    }
                 }
             } else if (subMode == 0) {
                 LazyColumn(
@@ -227,7 +339,7 @@ private fun RoutinesTab(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 92.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(allDays, key = { it.day.id }) { dayWithEx ->
+                    itemsIndexed(allDays, key = { _, it -> it.day.id }) { idx, dayWithEx ->
                         val isSelected = dayWithEx.day.id == selectedDay?.day?.id
                         val (muscles, _) = remember(dayWithEx.exercises) {
                             computeRoutineDayMuscleBreakdown(dayWithEx.exercises)
@@ -248,78 +360,115 @@ private fun RoutinesTab(
 
                         ObsidianCard(
                             highlightedBorder = if (isSelected) ElectricBlue else null,
-                            onClick = { onSelectDay(dayWithEx.day.id) },
+                            onClick = {
+                                onSelectDay(dayWithEx.day.id)
+                                if (editMode) subMode = 1
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                MiniBodyMap(
-                                    muscleIntensity = muscles,
-                                    modifier = Modifier.size(58.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = CardElevated
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    MiniBodyMap(
+                                        muscleIntensity = muscles,
+                                        modifier = Modifier.size(58.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Text(
-                                                text = dayTagLabel(dayWithEx.day.name),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = ElectricBlue,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        val ready = state.dayReadinessByDayId[dayWithEx.day.id]
-                                        if (ready != null) {
-                                            val rColor = when {
-                                                ready >= 85 -> EmeraldRest
-                                                ready >= 60 -> GoldPr
-                                                else -> CoralEnergy
-                                            }
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = rColor.copy(alpha = 0.16f)
-                                            ) {
+                                            Surface(shape = RoundedCornerShape(6.dp), color = CardElevated) {
                                                 Text(
-                                                    text = stringResource(R.string.recovery_day_badge, ready),
+                                                    text = dayTagLabel(dayWithEx.day.name),
                                                     style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = rColor,
+                                                    color = ElectricBlue,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
                                             }
+                                            val ready = state.dayReadinessByDayId[dayWithEx.day.id]
+                                            if (ready != null) {
+                                                val rColor = when {
+                                                    ready >= 85 -> EmeraldRest
+                                                    ready >= 60 -> GoldPr
+                                                    else -> CoralEnergy
+                                                }
+                                                Surface(shape = RoundedCornerShape(6.dp), color = rColor.copy(alpha = 0.16f)) {
+                                                    Text(
+                                                        text = stringResource(R.string.recovery_day_badge, ready),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = rColor,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
                                         }
+                                        Text(
+                                            text = dayWithEx.day.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "~$estMin ${stringResource(R.string.unit_min)} • ${dayWithEx.exercises.size} ${stringResource(R.string.unit_ex_short)}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                     Text(
-                                        text = dayWithEx.day.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "~$estMin ${stringResource(R.string.unit_min)} • ${dayWithEx.exercises.size} ${stringResource(R.string.unit_ex_short)}",
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        text = lastLabel,
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Text(
-                                    text = lastLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+
+                                if (editMode && selectedRoutine != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        if (idx > 0) {
+                                            IconButton(onClick = { onMoveDay(selectedRoutine.routine.id, dayWithEx.day.id, -1) }) {
+                                                Icon(Icons.Default.ArrowUpward, contentDescription = null)
+                                            }
+                                        }
+                                        if (idx < allDays.lastIndex) {
+                                            IconButton(onClick = { onMoveDay(selectedRoutine.routine.id, dayWithEx.day.id, 1) }) {
+                                                Icon(Icons.Default.ArrowDownward, contentDescription = null)
+                                            }
+                                        }
+                                        IconButton(onClick = { renameDayTarget = dayWithEx }) {
+                                            Icon(Icons.Default.Edit, contentDescription = null)
+                                        }
+                                        IconButton(onClick = { onDeleteDay(dayWithEx.day.id) }) {
+                                            Icon(Icons.Default.Delete, contentDescription = null, tint = CoralEnergy)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (selectedRoutine != null) {
+                        item {
+                            OutlinedButton(
+                                onClick = { showAddDayDialog = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.builder_add_day_btn))
                             }
                         }
                     }
                 }
             } else if (selectedDay != null) {
-                val orderedDayExercises = selectedDay.exercises.sortedBy { it.dayExercise.orderIndex }
+                val orderedDayExercises = selectedDay.exercises
+                    .filter { it.dayExercise.deletedAt == null }
+                    .sortedBy { it.dayExercise.orderIndex }
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 92.dp),
@@ -353,24 +502,61 @@ private fun RoutinesTab(
                         val isLinkedSuperset = de.dayExercise.supersetGroup != null &&
                             nextDe?.dayExercise?.supersetGroup == de.dayExercise.supersetGroup
 
-                        ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                MiniBodyMap(
-                                    muscleIntensity = muscleIntensityForExercise(de.exercise),
-                                    modifier = Modifier.size(52.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(de.exercise.localizedName(isUk), style = MaterialTheme.typography.titleMedium)
-                                    val repsSummary = de.dayExercise.targetReps?.let { " × $it" } ?: ""
-                                    Text(
-                                        text = stringResource(R.string.routines_sets_count, de.dayExercise.targetSets) + repsSummary,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        ObsidianCard(
+                            onClick = { editDayExTarget = de },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    MiniBodyMap(
+                                        muscleIntensity = muscleIntensityForExercise(de.exercise),
+                                        modifier = Modifier.size(52.dp)
                                     )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(de.exercise.localizedName(isUk), style = MaterialTheme.typography.titleMedium)
+                                        val repsSummary = de.dayExercise.targetReps?.let { " × $it" } ?: ""
+                                        val restSummary = de.dayExercise.restSeconds?.let { " • ${it}s" } ?: ""
+                                        Text(
+                                            text = stringResource(R.string.routines_sets_count, de.dayExercise.targetSets) + repsSummary + restSummary,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (editMode) {
+                                        IconButton(onClick = { editDayExTarget = de }) {
+                                            Icon(Icons.Default.Edit, contentDescription = null)
+                                        }
+                                    }
+                                }
+                                if (editMode) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        if (idx > 0) {
+                                            IconButton(onClick = { onMoveDayExercise(selectedDay.day.id, de.dayExercise.id, -1) }) {
+                                                Icon(Icons.Default.ArrowUpward, contentDescription = null)
+                                            }
+                                        }
+                                        if (idx < orderedDayExercises.lastIndex) {
+                                            IconButton(onClick = { onMoveDayExercise(selectedDay.day.id, de.dayExercise.id, 1) }) {
+                                                Icon(Icons.Default.ArrowDownward, contentDescription = null)
+                                            }
+                                            IconButton(onClick = { onToggleSupersetWithNext(selectedDay.day.id, de.dayExercise.id) }) {
+                                                Icon(
+                                                    Icons.Default.Link,
+                                                    contentDescription = null,
+                                                    tint = if (isLinkedSuperset) ElectricBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        IconButton(onClick = { onRemoveExerciseFromDay(selectedDay.day.id, de.dayExercise.id) }) {
+                                            Icon(Icons.Default.Delete, contentDescription = null, tint = CoralEnergy)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -378,6 +564,18 @@ private fun RoutinesTab(
                             SupersetConnector()
                         } else {
                             Spacer(Modifier.height(8.dp))
+                        }
+                    }
+
+                    item {
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = { showAddExDialog = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.builder_add_exercise_title))
                         }
                     }
                 }
@@ -404,6 +602,86 @@ private fun RoutinesTab(
                 )
             }
         }
+    }
+
+    if (showCreateRoutineDialog) {
+        CreateRenameTextDialog(
+            title = stringResource(R.string.builder_new_routine_chip),
+            label = stringResource(R.string.builder_routine_name_label),
+            secondaryLabel = stringResource(R.string.builder_first_day_label),
+            secondaryInitial = if (isUk) "День 1" else "Day 1",
+            confirmText = stringResource(R.string.action_save),
+            onConfirm = { name, day1 ->
+                onCreateRoutine(name, day1.ifBlank { "Day 1" })
+                showCreateRoutineDialog = false
+            },
+            onDismiss = { showCreateRoutineDialog = false }
+        )
+    }
+
+    renameRoutineTarget?.let { target ->
+        CreateRenameTextDialog(
+            title = stringResource(R.string.builder_rename_routine_title),
+            label = stringResource(R.string.builder_routine_name_label),
+            initialValue = target.routine.name,
+            confirmText = stringResource(R.string.action_save),
+            onConfirm = { name, _ ->
+                onRenameRoutine(target.routine.id, name)
+                renameRoutineTarget = null
+            },
+            onDismiss = { renameRoutineTarget = null }
+        )
+    }
+
+    if (showAddDayDialog && selectedRoutine != null) {
+        CreateRenameTextDialog(
+            title = stringResource(R.string.builder_add_day_btn),
+            label = stringResource(R.string.builder_day_name_label),
+            confirmText = stringResource(R.string.action_save),
+            onConfirm = { dayName, _ ->
+                onAddDay(selectedRoutine.routine.id, dayName)
+                showAddDayDialog = false
+            },
+            onDismiss = { showAddDayDialog = false }
+        )
+    }
+
+    renameDayTarget?.let { target ->
+        CreateRenameTextDialog(
+            title = stringResource(R.string.builder_rename_day_title),
+            label = stringResource(R.string.builder_day_name_label),
+            initialValue = target.day.name,
+            confirmText = stringResource(R.string.action_save),
+            onConfirm = { dayName, _ ->
+                onRenameDay(target.day.id, dayName)
+                renameDayTarget = null
+            },
+            onDismiss = { renameDayTarget = null }
+        )
+    }
+
+    if (showAddExDialog && selectedDay != null) {
+        AddExerciseToDayDialog(
+            exercises = state.allCatalogExercises,
+            isUk = isUk,
+            onSelect = { exId, sets, reps, restSec ->
+                onAddExerciseToDay(selectedDay.day.id, exId, sets, reps, restSec)
+                showAddExDialog = false
+            },
+            onDismiss = { showAddExDialog = false }
+        )
+    }
+
+    editDayExTarget?.let { de ->
+        EditDayExerciseDialog(
+            item = de,
+            isUk = isUk,
+            onSave = { sets, reps, rest ->
+                onUpdateDayExercise(de.dayExercise.id, sets, reps, rest)
+                editDayExTarget = null
+            },
+            onDismiss = { editDayExTarget = null }
+        )
     }
 
     showBodyMapForDay?.let { day ->
@@ -463,9 +741,18 @@ private fun ExercisesTab(
     isUk: Boolean,
     onQueryChange: (String) -> Unit,
     onSelectCategory: (MuscleCategoryGroup?) -> Unit,
-    onOpenExercise: (Long) -> Unit
+    onOpenExercise: (Long) -> Unit,
+    onCreateCustomExercise: (
+        nameEn: String,
+        nameUk: String,
+        type: com.gymtracker.app.data.db.ExerciseType,
+        primaryMuscle: com.gymtracker.app.data.db.Muscle,
+        secondaryMuscles: List<com.gymtracker.app.data.db.Muscle>,
+        calorieTier: com.gymtracker.app.data.db.CalorieTier
+    ) -> Unit
 ) {
     val showGrid = state.selectedCategory == null && state.searchQuery.isBlank()
+    var showCreateCustomExDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -491,9 +778,15 @@ private fun ExercisesTab(
             )
         }
 
-        // Mode switcher: Body Grid | All List
+        // Mode switcher: Body Grid | All List + Custom Exercise creator
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 FilterChip(
                     selected = showGrid,
                     onClick = {
@@ -517,6 +810,17 @@ private fun ExercisesTab(
                         label = { Text(stringResource(cat.labelRes)) }
                     )
                 }
+                AssistChip(
+                    onClick = { showCreateCustomExDialog = true },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text(stringResource(R.string.gym_add_custom_exercise), maxLines = 1) }
+                )
             }
         }
 
@@ -627,6 +931,17 @@ private fun ExercisesTab(
                 }
             }
         }
+    }
+
+    if (showCreateCustomExDialog) {
+        CreateCustomExerciseDialog(
+            isUk = isUk,
+            onCreate = { nameEn, nameUk, type, primary, secondary, tier ->
+                onCreateCustomExercise(nameEn, nameUk, type, primary, secondary, tier)
+                showCreateCustomExDialog = false
+            },
+            onDismiss = { showCreateCustomExDialog = false }
+        )
     }
 }
 

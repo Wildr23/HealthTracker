@@ -14,6 +14,8 @@ import com.gymtracker.app.data.health.HcScaleWritePayload
 import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.domain.ScaleBodyComposition
 import com.gymtracker.app.domain.ScaleBodyType
+import com.gymtracker.app.widget.WidgetRefresher
+import com.gymtracker.app.work.CloudSyncWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -172,6 +174,8 @@ class ScaleReadingsRepository @Inject constructor(
         savedSnapshot?.let { snap ->
             runCatching { healthDataSource.writeScaleReading(snap.toHcPayload()) }
         }
+        WidgetRefresher.refreshAll(context)
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun exportHistoryToHealthConnect(maxDays: Int = 90): Pair<Int, Int> {

@@ -70,6 +70,7 @@ import com.gymtracker.app.data.db.DataSource
 import com.gymtracker.app.data.db.ExerciseType
 import com.gymtracker.app.data.db.HcStatus
 import com.gymtracker.app.data.db.SetType
+import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.PrEngine
 import com.gymtracker.app.domain.WorkoutSetFilter
 import com.gymtracker.app.ui.common.formatDateShort
@@ -168,8 +169,12 @@ fun WorkoutSummaryScreen(
         }
         val m = wf.metrics
         val onlyCompletedMuscles = wf.workout.source == DataSource.APP || wf.workout.isInProgress
-        val (muscleIntensity, muscleBreakdown) = remember(orderedExercises, onlyCompletedMuscles) {
-            computeWorkoutMuscleBreakdown(orderedExercises, onlyCompleted = onlyCompletedMuscles)
+        val (muscleIntensity, muscleBreakdown) = remember(orderedExercises, onlyCompletedMuscles, state.userBodyWeightKg) {
+            computeWorkoutMuscleBreakdown(
+                exercises = orderedExercises,
+                onlyCompleted = onlyCompletedMuscles,
+                bodyWeightKg = state.userBodyWeightKg
+            )
         }
         val startTimeStr = remember(wf.workout.startedAt) {
             DateTimeFormatter.ofPattern("HH:mm").format(wf.workout.startedAt.atZone(ZoneId.systemDefault()))
@@ -489,13 +494,35 @@ fun WorkoutSummaryScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 m.zoneSeconds.forEachIndexed { idx, sec ->
-                                    Text(
-                                        text = "Z${idx + 1}:${sec / 60}m",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = HrZoneColors[idx]
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(HrZoneColors[idx])
+                                        )
+                                        Text(
+                                            text = "Z${idx + 1}:${sec / 60}m",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = HrZoneColors[idx],
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
+                            val hrm = state.hrMax.coerceIn(130, 225)
+                            val z1Top = (hrm * 0.60).roundToInt()
+                            val z2Top = (hrm * 0.70).roundToInt()
+                            val z3Top = (hrm * 0.80).roundToInt()
+                            val z4Top = (hrm * 0.90).roundToInt()
+                            Text(
+                                text = "Z1 <$z1Top • Z2 $z1Top–${z2Top - 1} • Z3 $z2Top–${z3Top - 1} • Z4 $z3Top–${z4Top - 1} • Z5 $z4Top+",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -517,7 +544,10 @@ fun WorkoutSummaryScreen(
                 val exWorkSets = sortedSets.count { it.setType != SetType.WARMUP }
                 val exVolumeKg = sortedSets
                     .filter { it.setType != SetType.WARMUP }
-                    .sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
+                    .sumOf {
+                        EffectiveLoadCalculator.effectiveWeightKg(ex.type, it.weightKg, state.userBodyWeightKg) *
+                            (it.reps ?: 0)
+                    }
 
                 val curSuperset = exWithSets.workoutExercise.supersetGroup ?: state.inferredSupersetsByExId[ex.id]
                 val nextItem = orderedExercises.getOrNull(exIdx + 1)
@@ -582,7 +612,7 @@ fun WorkoutSummaryScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (ex.type == ExerciseType.WEIGHTED) {
+                            if (ex.type != ExerciseType.CARDIO) {
                                 Text(stringResource(R.string.summary_best_1rm), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -590,14 +620,22 @@ fun WorkoutSummaryScreen(
 
                         sortedSets.forEachIndexed { idx, s ->
                             val sm = state.setMetricsById[s.id]
+                            val unitKg = stringResource(R.string.unit_kg)
                             val mainStr = when (ex.type) {
                                 ExerciseType.CARDIO -> {
                                     val min = (s.durationSec ?: 0) / 60
                                     val dist = s.distanceKm?.let { " • ${PrEngine.formatKg(it)} ${stringResource(R.string.unit_km)}" }.orEmpty()
                                     "${min} ${stringResource(R.string.unit_min)}$dist"
                                 }
-                                ExerciseType.BODYWEIGHT -> "${s.reps ?: 0} ${stringResource(R.string.workout_reps_hint)}"
-                                ExerciseType.WEIGHTED -> "${PrEngine.formatKg(s.weightKg ?: 0.0)} ${stringResource(R.string.unit_kg)} × ${s.reps ?: 0}"
+                                ExerciseType.BODYWEIGHT -> {
+                                    val extra = (s.weightKg ?: 0.0).coerceAtLeast(0.0)
+                                    if (extra > 0.0) {
+                                        "${PrEngine.formatKg(state.userBodyWeightKg)}+${PrEngine.formatKg(extra)} $unitKg × ${s.reps ?: 0}"
+                                    } else {
+                                        "${PrEngine.formatKg(state.userBodyWeightKg)} $unitKg (BW) × ${s.reps ?: 0}"
+                                    }
+                                }
+                                ExerciseType.WEIGHTED -> "${PrEngine.formatKg(s.weightKg ?: 0.0)} $unitKg × ${s.reps ?: 0}"
                             }
                             val e1 = sm?.e1rmEpley
                             val isBestSet = e1 != null && bestE1rm != null && kotlin.math.abs(e1 - bestE1rm) < 0.01

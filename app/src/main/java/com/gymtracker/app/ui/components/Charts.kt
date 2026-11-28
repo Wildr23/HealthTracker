@@ -22,15 +22,18 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gymtracker.app.data.db.BodyWeightEntity
 import com.gymtracker.app.data.db.HrSampleEntity
 import com.gymtracker.app.data.db.PrType
+import com.gymtracker.app.data.health.HcHrSample
 import com.gymtracker.app.domain.CaffeineAnalysis
 import com.gymtracker.app.domain.CaffeineCurvePoint
 import com.gymtracker.app.domain.CaffeineSleepStatus
@@ -389,22 +392,62 @@ fun WorkoutHrChart(
 ) {
     val measurer = rememberTextMeasurer()
     val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val semanticColors = LocalAppSemanticColors.current
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     if (samples.isEmpty()) return
 
+    val safeHrMax = hrMax.coerceIn(130, 225)
     val sorted = samples.sortedBy { it.time }
     val minT = minOf(sorted.first().time, setTimes.minOrNull() ?: sorted.first().time)
     val maxT = maxOf(sorted.last().time, setTimes.maxOrNull() ?: sorted.last().time)
     val spanSec = Duration.between(minT, maxT).seconds.coerceAtLeast(60L).toFloat()
 
-    val minHr = max(55, (sorted.minOf { it.bpm } - 10) / 10 * 10)
-    val maxHr = ((maxOf(sorted.maxOf { it.bpm } + 10, (hrMax * 0.85).roundToInt())) / 10 + 1) * 10
+    val minHr = max(55, ((sorted.minOf { it.bpm } - 10) / 10) * 10)
+    val maxHr = ((maxOf(sorted.maxOf { it.bpm } + 10, (safeHrMax * 0.90).roundToInt())) / 10 + 1) * 10
     val hrSpan = (maxHr - minHr).coerceAtLeast(30).toFloat()
+    val avgBpm = sorted.map { it.bpm }.average().roundToInt()
+    val peakSampleIdx = sorted.indices.maxByOrNull { sorted[it].bpm } ?: 0
+    val zone = remember { ZoneId.systemDefault() }
+    val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
 
-    Canvas(modifier = modifier.fillMaxWidth().height(200.dp)) {
+    fun zoneIndexFor(bpm: Int): Int {
+        val ratio = bpm.toDouble() / safeHrMax.toDouble()
+        return when {
+            ratio < 0.60 -> 0
+            ratio < 0.70 -> 1
+            ratio < 0.80 -> 2
+            ratio < 0.90 -> 3
+            else -> 4
+        }
+    }
+
+    var selectedIdx by remember(sorted) { mutableStateOf<Int?>(null) }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(230.dp)
+            .pointerInput(sorted, minT, spanSec) {
+                detectTapGestures { offset ->
+                    val leftPad = 36.dp.toPx()
+                    val rightPad = 28.dp.toPx()
+                    val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                    val tapRatio = ((offset.x - leftPad) / plotW).coerceIn(0f, 1f)
+                    val targetSec = tapRatio * spanSec
+                    val nearest = sorted.indices.minByOrNull { idx ->
+                        val sec = Duration.between(minT, sorted[idx].time).seconds.toFloat()
+                        abs(sec - targetSec)
+                    }
+                    if (nearest != null) {
+                        selectedIdx = if (selectedIdx == nearest) null else nearest
+                    }
+                }
+            }
+    ) {
         val leftPad = 36.dp.toPx()
-        val rightPad = 12.dp.toPx()
-        val topPad = 14.dp.toPx()
-        val bottomPad = 20.dp.toPx()
+        val rightPad = 28.dp.toPx()
+        val topPad = 18.dp.toPx()
+        val bottomPad = 24.dp.toPx()
         val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
         val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
 
@@ -418,60 +461,352 @@ fun WorkoutHrChart(
             return topPad + plotH * (1f - ratio)
         }
 
-        // Zone background bands
-        val zoneBounds = listOf(0.50, 0.60, 0.70, 0.80, 0.90, 1.05)
+        // Vivid dark/light HR zone background bands + dashed zone thresholds + Z1..Z5 labels
+        val zoneBounds = listOf(0.50, 0.60, 0.70, 0.80, 0.90, 1.08)
+        val bandAlpha = if (isDark) 0.22f else 0.14f
         for (z in 0..4) {
-            val zLow = (hrMax * zoneBounds[z]).roundToInt().coerceIn(minHr, maxHr)
-            val zHigh = (hrMax * zoneBounds[z + 1]).roundToInt().coerceIn(minHr, maxHr)
+            val zLow = (safeHrMax * zoneBounds[z]).roundToInt().coerceIn(minHr, maxHr)
+            val zHigh = (safeHrMax * zoneBounds[z + 1]).roundToInt().coerceIn(minHr, maxHr)
             if (zHigh > zLow) {
                 val yTop = yFor(zHigh)
                 val yBot = yFor(zLow)
+                val bandH = (yBot - yTop).coerceAtLeast(1f)
                 drawRect(
-                    color = HrZoneColors[z].copy(alpha = 0.08f),
+                    color = HrZoneColors[z].copy(alpha = bandAlpha),
                     topLeft = Offset(leftPad, yTop),
-                    size = Size(plotW, (yBot - yTop).coerceAtLeast(1f))
+                    size = Size(plotW, bandH)
                 )
+                if (z > 0) {
+                    drawLine(
+                        color = HrZoneColors[z].copy(alpha = 0.55f),
+                        start = Offset(leftPad, yBot),
+                        end = Offset(leftPad + plotW, yBot),
+                        strokeWidth = 1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
+                    )
+                }
+                if (bandH >= 12.dp.toPx()) {
+                    val zLbl = measurer.measure(
+                        "Z${z + 1}",
+                        TextStyle(color = HrZoneColors[z], fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    )
+                    drawText(
+                        zLbl,
+                        topLeft = Offset(
+                            leftPad + plotW + 4.dp.toPx(),
+                            ((yTop + yBot) / 2f - zLbl.size.height / 2f).coerceIn(topPad, topPad + plotH - zLbl.size.height)
+                        )
+                    )
+                }
             }
         }
 
-        // Shaded exercise blocks (alternating tint)
+        // Subtle alternating exercise blocks
         blocks.forEachIndexed { idx, blk ->
             val x1 = xFor(blk.start)
             val x2 = xFor(blk.end)
             if (x2 > x1) {
                 drawRect(
-                    color = if (idx % 2 == 0) axisColor.copy(alpha = 0.08f) else TealAccent.copy(alpha = 0.05f),
+                    color = if (idx % 2 == 0) Color.White.copy(alpha = if (isDark) 0.04f else 0.10f)
+                    else TealAccent.copy(alpha = 0.04f),
                     topLeft = Offset(x1, topPad),
                     size = Size(x2 - x1, plotH)
                 )
             }
         }
 
-        // Set completion vertical markers
-        for (st in setTimes) {
-            val x = xFor(st)
+        // Average HR horizontal dashed reference line
+        if (avgBpm in minHr..maxHr) {
+            val ay = yFor(avgBpm)
             drawLine(
-                color = GoldPr.copy(alpha = 0.45f),
-                start = Offset(x, topPad),
-                end = Offset(x, topPad + plotH),
-                strokeWidth = 1.dp.toPx()
+                color = axisColor.copy(alpha = 0.55f),
+                start = Offset(leftPad, ay),
+                end = Offset(leftPad + plotW, ay),
+                strokeWidth = 1.1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
             )
         }
 
-        // HR labels
+        // HR Y-axis labels
         listOf(minHr, (minHr + maxHr) / 2, maxHr).forEach { bpm ->
             val y = yFor(bpm)
             val lbl = measurer.measure("$bpm", TextStyle(color = axisColor, fontSize = 9.sp))
-            drawText(lbl, topLeft = Offset(2.dp.toPx(), y - lbl.size.height / 2f))
+            drawText(lbl, topLeft = Offset(2.dp.toPx(), (y - lbl.size.height / 2f).coerceAtLeast(0f)))
         }
 
-        // HR smooth polyline
-        val path = Path()
-        sorted.forEachIndexed { idx, s ->
-            val pt = Offset(xFor(s.time), yFor(s.bpm))
-            if (idx == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
+        // Gradient fill under curve + zone-colored segments
+        val coords = sorted.map { Offset(xFor(it.time), yFor(it.bpm)) }
+        if (coords.size >= 2) {
+            val fillPath = Path().apply {
+                moveTo(coords.first().x, topPad + plotH)
+                coords.forEach { lineTo(it.x, it.y) }
+                lineTo(coords.last().x, topPad + plotH)
+                close()
+            }
+            val topColor = HrZoneColors[zoneIndexFor(sorted[peakSampleIdx].bpm)]
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(topColor.copy(alpha = 0.26f), Color.Transparent),
+                    startY = topPad,
+                    endY = topPad + plotH
+                )
+            )
+            for (i in 1 until coords.size) {
+                val segBpm = (sorted[i - 1].bpm + sorted[i].bpm) / 2
+                drawLine(
+                    color = HrZoneColors[zoneIndexFor(segBpm)],
+                    start = coords[i - 1],
+                    end = coords[i],
+                    strokeWidth = 2.8.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+        } else {
+            val c = coords.first()
+            drawCircle(HrZoneColors[zoneIndexFor(sorted.first().bpm)], radius = 4.dp.toPx(), center = c)
         }
-        drawPath(path, CoralEnergy, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round))
+
+        // Crisp bottom gold dots for completed sets (doesn't obscure zone bands)
+        for (st in setTimes) {
+            val x = xFor(st)
+            drawCircle(
+                color = GoldPr.copy(alpha = 0.90f),
+                radius = 2.8.dp.toPx(),
+                center = Offset(x, topPad + plotH - 3.dp.toPx())
+            )
+        }
+
+        // Peak HR dot + compact badge
+        val peakSample = sorted[peakSampleIdx]
+        val peakPt = coords[peakSampleIdx]
+        val peakZoneColor = HrZoneColors[zoneIndexFor(peakSample.bpm)]
+        drawCircle(peakZoneColor.copy(alpha = 0.30f), radius = 7.dp.toPx(), center = peakPt)
+        drawCircle(peakZoneColor, radius = 3.8.dp.toPx(), center = peakPt)
+        if (selectedIdx == null) {
+            val peakTxt = measurer.measure(
+                "Max ${peakSample.bpm}",
+                TextStyle(color = peakZoneColor, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            )
+            val tx = (peakPt.x - peakTxt.size.width / 2f).coerceIn(leftPad, leftPad + plotW - peakTxt.size.width)
+            val ty = (peakPt.y - peakTxt.size.height - 6.dp.toPx()).coerceAtLeast(0f)
+            drawText(peakTxt, topLeft = Offset(tx, ty))
+        }
+
+        // Tap-to-inspect crosshair + zone & exercise pill
+        selectedIdx?.let { idx ->
+            val s = sorted[idx]
+            val c = coords[idx]
+            val zIdx = zoneIndexFor(s.bpm)
+            val blkLabel = blocks.firstOrNull { !s.time.isBefore(it.start) && !s.time.isAfter(it.end) }?.label
+            val timeStr = s.time.atZone(zone).toLocalTime().format(timeFmt)
+            val tipText = buildString {
+                append("$timeStr • ${s.bpm} bpm (Z${zIdx + 1})")
+                if (!blkLabel.isNullOrBlank()) append(" • ${blkLabel.take(18)}")
+            }
+            drawLine(axisColor.copy(alpha = 0.7f), Offset(c.x, topPad), Offset(c.x, topPad + plotH), 1.3.dp.toPx())
+            drawCircle(semanticColors.tooltipText, radius = 4.5.dp.toPx(), center = c)
+            val tip = measurer.measure(tipText, TextStyle(color = semanticColors.tooltipText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold))
+            val padH = 5.dp.toPx()
+            val padV = 2.dp.toPx()
+            val pillW = tip.size.width + padH * 2f
+            val pillH = tip.size.height + padV * 2f
+            val tx = (c.x - pillW / 2f).coerceIn(leftPad, leftPad + plotW - pillW)
+            drawRoundRect(
+                color = semanticColors.tooltipBg,
+                topLeft = Offset(tx, 0f),
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+            )
+            drawText(tip, topLeft = Offset(tx + padH, padV))
+        }
+
+        // X-axis time labels (start, mid, end)
+        val firstLbl = measurer.measure(minT.atZone(zone).toLocalTime().format(timeFmt), TextStyle(color = axisColor, fontSize = 9.sp))
+        drawText(firstLbl, topLeft = Offset(leftPad, topPad + plotH + 4.dp.toPx()))
+        val midT = minT.plusSeconds((spanSec / 2f).toLong())
+        val midLbl = measurer.measure(midT.atZone(zone).toLocalTime().format(timeFmt), TextStyle(color = axisColor, fontSize = 9.sp))
+        drawText(midLbl, topLeft = Offset(leftPad + plotW / 2f - midLbl.size.width / 2f, topPad + plotH + 4.dp.toPx()))
+        val lastLbl = measurer.measure(maxT.atZone(zone).toLocalTime().format(timeFmt), TextStyle(color = axisColor, fontSize = 9.sp))
+        drawText(lastLbl, topLeft = Offset(leftPad + plotW - lastLbl.size.width, topPad + plotH + 4.dp.toPx()))
+    }
+}
+
+@Composable
+fun DailyHeartRateChart(
+    samples: List<HcHrSample>,
+    baselineBpm: Double?,
+    hrMax: Int,
+    modifier: Modifier = Modifier
+) {
+    val measurer = rememberTextMeasurer()
+    val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val semanticColors = LocalAppSemanticColors.current
+    val gridColor = semanticColors.chartGrid.copy(alpha = 0.55f)
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    if (samples.isEmpty()) {
+        Box(modifier = modifier.fillMaxWidth().height(175.dp))
+        return
+    }
+
+    val safeHrMax = hrMax.coerceIn(130, 225)
+    val sorted = samples.sortedBy { it.time }
+    val minT = sorted.first().time
+    val maxT = sorted.last().time
+    val spanSec = Duration.between(minT, maxT).seconds.coerceAtLeast(300L).toFloat()
+    val allBpms = sorted.map { it.bpm } + listOfNotNull(baselineBpm?.roundToInt())
+    val minHr = max(40, ((allBpms.min() - 8) / 10) * 10)
+    val maxHr = ((allBpms.max() + 10) / 10 + 1) * 10
+    val hrSpan = (maxHr - minHr).coerceAtLeast(25).toFloat()
+    val zone = remember { ZoneId.systemDefault() }
+    val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
+
+    fun zoneColorFor(bpm: Int): Color {
+        val ratio = bpm.toDouble() / safeHrMax.toDouble()
+        return when {
+            ratio < 0.60 -> HrZoneColors[1]
+            ratio < 0.70 -> HrZoneColors[2]
+            ratio < 0.85 -> HrZoneColors[3]
+            else -> HrZoneColors[4]
+        }
+    }
+
+    var selectedIdx by remember(sorted) { mutableStateOf<Int?>(null) }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(195.dp)
+            .pointerInput(sorted, minT, spanSec) {
+                detectTapGestures { offset ->
+                    val leftPad = 36.dp.toPx()
+                    val rightPad = 12.dp.toPx()
+                    val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                    val tapRatio = ((offset.x - leftPad) / plotW).coerceIn(0f, 1f)
+                    val targetSec = tapRatio * spanSec
+                    val nearest = sorted.indices.minByOrNull { idx ->
+                        val sec = Duration.between(minT, sorted[idx].time).seconds.toFloat()
+                        abs(sec - targetSec)
+                    }
+                    if (nearest != null) {
+                        selectedIdx = if (selectedIdx == nearest) null else nearest
+                    }
+                }
+            }
+    ) {
+        val leftPad = 36.dp.toPx()
+        val rightPad = 12.dp.toPx()
+        val topPad = 18.dp.toPx()
+        val bottomPad = 24.dp.toPx()
+        val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+        val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+
+        fun xFor(t: Instant): Float {
+            val sec = Duration.between(minT, t).seconds.toFloat()
+            return leftPad + (sec / spanSec).coerceIn(0f, 1f) * plotW
+        }
+
+        fun yFor(bpm: Double): Float {
+            val r = ((bpm - minHr) / hrSpan.toDouble()).toFloat().coerceIn(0f, 1f)
+            return topPad + plotH * (1f - r)
+        }
+
+        // Subtle zone tint bands
+        val zoneBounds = listOf(0.50, 0.60, 0.70, 0.85, 1.05)
+        val bandAlpha = if (isDark) 0.14f else 0.09f
+        for (z in 0..3) {
+            val zLow = (safeHrMax * zoneBounds[z]).roundToInt().coerceIn(minHr, maxHr)
+            val zHigh = (safeHrMax * zoneBounds[z + 1]).roundToInt().coerceIn(minHr, maxHr)
+            if (zHigh > zLow) {
+                val yTop = yFor(zHigh.toDouble())
+                val yBot = yFor(zLow.toDouble())
+                drawRect(
+                    color = HrZoneColors[z + 1].copy(alpha = bandAlpha),
+                    topLeft = Offset(leftPad, yTop),
+                    size = Size(plotW, (yBot - yTop).coerceAtLeast(1f))
+                )
+            }
+        }
+
+        listOf(minHr, (minHr + maxHr) / 2, maxHr).forEach { bpm ->
+            val y = yFor(bpm.toDouble())
+            drawLine(gridColor, Offset(leftPad, y), Offset(leftPad + plotW, y), 1.dp.toPx())
+            val lbl = measurer.measure("$bpm", TextStyle(color = axisColor, fontSize = 9.sp))
+            drawText(lbl, topLeft = Offset(2.dp.toPx(), (y - lbl.size.height / 2f).coerceAtLeast(0f)))
+        }
+
+        baselineBpm?.let { base ->
+            val by = yFor(base)
+            drawLine(
+                color = EmeraldRest.copy(alpha = 0.8f),
+                start = Offset(leftPad, by),
+                end = Offset(leftPad + plotW, by),
+                strokeWidth = 1.4.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+            )
+        }
+
+        val coords = sorted.map { Offset(xFor(it.time), yFor(it.bpm.toDouble())) }
+        if (coords.size >= 2) {
+            val fillPath = Path().apply {
+                moveTo(coords.first().x, topPad + plotH)
+                coords.forEach { lineTo(it.x, it.y) }
+                lineTo(coords.last().x, topPad + plotH)
+                close()
+            }
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(CoralEnergy.copy(alpha = 0.24f), Color.Transparent),
+                    startY = topPad,
+                    endY = topPad + plotH
+                )
+            )
+            for (i in 1 until coords.size) {
+                val segBpm = (sorted[i - 1].bpm + sorted[i].bpm) / 2
+                drawLine(
+                    color = zoneColorFor(segBpm),
+                    start = coords[i - 1],
+                    end = coords[i],
+                    strokeWidth = 2.4.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+
+        // Latest sample glowing dot
+        val lastCoord = coords.last()
+        val lastColor = zoneColorFor(sorted.last().bpm)
+        drawCircle(lastColor.copy(alpha = 0.28f), radius = 7.dp.toPx(), center = lastCoord)
+        drawCircle(lastColor, radius = 3.8.dp.toPx(), center = lastCoord)
+
+        selectedIdx?.let { idx ->
+            val s = sorted[idx]
+            val c = coords[idx]
+            drawLine(axisColor.copy(alpha = 0.65f), Offset(c.x, topPad), Offset(c.x, topPad + plotH), 1.2.dp.toPx())
+            drawCircle(semanticColors.tooltipText, radius = 4.5.dp.toPx(), center = c)
+            val tip = measurer.measure(
+                "${s.time.atZone(zone).toLocalTime().format(timeFmt)} • ${s.bpm} bpm",
+                TextStyle(color = semanticColors.tooltipText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            )
+            val padH = 5.dp.toPx()
+            val padV = 2.dp.toPx()
+            val pillW = tip.size.width + padH * 2f
+            val pillH = tip.size.height + padV * 2f
+            val tx = (c.x - pillW / 2f).coerceIn(leftPad, leftPad + plotW - pillW)
+            drawRoundRect(
+                color = semanticColors.tooltipBg,
+                topLeft = Offset(tx, 0f),
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            )
+            drawText(tip, topLeft = Offset(tx + padH, padV))
+        }
+
+        val firstLbl = measurer.measure(minT.atZone(zone).toLocalTime().format(timeFmt), TextStyle(color = axisColor, fontSize = 9.sp))
+        drawText(firstLbl, topLeft = Offset(leftPad, topPad + plotH + 4.dp.toPx()))
+        val lastLbl = measurer.measure(maxT.atZone(zone).toLocalTime().format(timeFmt), TextStyle(color = axisColor, fontSize = 9.sp))
+        drawText(lastLbl, topLeft = Offset(leftPad + plotW - lastLbl.size.width, topPad + plotH + 4.dp.toPx()))
     }
 }
 

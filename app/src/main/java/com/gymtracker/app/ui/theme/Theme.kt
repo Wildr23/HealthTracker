@@ -39,7 +39,7 @@ val TealAccent = Color(0xFF2DD4BF)
 val BlueWatch = Color(0xFF38BDF8)
 
 val HrZoneColors = listOf(
-    Color(0xFF64748B), // Z1 Warm-up
+    Color(0xFF94A3B8), // Z1 Warm-up
     Color(0xFF38BDF8), // Z2 Light
     Color(0xFF33B870), // Z3 Aerobic
     Color(0xFFF5B301), // Z4 Threshold

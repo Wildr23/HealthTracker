@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
@@ -490,6 +491,28 @@ fun InsightsScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text(stringResource(R.string.insights_generate_monthly), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        val chooserTitle = stringResource(R.string.export_share_chooser)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.exportDoctorCoachReport(30, isPdf = true, isUk = isUk, chooserTitle = chooserTitle) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("PDF 30d", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.exportDoctorCoachReport(90, isPdf = true, isUk = isUk, chooserTitle = chooserTitle) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("PDF 90d", maxLines = 1)
                             }
                         }
                         if (state.isGeneratingReport) {

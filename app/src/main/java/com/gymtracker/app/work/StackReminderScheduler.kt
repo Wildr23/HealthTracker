@@ -9,6 +9,7 @@ import com.gymtracker.app.data.db.SupplementDao
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.domain.SupplementScheduleEngine
+import com.gymtracker.app.widget.WidgetRefresher
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -209,6 +210,11 @@ class StackReminderScheduler @Inject constructor(
             }
         }
         return null
+    }
+
+    fun notifyStackChanged() {
+        WidgetRefresher.refreshAll(context)
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     companion object {

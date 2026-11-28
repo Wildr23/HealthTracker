@@ -3,16 +3,23 @@ package com.gymtracker.app.ui.gym
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gymtracker.app.data.db.BodyWeightDao
+import com.gymtracker.app.data.db.BodyWeightEntity
+import com.gymtracker.app.data.db.CalorieTier
 import com.gymtracker.app.data.db.ExerciseDao
 import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.ExerciseType
+import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.RoutineDao
 import com.gymtracker.app.data.db.RoutineWithDays
+import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.WorkoutFull
 import com.gymtracker.app.data.health.HealthSyncRepository
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.data.repo.RoutineBuilderRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
+import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.MuscleRecoveryEngine
 import com.gymtracker.app.domain.MuscleRecoverySnapshot
 import com.gymtracker.app.domain.OneRmEngine
@@ -74,11 +81,13 @@ data class GymUiState(
     val workoutsByDate: Map<LocalDate, List<WorkoutFull>> = emptyMap(),
     val weeklyKpis: WeeklyKpiSummary = WeeklyKpiSummary(),
     val routines: List<RoutineWithDays> = emptyList(),
+    val selectedRoutineId: Long? = null,
     val lastDoneByDayId: Map<Long, LocalDate> = emptyMap(),
     val dayReadinessByDayId: Map<Long, Int> = emptyMap(),
     val recovery: MuscleRecoverySnapshot? = null,
     val selectedRoutineDayId: Long? = null,
     val exercises: List<ExerciseCatalogItem> = emptyList(),
+    val allCatalogExercises: List<ExerciseEntity> = emptyList(),
     val selectedCategory: MuscleCategoryGroup? = null,
     val big3: Big3Summary = Big3Summary(null, null, null),
     val searchQuery: String = "",
@@ -91,13 +100,16 @@ class GymViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val workoutRepository: WorkoutRepository,
     private val healthSyncRepository: HealthSyncRepository,
+    private val routineBuilderRepository: RoutineBuilderRepository,
     exerciseDao: ExerciseDao,
     routineDao: RoutineDao,
+    bodyWeightDao: BodyWeightDao,
     private val prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
     private val selectedCategory = MutableStateFlow<MuscleCategoryGroup?>(null)
+    private val selectedRoutineId = MutableStateFlow<Long?>(null)
     private val selectedRoutineDayId = MutableStateFlow<Long?>(null)
     private val refreshingPending = MutableStateFlow(false)
 
@@ -106,11 +118,36 @@ class GymViewModel @Inject constructor(
         routineDao.observeRoutinesWithDays(),
         exerciseDao.observeAll(),
         exerciseDao.observeUsageCounts(),
-        combine(prefsRepo.preferences, searchQuery, selectedCategory, selectedRoutineDayId, refreshingPending) { p, q, cat, dayId, r ->
-            FilterParams(p, q, cat, dayId, r)
+        combine(
+            prefsRepo.preferences,
+            bodyWeightDao.observeAll(),
+            searchQuery,
+            selectedCategory,
+            combine(selectedRoutineId, selectedRoutineDayId, refreshingPending) { rId, dId, r ->
+                Triple(rId, dId, r)
+            }
+        ) { p, bws, q, cat, (rId, dayId, r) ->
+            FilterParams(p, bws, q, cat, rId, dayId, r)
         }
     ) { workouts, routines, catalog, usageCounts, params ->
         val zone = ZoneId.systemDefault()
+        val cleanRoutines = routines.map { rwd ->
+            rwd.copy(
+                days = rwd.days
+                    .filter { it.day.deletedAt == null }
+                    .sortedBy { it.day.orderIndex }
+                    .map { d ->
+                        d.copy(
+                            exercises = d.exercises
+                                .filter { it.dayExercise.deletedAt == null }
+                                .sortedBy { it.dayExercise.orderIndex }
+                        )
+                    }
+            )
+        }
+        val activeRoutine = cleanRoutines.firstOrNull { it.routine.id == params.selectedRoutineId }
+            ?: cleanRoutines.firstOrNull()
+
         val nonExcluded = workouts.filter { !it.workout.excludedFromStats }
         val filteredWorkouts = workouts.filter { wf ->
             params.prefs.showExternalCardioInHistory || !wf.workout.excludedFromStats
@@ -143,18 +180,23 @@ class GymViewModel @Inject constructor(
             }
         }
 
-        val allDays = routines.flatMap { it.days }
+        val allDays = activeRoutine?.days.orEmpty()
         val resolvedSelectedDayId = params.selectedDayId?.takeIf { id -> allDays.any { it.day.id == id } }
             ?: allDays.firstOrNull { it.day.name.equals("full body", ignoreCase = true) }?.day?.id
             ?: allDays.firstOrNull()?.day?.id
 
         val bestE1rmByExId = mutableMapOf<Long, Double>()
         for (wf in nonExcluded) {
+            val wDate = wf.workout.startedAt.atZone(zone).toLocalDate()
+            val bw = EffectiveLoadCalculator.resolveBodyWeightForDate(wDate, params.bodyWeights, params.prefs.defaultBodyWeightKg)
             for (we in wf.exercises) {
-                if (we.exercise.type != ExerciseType.WEIGHTED) continue
+                if (we.exercise.type == ExerciseType.CARDIO) continue
                 val best = we.sets
-                    .filter { (it.weightKg ?: 0.0) > 0.0 && (it.reps ?: 0) in 1..12 }
-                    .mapNotNull { OneRmEngine.calculate(it.weightKg!!, it.reps!!)?.e1rmKg }
+                    .filter { it.setType != SetType.WARMUP && (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS }
+                    .mapNotNull {
+                        val effW = EffectiveLoadCalculator.effectiveWeightKg(we.exercise.type, it.weightKg, bw)
+                        if (effW <= 0.0) null else OneRmEngine.calculate(effW, it.reps!!, params.prefs.preferredFormula, it.rpe)?.e1rmKg
+                    }
                     .maxOrNull() ?: continue
                 val cur = bestE1rmByExId[we.exercise.id] ?: 0.0
                 if (best > cur) bestE1rmByExId[we.exercise.id] = best
@@ -187,12 +229,16 @@ class GymViewModel @Inject constructor(
             historyItems = historyItems,
             workoutsByDate = workoutsByDate,
             weeklyKpis = weeklyKpis,
-            routines = routines,
+            routines = cleanRoutines,
+            selectedRoutineId = activeRoutine?.routine?.id,
             lastDoneByDayId = lastDoneByDayId,
-            dayReadinessByDayId = allDays.associate { it.day.id to MuscleRecoveryEngine.readinessForRoutineDay(it, recSnapshot) },
+            dayReadinessByDayId = cleanRoutines.flatMap { it.days }.associate {
+                it.day.id to MuscleRecoveryEngine.readinessForRoutineDay(it, recSnapshot)
+            },
             recovery = recSnapshot,
             selectedRoutineDayId = resolvedSelectedDayId,
             exercises = exerciseItems,
+            allCatalogExercises = catalog,
             selectedCategory = cat,
             big3 = Big3Summary(
                 benchKg = benchId?.let { bestE1rmByExId[it] },
@@ -204,6 +250,99 @@ class GymViewModel @Inject constructor(
             isRefreshingPending = params.refreshing
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), GymUiState())
+
+    fun selectRoutine(routineId: Long) {
+        selectedRoutineId.value = routineId
+        selectedRoutineDayId.value = null
+    }
+
+    fun createRoutine(name: String, initialDayName: String) {
+        viewModelScope.launch {
+            runCatching {
+                val rId = routineBuilderRepository.createRoutine(name, initialDayName)
+                selectedRoutineId.value = rId
+                selectedRoutineDayId.value = null
+            }
+        }
+    }
+
+    fun renameRoutine(routineId: Long, newName: String) {
+        viewModelScope.launch { routineBuilderRepository.renameRoutine(routineId, newName) }
+    }
+
+    fun deleteRoutine(routineId: Long) {
+        viewModelScope.launch {
+            routineBuilderRepository.deleteRoutine(routineId)
+            if (selectedRoutineId.value == routineId) selectedRoutineId.value = null
+        }
+    }
+
+    fun addRoutineDay(routineId: Long, name: String) {
+        viewModelScope.launch {
+            runCatching {
+                val dayId = routineBuilderRepository.addDayToRoutine(routineId, name)
+                selectedRoutineDayId.value = dayId
+            }
+        }
+    }
+
+    fun renameRoutineDay(dayId: Long, newName: String) {
+        viewModelScope.launch { routineBuilderRepository.renameRoutineDay(dayId, newName) }
+    }
+
+    fun moveRoutineDay(routineId: Long, dayId: Long, delta: Int) {
+        viewModelScope.launch { routineBuilderRepository.moveRoutineDay(routineId, dayId, delta) }
+    }
+
+    fun deleteRoutineDay(dayId: Long) {
+        viewModelScope.launch { routineBuilderRepository.deleteRoutineDay(dayId) }
+    }
+
+    fun addExerciseToDay(dayId: Long, exerciseId: Long, targetSets: Int, targetReps: String?, restSec: Int?) {
+        viewModelScope.launch {
+            routineBuilderRepository.addExerciseToDay(dayId, exerciseId, targetSets, targetReps, restSec)
+        }
+    }
+
+    fun updateDayExercise(dayExerciseId: Long, targetSets: Int, targetReps: String?, restSec: Int?) {
+        viewModelScope.launch {
+            routineBuilderRepository.updateDayExercise(dayExerciseId, targetSets, targetReps, restSec)
+        }
+    }
+
+    fun moveDayExercise(dayId: Long, dayExerciseId: Long, delta: Int) {
+        viewModelScope.launch { routineBuilderRepository.moveDayExercise(dayId, dayExerciseId, delta) }
+    }
+
+    fun toggleSupersetWithNext(dayId: Long, dayExerciseId: Long) {
+        viewModelScope.launch { routineBuilderRepository.toggleSupersetWithNext(dayId, dayExerciseId) }
+    }
+
+    fun removeExerciseFromDay(dayId: Long, dayExerciseId: Long) {
+        viewModelScope.launch { routineBuilderRepository.removeExerciseFromDay(dayId, dayExerciseId) }
+    }
+
+    fun createCustomExercise(
+        nameEn: String,
+        nameUk: String,
+        type: ExerciseType,
+        primaryMuscle: Muscle,
+        secondaryMuscles: List<Muscle>,
+        calorieTier: CalorieTier
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                routineBuilderRepository.createCustomExercise(
+                    nameEn = nameEn,
+                    nameUk = nameUk,
+                    type = type,
+                    primaryMuscle = primaryMuscle,
+                    secondaryMuscles = secondaryMuscles,
+                    calorieTier = calorieTier
+                )
+            }
+        }
+    }
 
     fun setSearchQuery(q: String) {
         searchQuery.value = q
@@ -314,8 +453,10 @@ class GymViewModel @Inject constructor(
 
     private data class FilterParams(
         val prefs: UserPreferences,
+        val bodyWeights: List<BodyWeightEntity>,
         val query: String,
         val selectedCategory: MuscleCategoryGroup?,
+        val selectedRoutineId: Long?,
         val selectedDayId: Long?,
         val refreshing: Boolean
     )

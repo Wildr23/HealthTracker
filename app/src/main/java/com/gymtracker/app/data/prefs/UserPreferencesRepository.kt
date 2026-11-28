@@ -78,7 +78,8 @@ data class UserPreferences(
     val stackLogScheduleMap: Map<Long, Long> = emptyMap(),
     val emrBiometricLockEnabled: Boolean = false,
     val geminiApiKey: String? = null,
-    val geminiModel: String = DEFAULT_GEMINI_MODEL
+    val geminiModel: String = DEFAULT_GEMINI_MODEL,
+    val bwMetricsBackfillDone: Boolean = false
 ) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
@@ -132,6 +133,7 @@ class UserPreferencesRepository @Inject constructor(
         val EMR_BIOMETRIC_LOCK = booleanPreferencesKey("emr_biometric_lock_enabled")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key_enc")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val BW_METRICS_BACKFILL_DONE = booleanPreferencesKey("bw_metrics_backfill_done")
     }
 
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -194,7 +196,8 @@ class UserPreferencesRepository @Inject constructor(
             emrBiometricLockEnabled = prefs[Keys.EMR_BIOMETRIC_LOCK] ?: false,
             geminiApiKey = SecureTokenCipher.decrypt(prefs[Keys.GEMINI_API_KEY])?.takeIf { it.isNotBlank() },
             geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() }
-                ?: UserPreferences.DEFAULT_GEMINI_MODEL
+                ?: UserPreferences.DEFAULT_GEMINI_MODEL,
+            bwMetricsBackfillDone = prefs[Keys.BW_METRICS_BACKFILL_DONE] ?: false
         )
     }
 
@@ -496,5 +499,9 @@ class UserPreferencesRepository @Inject constructor(
                 prefs[Keys.STACK_LOG_SCHEDULE_MAP_JSON] = Json.encodeToString(current)
             }
         }
+    }
+
+    suspend fun setBwMetricsBackfillDone(done: Boolean = true) {
+        context.dataStore.edit { it[Keys.BW_METRICS_BACKFILL_DONE] = done }
     }
 }

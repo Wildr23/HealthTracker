@@ -15,6 +15,7 @@ import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.WorkoutDao
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.ExercisePrAnalysis
 import com.gymtracker.app.domain.ExerciseSessionInput
 import com.gymtracker.app.domain.MuscleRecoveryEngine
@@ -76,6 +77,7 @@ data class ExerciseDetailUiState(
     val relativeStrengthRatios: List<Pair<String, Double>> = emptyList(),
     val historySessions: List<ExerciseHistorySessionUi> = emptyList(),
     val goalKg: Double? = null,
+    val userBodyWeightKg: Double = 105.0,
     val muscleShares: List<Pair<Muscle, Int>> = emptyList(),
     val sessionCount: Int = 0
 )
@@ -140,12 +142,17 @@ class ExerciseDetailViewModel @Inject constructor(
             )
         }
 
-        val maxRepsCap = if (ctrl.maxReps10Only) 10 else 12
+        val maxRepsCap = if (ctrl.maxReps10Only) 10 else OneRmEngine.MAX_REPS
+        val bwResolver: (LocalDate) -> Double = { d ->
+            EffectiveLoadCalculator.resolveBodyWeightForDate(d, bodyWeights, ctrl.prefs.defaultBodyWeightKg)
+        }
         val analysis = PrEngine.analyzeExerciseHistory(
             exerciseType = exercise.type,
             sessions = inputs,
             formula = formula,
-            maxRepsFilter = maxRepsCap
+            maxRepsFilter = maxRepsCap,
+            bodyWeightKg = ctrl.prefs.defaultBodyWeightKg,
+            bodyWeightForDate = bwResolver
         )
 
         val today = LocalDate.now()
@@ -168,11 +175,13 @@ class ExerciseDetailViewModel @Inject constructor(
                 val rawSets = setsByWe[row.workoutExerciseId].orEmpty().sortedBy { it.setIndex }
                 if (rawSets.isEmpty()) return@mapNotNull null
 
+                val sessionDate = row.workoutStartedAt.atZone(zone).toLocalDate()
+                val sessionBw = bwResolver(sessionDate)
                 val rawE1rms = rawSets.map { s ->
-                    val w = s.weightKg ?: 0.0
                     val r = s.reps ?: 0
-                    if (exercise.type == ExerciseType.WEIGHTED && w > 0.0 && r in 1..15) {
-                        OneRmEngine.calculate(w, r, formula, s.rpe)?.e1rmKg
+                    val effW = EffectiveLoadCalculator.effectiveWeightKg(exercise.type, s.weightKg, sessionBw)
+                    if (exercise.type != ExerciseType.CARDIO && effW > 0.0 && r in 1..OneRmEngine.MAX_REPS) {
+                        OneRmEngine.calculate(effW, r, formula, s.rpe)?.e1rmKg
                     } else null
                 }
                 val workBestE1rm = rawSets.indices
@@ -199,20 +208,23 @@ class ExerciseDetailViewModel @Inject constructor(
 
                 ExerciseHistorySessionUi(
                     workoutId = row.workoutId,
-                    date = row.workoutStartedAt.atZone(zone).toLocalDate(),
+                    date = sessionDate,
                     workoutTitle = row.workoutTitle,
                     note = row.note,
                     bestE1rmKg = workBestE1rm,
                     totalVolumeKg = pt?.totalVolumeKg ?: rawSets
                         .filter { it.setType != SetType.WARMUP }
-                        .sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) },
+                        .sumOf {
+                            EffectiveLoadCalculator.effectiveWeightKg(exercise.type, it.weightKg, sessionBw) *
+                                (it.reps ?: 0)
+                        },
                     prBadges = pt?.prBadges.orEmpty(),
                     sets = uiSets
                 )
             }
 
         val validBw = bodyWeights.filter { !it.flaggedOutlier && it.kg > 0.0 }
-        val relRatios = if (exercise.type == ExerciseType.WEIGHTED && validBw.isNotEmpty()) {
+        val relRatios = if (exercise.type != ExerciseType.CARDIO && validBw.isNotEmpty()) {
             filteredPoints.mapNotNull { pt ->
                 val e1 = pt.bestE1rmKg ?: return@mapNotNull null
                 val nearestBw = validBw.minByOrNull { abs(ChronoUnit.DAYS.between(it.date, pt.date)) }
@@ -222,7 +234,7 @@ class ExerciseDetailViewModel @Inject constructor(
         } else emptyList()
 
         val currentOrBestE1rm = analysis.records.bestE1rmKg ?: analysis.currentE1rmKg ?: 0.0
-        val repMaxRows = if (exercise.type == ExerciseType.WEIGHTED && currentOrBestE1rm > 0.0) {
+        val repMaxRows = if (exercise.type != ExerciseType.CARDIO && currentOrBestE1rm > 0.0) {
             OneRmEngine.percentageTable(currentOrBestE1rm)
         } else emptyList()
 
@@ -239,6 +251,7 @@ class ExerciseDetailViewModel @Inject constructor(
             relativeStrengthRatios = relRatios,
             historySessions = historySessions,
             goalKg = ctrl.prefs.exerciseGoalsKg[exerciseId],
+            userBodyWeightKg = bwResolver(today),
             muscleShares = MuscleRecoveryEngine.exerciseMuscleSharePercents(exercise),
             sessionCount = historySessions.size
         )

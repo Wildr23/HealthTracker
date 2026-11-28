@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.8.0 — Incremental Sync, Routine Builder, Glance Widgets, 30–90d PDF Export & CI
+- **Event-Driven Incremental Supabase Auto-Sync (`SyncStateDao`, `CloudSyncManager`, `CloudSyncWorker`):**
+  - Added `SyncStateDao.markAllSyncedUpTo(cutoff)` (preserving Room `version = 2` schema) so incremental uploads only transmit dirty/pending rows after completed workouts, Xiaomi weigh-ins, supplement intake logs, Health Connect vitals, blood labs, EMR visits, and AI periodic reports (including `periodic_reports` upload & restore).
+  - Replaced blanket full-dump auto-sync triggers with debounced 45s WorkManager incremental jobs (`CloudSyncWorker.enqueueDebouncedIncremental`).
+- **Routine Builder & Custom Exercises (`RoutineBuilderRepository`, `RoutineBuilderDialogs`, `GymViewModel`, `GymScreen`):**
+  - Added full in-app program management: create, rename, reorder, and delete training splits and days without Jefit CSV imports.
+  - Added per-day exercise management (`+ Add Exercise`, reorder `↑`/`↓`, edit target sets/reps/rest timer, 1-tap superset linking `🔗`, delete) plus **Custom Exercise Creator** (`+ Custom Exercise`) with live 2D `MiniBodyMap` muscle targeting.
+- **3 Android Home Screen Widgets (`StackTodayWidget`, `ReadinessWatchWidget`, `BodyWeightWidget`, `WidgetRefresher`):**
+  - Built native Jetpack Glance widgets: *Stack Today* (1-tap `✓` intake action), *Readiness & Watch* (steps, sleep, muscle recovery %, projected bedtime caffeine), and *Weight & Body Fat* (latest Xiaomi scale metrics + 30-day delta).
+- **30–90 Day Doctor / Coach Export, Release Signing & CI (`ComprehensiveReportBuilder`, `ReportPdfExporter`, `android-ci.yml`, `app/build.gradle.kts`):**
+  - Added 30d & 90d multi-page native A4 PDF (full Cyrillic `StaticLayout`) and Markdown export + `FileProvider` Share from `Settings` & `Insights`.
+  - Added optional local keystore release signing in `app/build.gradle.kts` and `.github/workflows/android-ci.yml` (`testDebugUnitTest` + `assembleDebug`).
+- **Verification:** Added `ComprehensiveReportBuilderTest`, `RoutineBuilderRepositoryTest`, and `SupersetEngineTest`.
+- **Post-Workout UX, Bodyweight 1RM/Volume, Live Daytime HR Readiness & Full Health Connect Audit (`v1.8.0` polish):**
+  - **Active Workout Bottom CTA & Next Exercise Button (`ActiveWorkoutScreen`):** Replaced ambiguous "Finish" button on intermediate/last exercise pages with an explicit green `Log Set N ✓` CTA for pending sets, `Next Exercise →` while exercises have remaining sets (plus a dedicated 1-tap Next button beside it), and `Finish Workout` only once all active sets are completed (TopAppBar `Finish` remains available anytime for partial sessions).
+  - **Superset Alternating Flow (`SupersetEngine`, `ActiveWorkoutViewModel`, `ActiveWorkoutScreen`):** Logging a set inside a linked `supersetGroup` now auto-advances directly to the superset partner with no rest timer mid-round, and starts the rest timer when the round finishes while cycling back to the first exercise, accompanied by an interactive `Superset 1/2 → Partner` header chip.
+  - **Chronological Execution Order (`WorkoutRepository.finishWorkout`):** Finished workouts now persist `orderIndex` according to actual chronological execution order (earliest `completedAt` per exercise) rather than initial routine plan order.
+  - **Bodyweight Load & Expanded 1–30 Rep 1RM (`EffectiveLoadCalculator`, `OneRmEngine`, `PrEngine`, `WorkoutMetricsRecomputer`, `MuscleRecoveryEngine`, `TrainingInsightsEngine`, `BodyMap`):** Bodyweight exercises (e.g., Back Hyperextension, Dips, Pull-ups) now include actual user body weight (+ belt/vest weight) in session tonnage, 1RM estimation (expanded to `1..30` reps with smooth Brzycki transitions), PR trophies, and history/summary displays.
+  - **Vitals Daytime Heart Rate Card & Live Readiness (`VitalsRepository`, `ReadinessEngine`, `HealthViewModel`, `HealthScreen`, `DailyHeartRateChart`):** Restored a **Today's Heart Rate** intraday card + chart and `Daily HR` trend tab to **Vitals**, and enhanced `ReadinessEngine` to react dynamically to non-workout daytime HR deviations vs personal baseline.
+  - **Vivid Dark-Mode Workout HR Zones (`Charts`, `WorkoutSummaryScreen`, `Theme`):** Upgraded `WorkoutHrChart` with high-contrast zone bands, dashed thresholds, Z1–Z5 labels, zone-colored HR polyline, peak HR marker, tap-to-inspect tooltip, and BPM legend.
+  - **Full 31-Type Health Connect Audit (`HealthConnectDataSource`, `ConnectedDevicesScreen`, `AndroidManifest.xml`):** Added a one-tap scanner across all non-HRV Health Connect 1.1.0 record types with Clipboard Copy & Share export.
+
 ## v1.7.0 — Partial Workout Fix, HR + SpO₂ Summary, Offline Insights & Gemini AI Coach
 - **Partial Workout Completion Fix (`WorkoutSetFilter`, `WorkoutRepository.finishWorkout`, `WorkoutMetricsRecomputer`, `MuscleRecoveryEngine`, `BodyMap`, `ActiveWorkoutScreen`):**
   - Uncompleted routine placeholder sets (`completedAt == null`) and skipped exercises are now unconditionally pruned on `finishWorkout()` (and defensively filtered via `WorkoutSetFilter.isCompletedForStats` across metrics recomputation, muscle recovery, and anatomical `BodyMap` breakdowns without affecting historical Jefit imports).

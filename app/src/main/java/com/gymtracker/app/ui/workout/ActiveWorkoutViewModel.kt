@@ -17,31 +17,38 @@ import com.gymtracker.app.data.db.WorkoutSetEntity
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
+import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.LivePrHit
 import com.gymtracker.app.domain.OneRmEngine
 import com.gymtracker.app.domain.PlateBreakdown
 import com.gymtracker.app.domain.PlateCalculator
 import com.gymtracker.app.domain.RepMaxRow
+import com.gymtracker.app.domain.SupersetEngine
 import com.gymtracker.app.domain.affectedMuscles
 import com.gymtracker.app.work.WorkoutTimerService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import javax.inject.Inject
 
 data class ActiveWorkoutUiState(
     val workoutFull: WorkoutFull? = null,
     val allExercises: List<ExerciseEntity> = emptyList(),
+    val userBodyWeightKg: Double = 105.0,
     val exerciseBestE1rmMap: Map<Long, Double> = emptyMap(),
     val exerciseRestSecMap: Map<Long, Int> = emptyMap(),
     val elapsedSec: Int = 0,
@@ -77,6 +84,8 @@ class ActiveWorkoutViewModel @Inject constructor(
     private val repMaxRows = MutableStateFlow<List<RepMaxRow>>(emptyList())
     private val historicalE1rmByExId = MutableStateFlow<Map<Long, Double>>(emptyMap())
     private val customRestByExId = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    private val _autoScrollToPage = MutableSharedFlow<Int>(extraBufferCapacity = 2)
+    val autoScrollToPage: SharedFlow<Int> = _autoScrollToPage.asSharedFlow()
 
     private val journalWarningsFlow = combine(
         healthJournalRepository.observeActivePainLogs(72),
@@ -89,6 +98,13 @@ class ActiveWorkoutViewModel @Inject constructor(
         painLogs.filter { it.painLevel1To10 >= 4 } to illnessTitle
     }
 
+    private data class MapsBundle(
+        val e1rmMap: Map<Long, Double>,
+        val restMap: Map<Long, Int>,
+        val journalWarnings: Pair<List<BodyPainLogEntity>, String?>,
+        val bodyWeights: List<com.gymtracker.app.data.db.BodyWeightEntity>
+    )
+
     val uiState: StateFlow<ActiveWorkoutUiState> = combine(
         workoutRepository.observeWorkout(workoutId),
         exerciseDao.observeAll(),
@@ -96,18 +112,31 @@ class ActiveWorkoutViewModel @Inject constructor(
         combine(elapsedSec, restRemainingSec, livePrHits, plateBreakdown, repMaxRows) { e, r, p, pb, rm ->
             ExtraActiveState(e, r, p, pb, rm)
         },
-        combine(historicalE1rmByExId, customRestByExId, journalWarningsFlow) { e1, restMap, jw ->
-            Triple(e1, restMap, jw)
+        combine(
+            historicalE1rmByExId,
+            customRestByExId,
+            journalWarningsFlow,
+            database.bodyWeightDao().observeAll()
+        ) { e1, restMap, jw, bws ->
+            MapsBundle(e1, restMap, jw, bws)
         }
     ) { wf, allEx, prefs, extra, maps ->
-        val mergedE1rm = maps.first.toMutableMap()
-        val painList = maps.third.first
+        val userBw = EffectiveLoadCalculator.resolveBodyWeightForDate(
+            date = java.time.LocalDate.now(),
+            bodyWeights = maps.bodyWeights,
+            fallbackKg = prefs.defaultBodyWeightKg
+        )
+        val mergedE1rm = maps.e1rmMap.toMutableMap()
+        val painList = maps.journalWarnings.first
         val painWarnMap = mutableMapOf<Long, List<BodyPainLogEntity>>()
         wf?.exercises?.forEach { we ->
-            if (we.exercise.type == ExerciseType.WEIGHTED) {
+            if (we.exercise.type != ExerciseType.CARDIO) {
                 val liveBest = we.sets
-                    .filter { it.setType != SetType.WARMUP && (it.weightKg ?: 0.0) > 0.0 && (it.reps ?: 0) in 1..15 }
-                    .mapNotNull { OneRmEngine.calculate(it.weightKg!!, it.reps!!, prefs.preferredFormula, it.rpe)?.e1rmKg }
+                    .filter { it.setType != SetType.WARMUP && (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS }
+                    .mapNotNull {
+                        val effW = EffectiveLoadCalculator.effectiveWeightKg(we.exercise.type, it.weightKg, userBw)
+                        if (effW <= 0.0) null else OneRmEngine.calculate(effW, it.reps!!, prefs.preferredFormula, it.rpe)?.e1rmKg
+                    }
                     .maxOrNull()
                 if (liveBest != null && liveBest > (mergedE1rm[we.exercise.id] ?: 0.0)) {
                     mergedE1rm[we.exercise.id] = liveBest
@@ -123,8 +152,9 @@ class ActiveWorkoutViewModel @Inject constructor(
         ActiveWorkoutUiState(
             workoutFull = wf,
             allExercises = allEx,
+            userBodyWeightKg = userBw,
             exerciseBestE1rmMap = mergedE1rm,
-            exerciseRestSecMap = maps.second,
+            exerciseRestSecMap = maps.restMap,
             elapsedSec = extra.elapsed,
             restRemainingSec = extra.rest,
             keepScreenAwake = prefs.keepScreenAwake,
@@ -133,7 +163,7 @@ class ActiveWorkoutViewModel @Inject constructor(
             plateBreakdown = extra.plates,
             repMaxRows = extra.repMax,
             painWarningsByExerciseId = painWarnMap,
-            activeIllnessTitle = maps.third.second
+            activeIllnessTitle = maps.journalWarnings.second
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ActiveWorkoutUiState())
 
@@ -166,19 +196,28 @@ class ActiveWorkoutViewModel @Inject constructor(
                     customRestByExId.value = routineRest + customRestByExId.value
                 }
 
-                val allWorkouts = database.workoutDao().getAllWorkoutsOnce()
+                val prefs = prefsRepo.getOnce()
+                val bodyWeights = database.bodyWeightDao().getAllAsc()
+                val exTypeMap = database.exerciseDao().getAllOnce().associate { it.id to it.type }
+                val workoutDateById = database.workoutDao().getAllWorkoutsOnce()
                     .filter { !it.isInProgress && !it.excludedFromStats && it.deletedAt == null }
-                    .map { it.id }.toSet()
+                    .associate { it.id to it.startedAt.atZone(ZoneId.systemDefault()).toLocalDate() }
                 val weMap = database.workoutDao().getAllWorkoutExercisesOnce()
-                    .filter { it.workoutId in allWorkouts && it.deletedAt == null }
+                    .filter { it.workoutId in workoutDateById.keys && it.deletedAt == null }
                     .associateBy { it.id }
                 val sets = database.workoutDao().getAllWorkoutSetsOnce()
-                    .filter { it.deletedAt == null && it.setType != SetType.WARMUP && (it.weightKg ?: 0.0) > 0.0 && (it.reps ?: 0) in 1..12 }
+                    .filter { it.deletedAt == null && it.setType != SetType.WARMUP && (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS }
                 val bestMap = mutableMapOf<Long, Double>()
                 for (s in sets) {
-                    val exId = weMap[s.workoutExerciseId]?.exerciseId ?: continue
-                    val e1 = OneRmEngine.calculate(s.weightKg!!, s.reps!!)?.e1rmKg ?: continue
-                    if (e1 > (bestMap[exId] ?: 0.0)) bestMap[exId] = e1
+                    val we = weMap[s.workoutExerciseId] ?: continue
+                    val exType = exTypeMap[we.exerciseId] ?: ExerciseType.WEIGHTED
+                    if (exType == ExerciseType.CARDIO) continue
+                    val wDate = workoutDateById[we.workoutId] ?: java.time.LocalDate.now()
+                    val bw = EffectiveLoadCalculator.resolveBodyWeightForDate(wDate, bodyWeights, prefs.defaultBodyWeightKg)
+                    val effW = EffectiveLoadCalculator.effectiveWeightKg(exType, s.weightKg, bw)
+                    if (effW <= 0.0) continue
+                    val e1 = OneRmEngine.calculate(effW, s.reps!!, prefs.preferredFormula, s.rpe)?.e1rmKg ?: continue
+                    if (e1 > (bestMap[we.exerciseId] ?: 0.0)) bestMap[we.exerciseId] = e1
                 }
                 historicalE1rmByExId.value = bestMap
             }
@@ -198,7 +237,14 @@ class ActiveWorkoutViewModel @Inject constructor(
     }
 
     fun addExercise(exerciseId: Long) {
-        viewModelScope.launch { workoutRepository.addExerciseToWorkout(workoutId, exerciseId) }
+        viewModelScope.launch {
+            workoutRepository.addExerciseToWorkout(workoutId, exerciseId)
+            val full = withContext(Dispatchers.IO) { database.workoutDao().getWorkoutFullOnce(workoutId) }
+            val lastIdx = (full?.exercises?.size ?: 0) - 1
+            if (lastIdx >= 0) {
+                _autoScrollToPage.tryEmit(lastIdx)
+            }
+        }
     }
 
     fun removeExercise(workoutExerciseId: Long) {
@@ -242,6 +288,12 @@ class ActiveWorkoutViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             if (set.completedAt == null) {
+                val ordered = uiState.value.workoutFull?.exercises
+                    ?.sortedBy { it.workoutExercise.orderIndex }
+                    .orEmpty()
+                val curIdx = ordered.indexOfFirst { it.workoutExercise.id == workoutExerciseId }
+                val transition = SupersetEngine.resolveAfterSetCompleted(ordered, curIdx, set.id)
+
                 val hits = workoutRepository.toggleSetCompleted(
                     workoutId = workoutId,
                     workoutExerciseId = workoutExerciseId,
@@ -250,13 +302,19 @@ class ActiveWorkoutViewModel @Inject constructor(
                     weightKg = weightKg,
                     reps = reps,
                     rpe = set.rpe,
-                    setType = setType
+                    setType = setType,
+                    bodyWeightKg = uiState.value.userBodyWeightKg
                 )
-                val rest = uiState.value.exerciseRestSecMap[exerciseId] ?: uiState.value.defaultRestSec
-                val endMs = System.currentTimeMillis() + rest * 1000L
-                restEndMillis.value = endMs
-                restRemainingSec.value = rest
-                WorkoutTimerService.updateRest(context, endMs)
+                if (transition.shouldStartRestTimer) {
+                    val rest = uiState.value.exerciseRestSecMap[exerciseId] ?: uiState.value.defaultRestSec
+                    val endMs = System.currentTimeMillis() + rest * 1000L
+                    restEndMillis.value = endMs
+                    restRemainingSec.value = rest
+                    WorkoutTimerService.updateRest(context, endMs)
+                } else {
+                    skipRest()
+                }
+                transition.targetPageIndex?.let { _autoScrollToPage.tryEmit(it) }
                 if (hits.isNotEmpty()) {
                     livePrHits.value = hits
                 }
@@ -289,6 +347,16 @@ class ActiveWorkoutViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             val wasDone = set.completedAt != null
+            val ordered = if (!wasDone) {
+                uiState.value.workoutFull?.exercises
+                    ?.sortedBy { it.workoutExercise.orderIndex }
+                    .orEmpty()
+            } else emptyList()
+            val curIdx = if (!wasDone) ordered.indexOfFirst { it.workoutExercise.id == workoutExerciseId } else -1
+            val transition = if (!wasDone) {
+                SupersetEngine.resolveAfterSetCompleted(ordered, curIdx, set.id)
+            } else null
+
             val hits = workoutRepository.toggleSetCompleted(
                 workoutId = workoutId,
                 workoutExerciseId = workoutExerciseId,
@@ -297,14 +365,20 @@ class ActiveWorkoutViewModel @Inject constructor(
                 weightKg = weightKg,
                 reps = reps,
                 rpe = rpe,
-                setType = setType
+                setType = setType,
+                bodyWeightKg = uiState.value.userBodyWeightKg
             )
-            if (!wasDone) {
-                val rest = uiState.value.exerciseRestSecMap[exerciseId] ?: uiState.value.defaultRestSec
-                val endMs = System.currentTimeMillis() + rest * 1000L
-                restEndMillis.value = endMs
-                restRemainingSec.value = rest
-                WorkoutTimerService.updateRest(context, endMs)
+            if (!wasDone && transition != null) {
+                if (transition.shouldStartRestTimer) {
+                    val rest = uiState.value.exerciseRestSecMap[exerciseId] ?: uiState.value.defaultRestSec
+                    val endMs = System.currentTimeMillis() + rest * 1000L
+                    restEndMillis.value = endMs
+                    restRemainingSec.value = rest
+                    WorkoutTimerService.updateRest(context, endMs)
+                } else {
+                    skipRest()
+                }
+                transition.targetPageIndex?.let { _autoScrollToPage.tryEmit(it) }
             }
             if (hits.isNotEmpty()) {
                 livePrHits.value = hits
@@ -338,9 +412,19 @@ class ActiveWorkoutViewModel @Inject constructor(
         plateBreakdown.value = null
     }
 
-    fun showRepMaxTable(weightKg: Double?, reps: Int?, fallbackE1rm: Double?) {
-        val e1rm = if (weightKg != null && weightKg > 0.0 && reps != null && reps in 1..15) {
-            OneRmEngine.calculate(weightKg, reps)?.e1rmKg ?: weightKg
+    fun showRepMaxTable(
+        exerciseType: ExerciseType,
+        weightKg: Double?,
+        reps: Int?,
+        fallbackE1rm: Double?
+    ) {
+        val effW = EffectiveLoadCalculator.effectiveWeightKg(
+            exerciseType = exerciseType,
+            loggedWeightKg = weightKg,
+            bodyWeightKg = uiState.value.userBodyWeightKg
+        )
+        val e1rm = if (effW > 0.0 && reps != null && reps in 1..OneRmEngine.MAX_REPS) {
+            OneRmEngine.calculate(effW, reps)?.e1rmKg ?: effW
         } else {
             fallbackE1rm ?: 100.0
         }

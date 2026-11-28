@@ -119,7 +119,7 @@ fun ExerciseDetailScreen(
                 },
                 title = {},
                 actions = {
-                    if (ex?.type == ExerciseType.WEIGHTED) {
+                    if (ex != null && ex.type != ExerciseType.CARDIO) {
                         val hasGoal = state.goalKg != null && state.goalKg!! > 0.0
                         Surface(
                             onClick = { showGoalDialog = true },
@@ -223,6 +223,7 @@ fun ExerciseDetailScreen(
             when (selectedTab) {
                 0 -> ExerciseHistoryTab(
                     exType = ex.type,
+                    userBodyWeightKg = state.userBodyWeightKg,
                     sessions = state.historySessions,
                     onOpenWorkout = onOpenWorkout
                 )
@@ -291,6 +292,7 @@ fun ExerciseDetailScreen(
 @Composable
 private fun ExerciseHistoryTab(
     exType: ExerciseType,
+    userBodyWeightKg: Double,
     sessions: List<ExerciseHistorySessionUi>,
     onOpenWorkout: (Long) -> Unit
 ) {
@@ -385,7 +387,7 @@ private fun ExerciseHistoryTab(
                             textAlign = TextAlign.Center,
                             modifier = Modifier.width(56.dp)
                         )
-                        if (exType == ExerciseType.WEIGHTED) {
+                        if (exType != ExerciseType.CARDIO) {
                             Text(
                                 text = stringResource(R.string.summary_best_1rm),
                                 style = MaterialTheme.typography.labelMedium,
@@ -398,16 +400,25 @@ private fun ExerciseHistoryTab(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
 
                     session.sets.forEach { set ->
+                        val unitKg = stringResource(R.string.unit_kg)
                         val weightRepsText = when (exType) {
                             ExerciseType.CARDIO -> {
                                 val min = (set.durationSec ?: 0) / 60
                                 val dist = set.distanceKm?.let { " • ${PrEngine.formatKg(it)} ${stringResource(R.string.unit_km)}" }.orEmpty()
                                 "$min ${stringResource(R.string.unit_min)}$dist"
                             }
-                            ExerciseType.BODYWEIGHT -> "${set.reps ?: 0} ${stringResource(R.string.workout_reps_hint)}"
+                            ExerciseType.BODYWEIGHT -> {
+                                val extra = (set.weightKg ?: 0.0).coerceAtLeast(0.0)
+                                val bwText = if (extra > 0.0) {
+                                    "${PrEngine.formatKg(userBodyWeightKg)}+${PrEngine.formatKg(extra)}"
+                                } else {
+                                    "${PrEngine.formatKg(userBodyWeightKg)} (BW)"
+                                }
+                                "$bwText $unitKg × ${set.reps ?: 0}"
+                            }
                             ExerciseType.WEIGHTED -> {
                                 val w = PrEngine.formatKg(set.weightKg ?: 0.0)
-                                "$w ${stringResource(R.string.unit_kg)} × ${set.reps ?: 0}"
+                                "$w $unitKg × ${set.reps ?: 0}"
                             }
                         }
                         val typeTag = when (set.setType) {
@@ -443,9 +454,9 @@ private fun ExerciseHistoryTab(
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.width(56.dp)
                             )
-                            if (exType == ExerciseType.WEIGHTED) {
+                            if (exType != ExerciseType.CARDIO) {
                                 Text(
-                                    text = set.e1rmKg?.let { "${PrEngine.formatKg(it)} ${stringResource(R.string.unit_kg)}" } ?: "—",
+                                    text = set.e1rmKg?.let { "${PrEngine.formatKg(it)} $unitKg" } ?: "—",
                                     fontWeight = if (set.isBestSet) FontWeight.Bold else FontWeight.Normal,
                                     color = if (set.isBestSet) ElectricBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.End,
@@ -488,7 +499,7 @@ private fun ExerciseChartTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (ex.type == ExerciseType.WEIGHTED) {
+        if (ex.type != ExerciseType.CARDIO) {
             // Jefit-inspired pill time range selector
             item {
                 Surface(

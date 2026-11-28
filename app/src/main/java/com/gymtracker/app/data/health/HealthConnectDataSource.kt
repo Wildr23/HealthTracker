@@ -4,24 +4,39 @@ import android.content.Context
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.HealthConnectFeatures
+import androidx.health.connect.client.feature.ExperimentalMindfulnessSessionApi
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
+import androidx.health.connect.client.records.BloodGlucoseRecord
+import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.BodyFatRecord
 import androidx.health.connect.client.records.BodyTemperatureRecord
 import androidx.health.connect.client.records.BodyWaterMassRecord
 import androidx.health.connect.client.records.BoneMassRecord
+import androidx.health.connect.client.records.CyclingPedalingCadenceRecord
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ElevationGainedRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.FloorsClimbedRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.HeightRecord
+import androidx.health.connect.client.records.HydrationRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
+import androidx.health.connect.client.records.MindfulnessSessionRecord
+import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
+import androidx.health.connect.client.records.PowerRecord
 import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.RespiratoryRateRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SkinTemperatureRecord
 import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.SpeedRecord
+import androidx.health.connect.client.records.StepsCadenceRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.records.Vo2MaxRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.records.metadata.Device
@@ -42,6 +57,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.Period
 import java.time.ZoneId
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.reflect.KClass
@@ -646,25 +662,29 @@ class HealthConnectDataSource @Inject constructor(
             "readDailyVitalsHistory($effectiveDays d, history=$hasHistory): permissions=${granted.sorted()}, HeartRateRecord=${hrRecords.size} (samples=$totalHrSamples), RestingHeartRateRecord=${rhrRecords.size}, ExerciseSessionRecord=$sessionCount"
         )
 
+        val hrBucketsByDate = runCatching {
+            client.aggregateGroupByPeriod(
+                AggregateGroupByPeriodRequest(
+                    metrics = setOf(
+                        HeartRateRecord.BPM_AVG,
+                        HeartRateRecord.BPM_MIN,
+                        HeartRateRecord.BPM_MAX
+                    ),
+                    timeRangeFilter = TimeRangeFilter.between(
+                        startDate.atStartOfDay(),
+                        today.plusDays(1).atStartOfDay()
+                    ),
+                    timeRangeSlicer = Period.ofDays(1),
+                    dataOriginFilter = emptySet()
+                )
+            ).associateBy { it.startTime.toLocalDate() }
+        }.onFailure { Log.w(TAG, "readDailyVitalsHistory HR aggregate failed", it) }.getOrDefault(emptyMap())
+
         val estimatedDates = mutableSetOf<LocalDate>()
         val missingRhrDates = (0 until effectiveDays)
             .map { startDate.plusDays(it.toLong()) }
             .filter { rhrByDate[it].isNullOrEmpty() }
         if (missingRhrDates.isNotEmpty()) {
-            val hrBucketsByDate = runCatching {
-                client.aggregateGroupByPeriod(
-                    AggregateGroupByPeriodRequest(
-                        metrics = setOf(HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_AVG),
-                        timeRangeFilter = TimeRangeFilter.between(
-                            startDate.atStartOfDay(),
-                            today.plusDays(1).atStartOfDay()
-                        ),
-                        timeRangeSlicer = Period.ofDays(1),
-                        dataOriginFilter = emptySet()
-                    )
-                ).associateBy { it.startTime.toLocalDate() }
-            }.onFailure { Log.w(TAG, "readDailyVitalsHistory HR aggregate failed", it) }.getOrDefault(emptyMap())
-
             for (d in missingRhrDates) {
                 val prevEveCutoff = d.minusDays(1).atTime(22, 0).atZone(zone).toInstant()
                 val prevEveSamples = hrSamplesByDate[d.minusDays(1)].orEmpty()
@@ -731,11 +751,21 @@ class HealthConnectDataSource @Inject constructor(
         (0 until effectiveDays).map { offset ->
             val d = startDate.plusDays(offset.toLong())
             val act = activityByDate[d]
+            val dayHrBpms = hrSamplesByDate[d].orEmpty().map { it.second }.filter { it in 35..220 }
+            val dayHrAgg = hrBucketsByDate[d]?.result
+            val dayHrAvg = dayHrBpms.takeIf { it.isNotEmpty() }?.average()?.toInt()
+                ?: dayHrAgg?.get(HeartRateRecord.BPM_AVG)?.toInt()
+            val dayHrMin = dayHrBpms.minOrNull() ?: dayHrAgg?.get(HeartRateRecord.BPM_MIN)?.toInt()
+            val dayHrMax = dayHrBpms.maxOrNull() ?: dayHrAgg?.get(HeartRateRecord.BPM_MAX)?.toInt()
+
             HcDailyVitals(
                 date = d,
                 sleepMinutes = sleepByDate[d]?.coerceAtMost(1440),
                 restingHr = rhrByDate[d]?.let { list -> list.average().toInt() },
                 isRestingHrEstimated = d in estimatedDates,
+                dailyHrAvg = dayHrAvg,
+                dailyHrMin = dayHrMin,
+                dailyHrMax = dayHrMax,
                 spo2Avg = spo2ByDate[d]?.let { list -> list.average() },
                 wristTempDeltaC = tempDeltaByDate[d]?.let { list -> list.average() },
                 steps = act?.steps?.toInt()?.takeIf { it > 0 },
@@ -840,6 +870,321 @@ class HealthConnectDataSource @Inject constructor(
                 steps = agg?.get(StepsRecord.COUNT_TOTAL)?.takeIf { it > 0L }
             )
         }
+    }
+
+    @OptIn(ExperimentalMindfulnessSessionApi::class)
+    override fun auditReadPermissions(): Set<String> = requiredCorePermissions() + setOf(
+        HealthPermission.getReadPermission(RespiratoryRateRecord::class),
+        HealthPermission.getReadPermission(Vo2MaxRecord::class),
+        HealthPermission.getReadPermission(FloorsClimbedRecord::class),
+        HealthPermission.getReadPermission(ElevationGainedRecord::class),
+        HealthPermission.getReadPermission(SpeedRecord::class),
+        HealthPermission.getReadPermission(HydrationRecord::class),
+        HealthPermission.getReadPermission(NutritionRecord::class),
+        HealthPermission.getReadPermission(BloodPressureRecord::class),
+        HealthPermission.getReadPermission(BloodGlucoseRecord::class),
+        HealthPermission.getReadPermission(BodyFatRecord::class),
+        HealthPermission.getReadPermission(LeanBodyMassRecord::class),
+        HealthPermission.getReadPermission(BoneMassRecord::class),
+        HealthPermission.getReadPermission(BodyWaterMassRecord::class),
+        HealthPermission.getReadPermission(BasalMetabolicRateRecord::class),
+        HealthPermission.getReadPermission(HeightRecord::class),
+        HealthPermission.getReadPermission(PowerRecord::class),
+        HealthPermission.getReadPermission(MindfulnessSessionRecord::class)
+    )
+
+    @OptIn(ExperimentalMindfulnessSessionApi::class)
+    override suspend fun runFullHealthConnectAudit(days: Int): HcAuditReport = withContext(Dispatchers.IO) {
+        val now = Instant.now()
+        val client = clientOrNull() ?: return@withContext HcAuditReport(now, days, false, 0, emptyList())
+        val granted = runCatching { client.permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
+        val hasHistory = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted
+        val safeDays = days.coerceIn(1, 90)
+        val effectiveDays = if (hasHistory) safeDays else minOf(safeDays, 29)
+        val start = now.minus(Duration.ofDays(effectiveDays.toLong()))
+
+        suspend fun <T : Record> probe(
+            label: String,
+            perm: String,
+            klass: KClass<T>,
+            sampleCounter: (List<T>) -> Int = { it.size },
+            timeOf: (T) -> Instant?,
+            previewOf: (List<T>) -> String?
+        ): HcAuditItem {
+            if (perm !in granted) {
+                return HcAuditItem(label, granted = false, recordCount = 0, sampleCount = 0, origins = emptyList(), latestTimestamp = null, preview = null)
+            }
+            val recs = runCatching {
+                readPaged(client, klass, start, now, emptySet())
+                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            }.getOrDefault(emptyList())
+            val origins = recs.map { it.metadata.dataOrigin.packageName }.distinct().sorted()
+            val latest = recs.mapNotNull(timeOf).maxOrNull()
+            val prev = if (recs.isNotEmpty()) runCatching { previewOf(recs) }.getOrNull() else null
+            return HcAuditItem(
+                recordType = label,
+                granted = true,
+                recordCount = recs.size,
+                sampleCount = sampleCounter(recs),
+                origins = origins,
+                latestTimestamp = latest,
+                preview = prev
+            )
+        }
+
+        val items = listOf(
+            probe(
+                label = "ExerciseSessionRecord",
+                perm = HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+                klass = ExerciseSessionRecord::class,
+                timeOf = { it.endTime },
+                previewOf = { recs ->
+                    val types = recs.groupingBy { exerciseTypeLabel(it.exerciseType) }.eachCount()
+                        .entries.sortedByDescending { it.value }.take(4)
+                        .joinToString(", ") { "${it.key}×${it.value}" }
+                    types
+                }
+            ),
+            probe(
+                label = "HeartRateRecord",
+                perm = HealthPermission.getReadPermission(HeartRateRecord::class),
+                klass = HeartRateRecord::class,
+                sampleCounter = { recs -> recs.sumOf { it.samples.size } },
+                timeOf = { r -> r.samples.maxOfOrNull { it.time } ?: r.endTime },
+                previewOf = { recs ->
+                    val latest = recs.flatMap { it.samples }.maxByOrNull { it.time }
+                    latest?.let { "latest=${it.beatsPerMinute} bpm" }
+                }
+            ),
+            probe(
+                label = "RestingHeartRateRecord",
+                perm = HealthPermission.getReadPermission(RestingHeartRateRecord::class),
+                klass = RestingHeartRateRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { "latest=${it.beatsPerMinute} bpm" } }
+            ),
+            probe(
+                label = "SleepSessionRecord",
+                perm = HealthPermission.getReadPermission(SleepSessionRecord::class),
+                klass = SleepSessionRecord::class,
+                sampleCounter = { recs -> recs.sumOf { it.stages.size.coerceAtLeast(1) } },
+                timeOf = { it.endTime },
+                previewOf = { recs ->
+                    val stages = recs.flatMap { it.stages }
+                    val deepMin = stages.filter { it.stage == SleepSessionRecord.STAGE_TYPE_DEEP }
+                        .sumOf { Duration.between(it.startTime, it.endTime).toMinutes() }
+                    val remMin = stages.filter { it.stage == SleepSessionRecord.STAGE_TYPE_REM }
+                        .sumOf { Duration.between(it.startTime, it.endTime).toMinutes() }
+                    val lightMin = stages.filter { it.stage == SleepSessionRecord.STAGE_TYPE_LIGHT }
+                        .sumOf { Duration.between(it.startTime, it.endTime).toMinutes() }
+                    "stages=${stages.size} (deep=${deepMin}m, rem=${remMin}m, light=${lightMin}m)"
+                }
+            ),
+            probe(
+                label = "OxygenSaturationRecord",
+                perm = HealthPermission.getReadPermission(OxygenSaturationRecord::class),
+                klass = OxygenSaturationRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { String.format(Locale.US, "latest=%.1f%%", it.percentage.value) } }
+            ),
+            probe(
+                label = "StepsRecord",
+                perm = HealthPermission.getReadPermission(StepsRecord::class),
+                klass = StepsRecord::class,
+                timeOf = { it.endTime },
+                previewOf = { recs -> "sum=${recs.sumOf { it.count }}" }
+            ),
+            probe(
+                label = "StepsCadenceRecord",
+                perm = HealthPermission.getReadPermission(StepsRecord::class),
+                klass = StepsCadenceRecord::class,
+                sampleCounter = { recs -> recs.sumOf { it.samples.size } },
+                timeOf = { it.endTime },
+                previewOf = { recs -> "samples=${recs.sumOf { it.samples.size }}" }
+            ),
+            probe(
+                label = "DistanceRecord",
+                perm = HealthPermission.getReadPermission(DistanceRecord::class),
+                klass = DistanceRecord::class,
+                timeOf = { it.endTime },
+                previewOf = { recs -> String.format(Locale.US, "total=%.1f km", recs.sumOf { it.distance.inKilometers }) }
+            ),
+            probe(
+                label = "ActiveCaloriesBurnedRecord",
+                perm = HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+                klass = ActiveCaloriesBurnedRecord::class,
+                timeOf = { it.endTime },
+                previewOf = { recs -> "total=${recs.sumOf { it.energy.inKilocalories }.toInt()} kcal" }
+            ),
+            probe(
+                label = "TotalCaloriesBurnedRecord",
+                perm = HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
+                klass = TotalCaloriesBurnedRecord::class,
+                timeOf = { it.endTime },
+                previewOf = { recs -> "total=${recs.sumOf { it.energy.inKilocalories }.toInt()} kcal" }
+            ),
+            probe(
+                label = "SpeedRecord",
+                perm = HealthPermission.getReadPermission(SpeedRecord::class),
+                klass = SpeedRecord::class,
+                sampleCounter = { recs -> recs.sumOf { it.samples.size } },
+                timeOf = { it.endTime },
+                previewOf = { recs -> "samples=${recs.sumOf { it.samples.size }}" }
+            ),
+            probe(
+                label = "CyclingPedalingCadenceRecord",
+                perm = HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+                klass = CyclingPedalingCadenceRecord::class,
+                sampleCounter = { recs -> recs.sumOf { it.samples.size } },
+                timeOf = { it.endTime },
+                previewOf = { recs -> "samples=${recs.sumOf { it.samples.size }}" }
+            ),
+            probe(
+                label = "PowerRecord",
+                perm = HealthPermission.getReadPermission(PowerRecord::class),
+                klass = PowerRecord::class,
+                sampleCounter = { recs -> recs.sumOf { it.samples.size } },
+                timeOf = { it.endTime },
+                previewOf = { recs -> "samples=${recs.sumOf { it.samples.size }}" }
+            ),
+            probe(
+                label = "ElevationGainedRecord",
+                perm = HealthPermission.getReadPermission(ElevationGainedRecord::class),
+                klass = ElevationGainedRecord::class,
+                timeOf = { it.endTime },
+                previewOf = { recs -> String.format(Locale.US, "total=%.0f m", recs.sumOf { it.elevation.inMeters }) }
+            ),
+            probe(
+                label = "FloorsClimbedRecord",
+                perm = HealthPermission.getReadPermission(FloorsClimbedRecord::class),
+                klass = FloorsClimbedRecord::class,
+                timeOf = { it.endTime },
+                previewOf = { recs -> String.format(Locale.US, "total=%.0f", recs.sumOf { it.floors }) }
+            ),
+            probe(
+                label = "SkinTemperatureRecord",
+                perm = HealthPermission.getReadPermission(SkinTemperatureRecord::class),
+                klass = SkinTemperatureRecord::class,
+                sampleCounter = { recs -> recs.sumOf { it.deltas.size } },
+                timeOf = { it.endTime },
+                previewOf = { recs -> "deltas=${recs.sumOf { it.deltas.size }}" }
+            ),
+            probe(
+                label = "BodyTemperatureRecord",
+                perm = HealthPermission.getReadPermission(BodyTemperatureRecord::class),
+                klass = BodyTemperatureRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { String.format(Locale.US, "latest=%.1f°C", it.temperature.inCelsius) } }
+            ),
+            probe(
+                label = "RespiratoryRateRecord",
+                perm = HealthPermission.getReadPermission(RespiratoryRateRecord::class),
+                klass = RespiratoryRateRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { String.format(Locale.US, "latest=%.1f br/min", it.rate) } }
+            ),
+            probe(
+                label = "Vo2MaxRecord",
+                perm = HealthPermission.getReadPermission(Vo2MaxRecord::class),
+                klass = Vo2MaxRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { String.format(Locale.US, "latest=%.1f", it.vo2MillilitersPerMinuteKilogram) } }
+            ),
+            probe(
+                label = "BloodPressureRecord",
+                perm = HealthPermission.getReadPermission(BloodPressureRecord::class),
+                klass = BloodPressureRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { "${it.systolic.inMillimetersOfMercury.toInt()}/${it.diastolic.inMillimetersOfMercury.toInt()}" } }
+            ),
+            probe(
+                label = "BloodGlucoseRecord",
+                perm = HealthPermission.getReadPermission(BloodGlucoseRecord::class),
+                klass = BloodGlucoseRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { String.format(Locale.US, "latest=%.1f mmol/L", it.level.inMillimolesPerLiter) } }
+            ),
+            probe(
+                label = "HydrationRecord",
+                perm = HealthPermission.getReadPermission(HydrationRecord::class),
+                klass = HydrationRecord::class,
+                timeOf = { it.endTime },
+                previewOf = { recs -> "total=${recs.sumOf { it.volume.inMilliliters }.toInt()} ml" }
+            ),
+            probe(
+                label = "NutritionRecord",
+                perm = HealthPermission.getReadPermission(NutritionRecord::class),
+                klass = NutritionRecord::class,
+                timeOf = { it.endTime },
+                previewOf = { recs -> "${recs.size} meals" }
+            ),
+            probe(
+                label = "WeightRecord",
+                perm = HealthPermission.getReadPermission(WeightRecord::class),
+                klass = WeightRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { String.format(Locale.US, "latest=%.1f kg", it.weight.inKilograms) } }
+            ),
+            probe(
+                label = "BodyFatRecord",
+                perm = HealthPermission.getReadPermission(BodyFatRecord::class),
+                klass = BodyFatRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { String.format(Locale.US, "latest=%.1f%%", it.percentage.value) } }
+            ),
+            probe(
+                label = "LeanBodyMassRecord",
+                perm = HealthPermission.getReadPermission(LeanBodyMassRecord::class),
+                klass = LeanBodyMassRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { String.format(Locale.US, "latest=%.1f kg", it.mass.inKilograms) } }
+            ),
+            probe(
+                label = "BoneMassRecord",
+                perm = HealthPermission.getReadPermission(BoneMassRecord::class),
+                klass = BoneMassRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { String.format(Locale.US, "latest=%.2f kg", it.mass.inKilograms) } }
+            ),
+            probe(
+                label = "BodyWaterMassRecord",
+                perm = HealthPermission.getReadPermission(BodyWaterMassRecord::class),
+                klass = BodyWaterMassRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { String.format(Locale.US, "latest=%.1f kg", it.mass.inKilograms) } }
+            ),
+            probe(
+                label = "BasalMetabolicRateRecord",
+                perm = HealthPermission.getReadPermission(BasalMetabolicRateRecord::class),
+                klass = BasalMetabolicRateRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { "${it.basalMetabolicRate.inKilocaloriesPerDay.toInt()} kcal/d" } }
+            ),
+            probe(
+                label = "HeightRecord",
+                perm = HealthPermission.getReadPermission(HeightRecord::class),
+                klass = HeightRecord::class,
+                timeOf = { it.time },
+                previewOf = { recs -> recs.maxByOrNull { it.time }?.let { String.format(Locale.US, "%.2f m", it.height.inMeters) } }
+            ),
+            probe(
+                label = "MindfulnessSessionRecord",
+                perm = HealthPermission.getReadPermission(MindfulnessSessionRecord::class),
+                klass = MindfulnessSessionRecord::class,
+                timeOf = { it.endTime },
+                previewOf = { recs -> "${recs.size} sessions" }
+            )
+        )
+
+        val report = HcAuditReport(
+            generatedAt = now,
+            daysScanned = effectiveDays,
+            historyGranted = hasHistory,
+            grantedPermissionsCount = granted.size,
+            items = items
+        )
+        Log.i("HC_AUDIT", report.toShareableText(false))
+        report
     }
 
     private suspend fun <T : Record> readPaged(

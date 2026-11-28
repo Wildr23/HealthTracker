@@ -105,8 +105,10 @@ object PrEngine {
         exerciseType: ExerciseType,
         sessions: List<ExerciseSessionInput>,
         formula: OneRmFormula = OneRmFormula.EPLEY,
-        maxRepsFilter: Int = 12,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        maxRepsFilter: Int = OneRmEngine.MAX_REPS,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        bodyWeightKg: Double = 0.0,
+        bodyWeightForDate: ((LocalDate) -> Double)? = null
     ): ExercisePrAnalysis {
         if (sessions.isEmpty()) {
             return ExercisePrAnalysis(
@@ -140,6 +142,7 @@ object PrEngine {
 
         sorted.forEachIndexed { idx, session ->
             val date = session.startedAt.atZone(zoneId).toLocalDate()
+            val sessionBw = (bodyWeightForDate?.invoke(date) ?: bodyWeightKg).coerceAtLeast(0.0)
             if (idx > 0) {
                 val prevDate = points.last().date
                 val gapDays = ChronoUnit.DAYS.between(prevDate, date)
@@ -167,7 +170,14 @@ object PrEngine {
                 val w = s.weightKg
                 val r = s.reps
                 when {
-                    exerciseType == ExerciseType.BODYWEIGHT && r != null -> "${r}"
+                    exerciseType == ExerciseType.BODYWEIGHT && r != null -> {
+                        val extra = (w ?: 0.0).coerceAtLeast(0.0)
+                        when {
+                            sessionBw > 0.0 && extra > 0.0 -> "${formatKg(sessionBw)}+${formatKg(extra)}×$r"
+                            sessionBw > 0.0 -> "${formatKg(sessionBw)}×$r"
+                            else -> "$r"
+                        }
+                    }
                     w != null && r != null -> "${formatKg(w)}×$r"
                     s.durationSec != null -> "${s.durationSec}s"
                     else -> "-"
@@ -179,17 +189,22 @@ object PrEngine {
                 if (reps <= 0) continue
                 sessionMaxReps = maxOf(sessionMaxReps ?: 0, reps)
 
+                if (exerciseType == ExerciseType.CARDIO) continue
+
                 if (exerciseType == ExerciseType.BODYWEIGHT) {
                     if (reps > runningMaxRepsOverall) {
+                        val hadPriorReps = runningMaxRepsOverall > 0
                         runningMaxRepsOverall = reps
                         maxRepsOverallDate = date
-                        badges += PrType.MAX_REPS_AT_WEIGHT
+                        if (sessionBw <= 0.0 && hadPriorReps) {
+                            badges += PrType.MAX_REPS_AT_WEIGHT
+                        } else if (sessionBw <= 0.0) {
+                            badges += PrType.MAX_REPS_AT_WEIGHT
+                        }
                     }
-                    continue
                 }
 
-                if (exerciseType != ExerciseType.WEIGHTED) continue
-                val w = s.weightKg ?: continue
+                val w = EffectiveLoadCalculator.effectiveWeightKg(exerciseType, s.weightKg, sessionBw)
                 if (w <= 0.0) continue
 
                 val setVol = w * reps
@@ -328,36 +343,48 @@ object PrEngine {
         setType: SetType,
         priorSessions: List<ExerciseSessionInput>,
         currentSessionWeightVolume: Double,
-        formula: OneRmFormula = OneRmFormula.EPLEY
+        formula: OneRmFormula = OneRmFormula.EPLEY,
+        bodyWeightKg: Double = 0.0
     ): List<LivePrHit> {
-        if (setType == SetType.WARMUP || reps == null || reps <= 0) return emptyList()
-        val history = analyzeExerciseHistory(exerciseType, priorSessions, formula)
+        if (setType == SetType.WARMUP || reps == null || reps <= 0 || exerciseType == ExerciseType.CARDIO) {
+            return emptyList()
+        }
+        val history = analyzeExerciseHistory(
+            exerciseType = exerciseType,
+            sessions = priorSessions,
+            formula = formula,
+            bodyWeightKg = bodyWeightKg
+        )
         val recs = history.records
         val hits = mutableListOf<LivePrHit>()
 
-        if (exerciseType == ExerciseType.BODYWEIGHT) {
-            val prev = recs.maxRepsOverall ?: 0
-            if (reps > prev) {
-                hits += LivePrHit(PrType.MAX_REPS_AT_WEIGHT, reps.toDouble(), prev.takeIf { it > 0 }?.toDouble())
+        val effWeight = EffectiveLoadCalculator.effectiveWeightKg(exerciseType, weightKg, bodyWeightKg)
+        if (effWeight <= 0.0) {
+            if (exerciseType == ExerciseType.BODYWEIGHT) {
+                val prev = recs.maxRepsOverall ?: 0
+                if (reps > prev) {
+                    hits += LivePrHit(PrType.MAX_REPS_AT_WEIGHT, reps.toDouble(), prev.takeIf { it > 0 }?.toDouble())
+                }
             }
             return hits
         }
 
-        if (exerciseType != ExerciseType.WEIGHTED || weightKg == null || weightKg <= 0.0) return emptyList()
-
-        if (reps <= 12) {
-            val newE1rm = OneRmEngine.calculate(weightKg, reps, formula, rpe)?.e1rmKg
+        if (reps <= OneRmEngine.MAX_REPS) {
+            val newE1rm = OneRmEngine.calculate(effWeight, reps, formula, rpe)?.e1rmKg
             val prevE1rm = recs.bestE1rmKg ?: 0.0
             if (newE1rm != null && newE1rm > prevE1rm) {
                 hits += LivePrHit(PrType.BEST_E1RM, newE1rm, recs.bestE1rmKg)
             }
         }
 
-        if (weightKg > (recs.maxWeightKg ?: 0.0)) {
-            hits += LivePrHit(PrType.MAX_WEIGHT, weightKg, recs.maxWeightKg)
+        if (effWeight > (recs.maxWeightKg ?: 0.0)) {
+            hits += LivePrHit(PrType.MAX_WEIGHT, effWeight, recs.maxWeightKg)
+        } else if (exerciseType == ExerciseType.BODYWEIGHT && reps > (recs.maxRepsOverall ?: 0)) {
+            val prev = recs.maxRepsOverall ?: 0
+            hits += LivePrHit(PrType.MAX_REPS_AT_WEIGHT, reps.toDouble(), prev.takeIf { it > 0 }?.toDouble())
         }
 
-        val setVol = weightKg * reps
+        val setVol = effWeight * reps
         if (setVol > (recs.maxSetVolumeKg ?: 0.0)) {
             hits += LivePrHit(PrType.MAX_SET_VOLUME, setVol, recs.maxSetVolumeKg)
         }

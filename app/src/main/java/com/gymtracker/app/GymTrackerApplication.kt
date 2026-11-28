@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.gymtracker.app.data.scale.XiaomiScaleBleController
+import com.gymtracker.app.widget.WidgetRefresher
 import com.gymtracker.app.work.CloudSyncWorker
 import com.gymtracker.app.work.ScaleScanWatchdogWorker
 import com.gymtracker.app.work.StackReminderScheduler
@@ -35,6 +36,7 @@ class GymTrackerApplication : Application(), Configuration.Provider {
         appScope.launch {
             xiaomiScaleBleController.syncBackgroundScan()
             stackReminderScheduler.rescheduleAll()
+            WidgetRefresher.refreshAll(this@GymTrackerApplication)
         }
     }
 

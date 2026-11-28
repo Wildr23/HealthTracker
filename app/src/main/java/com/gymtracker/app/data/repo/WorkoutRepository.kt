@@ -14,10 +14,13 @@ import com.gymtracker.app.data.db.WorkoutEntity
 import com.gymtracker.app.data.db.WorkoutExerciseEntity
 import com.gymtracker.app.data.db.WorkoutFull
 import com.gymtracker.app.data.db.WorkoutSetEntity
+import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.ExerciseSessionInput
 import com.gymtracker.app.domain.LivePrHit
 import com.gymtracker.app.domain.PrEngine
 import com.gymtracker.app.domain.PrSetInput
+import com.gymtracker.app.widget.WidgetRefresher
+import com.gymtracker.app.work.CloudSyncWorker
 import com.gymtracker.app.work.MergeWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -246,7 +249,8 @@ class WorkoutRepository @Inject constructor(
         weightKg: Double?,
         reps: Int?,
         rpe: Float?,
-        setType: SetType
+        setType: SetType,
+        bodyWeightKg: Double = 0.0
     ): List<LivePrHit> = withContext(Dispatchers.IO) {
         val now = Instant.now()
         val completing = set.completedAt == null
@@ -265,12 +269,20 @@ class WorkoutRepository @Inject constructor(
         if (!completing) return@withContext emptyList()
 
         val exercise = database.exerciseDao().getById(exerciseId) ?: return@withContext emptyList()
+        val effectiveBw = if (bodyWeightKg > 0.0) {
+            bodyWeightKg
+        } else {
+            database.bodyWeightDao().getLatestValid()?.kg ?: 105.0
+        }
         val fullWorkout = database.workoutDao().getWorkoutFullOnce(workoutId)
         val currentSessionVol = fullWorkout?.exercises
             ?.firstOrNull { it.workoutExercise.id == workoutExerciseId }
             ?.sets
             ?.filter { it.setType != SetType.WARMUP && it.completedAt != null }
-            ?.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
+            ?.sumOf {
+                EffectiveLoadCalculator.effectiveWeightKg(exercise.type, it.weightKg, effectiveBw) *
+                    (it.reps ?: 0)
+            }
             ?: 0.0
 
         val priorCompleted = database.workoutDao().getCompletedWorkoutsOnceForExercise(exerciseId)
@@ -281,7 +293,8 @@ class WorkoutRepository @Inject constructor(
             rpe = rpe,
             setType = setType,
             priorSessions = priorCompleted,
-            currentSessionWeightVolume = currentSessionVol
+            currentSessionWeightVolume = currentSessionVol,
+            bodyWeightKg = effectiveBw
         )
     }
 
@@ -300,37 +313,47 @@ class WorkoutRepository @Inject constructor(
         }
 
         database.withTransaction {
-            var nextExOrder = 0
+            val activePairs = mutableListOf<Pair<com.gymtracker.app.data.db.WorkoutExerciseWithSets, List<WorkoutSetEntity>>>()
             for (ex in full.exercises.sortedBy { it.workoutExercise.orderIndex }) {
                 val uncompleted = ex.sets.filter { it.completedAt == null }
                 uncompleted.forEach { database.workoutDao().deleteWorkoutSetById(it.id) }
                 val completedSets = ex.sets
                     .filter { it.deletedAt == null && it.completedAt != null }
-                    .sortedBy { it.setIndex }
+                    .sortedWith(compareBy<WorkoutSetEntity>({ it.completedAt }, { it.setIndex }))
                 if (completedSets.isEmpty()) {
                     database.workoutDao().deleteWorkoutExerciseById(ex.workoutExercise.id)
                 } else {
-                    if (ex.workoutExercise.orderIndex != nextExOrder) {
-                        database.workoutDao().updateWorkoutExercise(
-                            ex.workoutExercise.copy(
-                                orderIndex = nextExOrder,
+                    activePairs += ex to completedSets
+                }
+            }
+
+            // Record actual chronological execution order (earliest completed set per exercise)
+            val chronological = activePairs.sortedWith(
+                compareBy<Pair<com.gymtracker.app.data.db.WorkoutExerciseWithSets, List<WorkoutSetEntity>>>(
+                    { (_, sets) -> sets.minOf { it.completedAt!! } },
+                    { (ex, _) -> ex.workoutExercise.orderIndex }
+                )
+            )
+            chronological.forEachIndexed { nextExOrder, (ex, completedSets) ->
+                if (ex.workoutExercise.orderIndex != nextExOrder) {
+                    database.workoutDao().updateWorkoutExercise(
+                        ex.workoutExercise.copy(
+                            orderIndex = nextExOrder,
+                            updatedAt = now,
+                            syncState = SyncState.PENDING_UPLOAD
+                        )
+                    )
+                }
+                completedSets.forEachIndexed { idx, s ->
+                    if (s.setIndex != idx) {
+                        database.workoutDao().updateWorkoutSet(
+                            s.copy(
+                                setIndex = idx,
                                 updatedAt = now,
                                 syncState = SyncState.PENDING_UPLOAD
                             )
                         )
                     }
-                    completedSets.forEachIndexed { idx, s ->
-                        if (s.setIndex != idx) {
-                            database.workoutDao().updateWorkoutSet(
-                                s.copy(
-                                    setIndex = idx,
-                                    updatedAt = now,
-                                    syncState = SyncState.PENDING_UPLOAD
-                                )
-                            )
-                        }
-                    }
-                    nextExOrder++
                 }
             }
             database.workoutDao().updateWorkout(
@@ -349,6 +372,8 @@ class WorkoutRepository @Inject constructor(
         if (hasAnyCompleted) {
             MergeWorker.enqueueForWorkout(context, workoutId, initialDelayMinutes = 2)
         }
+        WidgetRefresher.refreshAll(context)
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
         workoutId
     }
 

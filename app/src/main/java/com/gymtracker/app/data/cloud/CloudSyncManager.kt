@@ -28,6 +28,8 @@ import com.gymtracker.app.data.db.MedicalCaseStatus
 import com.gymtracker.app.data.db.MedicalPrescriptionEntity
 import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.OneRmFormula
+import com.gymtracker.app.data.db.PeriodicReportEntity
+import com.gymtracker.app.data.db.ReportPeriodType
 import com.gymtracker.app.data.db.RoutineDayEntity
 import com.gymtracker.app.data.db.RoutineDayExerciseEntity
 import com.gymtracker.app.data.db.RoutineEntity
@@ -142,9 +144,17 @@ class CloudSyncManager @Inject constructor(
         prefsRepo.clearSupabaseSession()
     }
 
-    suspend fun syncNow(): CloudSyncSummary = withContext(Dispatchers.IO) {
+    suspend fun syncNow(): CloudSyncSummary = syncInternal(incrementalOnly = false)
+
+    suspend fun syncIncremental(): CloudSyncSummary = syncInternal(incrementalOnly = true)
+
+    private suspend fun syncInternal(incrementalOnly: Boolean): CloudSyncSummary = withContext(Dispatchers.IO) {
         val auth = ensureValidSession()
         seeder.ensureSeeded()
+        val syncCutoff = Instant.now()
+        val prefsSnapshot = prefsRepo.getOnce()
+        val lastSyncSec = prefsSnapshot.supabaseLastSyncEpochSec
+        fun shouldUpload(state: SyncState): Boolean = !incrementalOnly || state != SyncState.SYNCED
 
         val exDao = database.exerciseDao()
         val routineDao = database.routineDao()
@@ -152,32 +162,34 @@ class CloudSyncManager @Inject constructor(
         val metricsDao = database.metricsDao()
         val bwDao = database.bodyWeightDao()
 
-        // Unify local seeded exercise remoteIds with any already existing cloud exercises by slug
-        val remoteExercises = http.selectAllRows(
-            baseUrl = auth.url,
-            publishableKey = auth.key,
-            accessToken = auth.accessToken,
-            table = "exercises",
-            select = "remote_id,slug"
-        )
-        val cloudRemoteIdBySlug = remoteExercises.mapNotNull { row ->
-            val slug = row.str("slug") ?: return@mapNotNull null
-            val rid = row.str("remote_id") ?: return@mapNotNull null
-            slug to rid
-        }.toMap()
-
         var localExercises = exDao.getAllOnce()
-        for (ex in localExercises) {
-            val cloudRid = cloudRemoteIdBySlug[ex.slug]
-            if (cloudRid != null && cloudRid != ex.remoteId) {
-                exDao.update(ex.copy(remoteId = cloudRid))
+        if (!incrementalOnly || localExercises.any { shouldUpload(it.syncState) }) {
+            // Unify local seeded exercise remoteIds with any already existing cloud exercises by slug
+            val remoteExercises = http.selectAllRows(
+                baseUrl = auth.url,
+                publishableKey = auth.key,
+                accessToken = auth.accessToken,
+                table = "exercises",
+                select = "remote_id,slug"
+            )
+            val cloudRemoteIdBySlug = remoteExercises.mapNotNull { row ->
+                val slug = row.str("slug") ?: return@mapNotNull null
+                val rid = row.str("remote_id") ?: return@mapNotNull null
+                slug to rid
+            }.toMap()
+
+            for (ex in localExercises) {
+                val cloudRid = cloudRemoteIdBySlug[ex.slug]
+                if (cloudRid != null && cloudRid != ex.remoteId) {
+                    exDao.update(ex.copy(remoteId = cloudRid))
+                }
             }
+            localExercises = exDao.getAllOnce()
         }
-        localExercises = exDao.getAllOnce()
         val exById = localExercises.associateBy { it.id }
 
         // 1. Exercises
-        uploadBatched(auth, "exercises", "remote_id", localExercises.map { ex ->
+        uploadBatched(auth, "exercises", "remote_id", localExercises.filter { shouldUpload(it.syncState) }.map { ex ->
             buildJsonObject {
                 put("remote_id", ex.remoteId)
                 put("user_id", auth.userId)
@@ -199,7 +211,7 @@ class CloudSyncManager @Inject constructor(
         // 2. Routines, Days, DayExercises
         val routines = routineDao.getAllRoutinesOnce()
         val routineById = routines.associateBy { it.id }
-        uploadBatched(auth, "routines", "remote_id", routines.map { r ->
+        uploadBatched(auth, "routines", "remote_id", routines.filter { shouldUpload(it.syncState) }.map { r ->
             buildJsonObject {
                 put("remote_id", r.remoteId)
                 put("user_id", auth.userId)
@@ -213,7 +225,7 @@ class CloudSyncManager @Inject constructor(
 
         val days = routineDao.getAllDaysOnce()
         val dayById = days.associateBy { it.id }
-        uploadBatched(auth, "routine_days", "remote_id", days.mapNotNull { d ->
+        uploadBatched(auth, "routine_days", "remote_id", days.filter { shouldUpload(it.syncState) }.mapNotNull { d ->
             val parent = routineById[d.routineId] ?: return@mapNotNull null
             buildJsonObject {
                 put("remote_id", d.remoteId)
@@ -228,7 +240,7 @@ class CloudSyncManager @Inject constructor(
         })
 
         val dayExercises = routineDao.getAllDayExercisesOnce()
-        uploadBatched(auth, "routine_day_exercises", "remote_id", dayExercises.mapNotNull { de ->
+        uploadBatched(auth, "routine_day_exercises", "remote_id", dayExercises.filter { shouldUpload(it.syncState) }.mapNotNull { de ->
             val parentDay = dayById[de.routineDayId] ?: return@mapNotNull null
             val ex = exById[de.exerciseId] ?: return@mapNotNull null
             buildJsonObject {
@@ -248,10 +260,11 @@ class CloudSyncManager @Inject constructor(
 
         // 3. Workouts, WorkoutExercises, WorkoutSets, Compressed HR Streams
         val workouts = workoutDao.getAllWorkoutsOnce().filter { !it.isInProgress }
+        val pendingWorkouts = workouts.filter { shouldUpload(it.syncState) }
         val workoutById = workouts.associateBy { it.id }
         val metricsByWorkout = metricsDao.getAllWorkoutMetricsOnce().associateBy { it.workoutId }
 
-        uploadBatched(auth, "workouts", "remote_id", workouts.map { w ->
+        uploadBatched(auth, "workouts", "remote_id", pendingWorkouts.map { w ->
             val wm = metricsByWorkout[w.id]
             buildJsonObject {
                 put("remote_id", w.remoteId)
@@ -283,7 +296,7 @@ class CloudSyncManager @Inject constructor(
         val workoutExercises = workoutDao.getAllWorkoutExercisesOnce()
             .filter { workoutById.containsKey(it.workoutId) }
         val weById = workoutExercises.associateBy { it.id }
-        uploadBatched(auth, "workout_exercises", "remote_id", workoutExercises.mapNotNull { we ->
+        uploadBatched(auth, "workout_exercises", "remote_id", workoutExercises.filter { shouldUpload(it.syncState) }.mapNotNull { we ->
             val parentWorkout = workoutById[we.workoutId] ?: return@mapNotNull null
             val ex = exById[we.exerciseId] ?: return@mapNotNull null
             buildJsonObject {
@@ -301,7 +314,8 @@ class CloudSyncManager @Inject constructor(
 
         val workoutSets = workoutDao.getAllWorkoutSetsOnce()
             .filter { weById.containsKey(it.workoutExerciseId) }
-        uploadBatched(auth, "workout_sets", "remote_id", workoutSets.mapNotNull { s ->
+        val pendingWorkoutSets = workoutSets.filter { shouldUpload(it.syncState) }
+        uploadBatched(auth, "workout_sets", "remote_id", pendingWorkoutSets.mapNotNull { s ->
             val parentWe = weById[s.workoutExerciseId] ?: return@mapNotNull null
             buildJsonObject {
                 put("remote_id", s.remoteId)
@@ -326,7 +340,7 @@ class CloudSyncManager @Inject constructor(
         // 4. Compressed HR & Calorie Streams
         val hrByWorkout = metricsDao.getAllHrSamplesOnce().groupBy { it.workoutId }
         val calByWorkout = metricsDao.getAllCalorieBucketsOnce().groupBy { it.workoutId }
-        val streamRows = workouts.mapNotNull { w ->
+        val streamRows = pendingWorkouts.mapNotNull { w ->
             val hrs = hrByWorkout[w.id].orEmpty()
             val cals = calByWorkout[w.id].orEmpty()
             if (hrs.isEmpty() && cals.isEmpty()) return@mapNotNull null
@@ -358,7 +372,7 @@ class CloudSyncManager @Inject constructor(
         uploadBatched(auth, "workout_hr_streams", "workout_remote_id", streamRows, chunkSize = 40)
 
         // 5. Body Weights & Xiaomi Scale Snapshots
-        val bodyWeights = bwDao.getAllAsc()
+        val bodyWeights = bwDao.getAllAsc().filter { shouldUpload(it.syncState) }
         uploadBatched(auth, "body_weights", "user_id,measured_date,source", bodyWeights.map { bw ->
             buildJsonObject {
                 put("remote_id", bw.remoteId)
@@ -382,7 +396,9 @@ class CloudSyncManager @Inject constructor(
             }
         })
 
-        val scaleSnapshots = scaleReadingsRepository.readingsByDate.first().values.toList()
+        val scaleSnapshots = scaleReadingsRepository.readingsByDate.first().values
+            .filter { !incrementalOnly || lastSyncSec <= 0L || it.capturedAtEpochSec >= lastSyncSec - 60L }
+            .toList()
         uploadBatched(auth, "scale_readings", "user_id,measured_date", scaleSnapshots.map { snap ->
             val stableUuid = UUID.nameUUIDFromBytes("scale_${snap.dateIso}".toByteArray()).toString()
             val capturedInstant = Instant.ofEpochSecond(snap.capturedAtEpochSec).toString()
@@ -413,6 +429,7 @@ class CloudSyncManager @Inject constructor(
 
         // 6. Watch Activities (non-gym sessions from Health Connect / OHealth)
         val watchSessions = watchActivityRepository.watchActivities.first()
+            .filter { !incrementalOnly || lastSyncSec <= 0L || it.endEpochSec >= lastSyncSec - 60L }
         uploadBatched(auth, "watch_activities", "user_id,hc_session_id", watchSessions.map { wa ->
             val stableUuid = UUID.nameUUIDFromBytes("watch_${wa.id}".toByteArray()).toString()
             buildJsonObject {
@@ -440,30 +457,33 @@ class CloudSyncManager @Inject constructor(
         val slugGoals = prefs.exerciseGoalsKg.mapNotNull { (exId, goal) ->
             exById[exId]?.slug?.let { it to goal }
         }.toMap()
-        val prefRow = buildJsonObject {
-            put("user_id", auth.userId)
-            put("height_cm", prefs.heightCm)
-            put("birth_year", prefs.birthYear)
-            put("is_male", prefs.isMale)
-            put("daily_step_goal", prefs.dailyStepGoal)
-            put("hr_max", prefs.hrMax)
-            put("preferred_formula", prefs.preferredFormula.name)
-            put("exercise_goals_json", buildJsonObject {
-                slugGoals.forEach { (slug, kg) -> put(slug, kg) }
-            })
-            put("injured_muscles_json", buildJsonObject {
-                prefs.injuredMuscles.forEach { (k, v) -> put(k, v) }
-            })
-            putNullableDouble("scale_min_weight_kg", prefs.scaleMinWeightKg)
-            putNullableDouble("scale_max_weight_kg", prefs.scaleMaxWeightKg)
-            put("updated_at", Instant.now().toString())
+        if (!incrementalOnly) {
+            val prefRow = buildJsonObject {
+                put("user_id", auth.userId)
+                put("height_cm", prefs.heightCm)
+                put("birth_year", prefs.birthYear)
+                put("is_male", prefs.isMale)
+                put("daily_step_goal", prefs.dailyStepGoal)
+                put("hr_max", prefs.hrMax)
+                put("preferred_formula", prefs.preferredFormula.name)
+                put("exercise_goals_json", buildJsonObject {
+                    slugGoals.forEach { (slug, kg) -> put(slug, kg) }
+                })
+                put("injured_muscles_json", buildJsonObject {
+                    prefs.injuredMuscles.forEach { (k, v) -> put(k, v) }
+                })
+                putNullableDouble("scale_min_weight_kg", prefs.scaleMinWeightKg)
+                putNullableDouble("scale_max_weight_kg", prefs.scaleMaxWeightKg)
+                put("updated_at", Instant.now().toString())
+            }
+            uploadBatched(auth, "user_preferences_sync", "user_id", listOf(prefRow))
         }
-        uploadBatched(auth, "user_preferences_sync", "user_id", listOf(prefRow))
 
         // 8. Stack Supplements, Schedules & Logs
         val suppDao = database.supplementDao()
-        val suppItems = suppDao.getAllItemsOnce()
-        val suppItemRemoteById = suppItems.associate { it.id to it.remoteId }
+        val suppItemsAll = suppDao.getAllItemsOnce()
+        val suppItems = suppItemsAll.filter { shouldUpload(it.syncState) }
+        val suppItemRemoteById = suppItemsAll.associate { it.id to it.remoteId }
         val workoutRemoteByIdMap = workouts.associate { it.id to it.remoteId }
 
         val suppItemPayloadWithEnd = suppItems.map { si ->
@@ -513,7 +533,7 @@ class CloudSyncManager @Inject constructor(
             })
         }
 
-        val suppSchedules = suppDao.getAllSchedulesOnce()
+        val suppSchedules = suppDao.getAllSchedulesOnce().filter { shouldUpload(it.syncState) }
         runCatching {
             uploadBatched(auth, "supplement_schedules", "remote_id", suppSchedules.mapNotNull { sc ->
                 val suppRid = suppItemRemoteById[sc.supplementId] ?: return@mapNotNull null
@@ -532,7 +552,7 @@ class CloudSyncManager @Inject constructor(
             })
         }
 
-        val suppLogs = suppDao.getAllLogsOnce()
+        val suppLogs = suppDao.getAllLogsOnce().filter { shouldUpload(it.syncState) }
         uploadBatched(auth, "supplement_logs", "remote_id", suppLogs.mapNotNull { sl ->
             val suppRid = suppItemRemoteById[sl.supplementId] ?: return@mapNotNull null
             val workoutRid = sl.linkedWorkoutId?.let { workoutRemoteByIdMap[it] }
@@ -555,7 +575,7 @@ class CloudSyncManager @Inject constructor(
             val labDao = database.labDao()
             val journalDao = database.healthJournalDao()
 
-            val vitalsRows = vitalsDao.getAllOnce()
+            val vitalsRows = vitalsDao.getAllOnce().filter { shouldUpload(it.syncState) }
             uploadBatched(auth, "daily_vitals", "user_id,vital_date", vitalsRows.map { v ->
                 buildJsonObject {
                     put("remote_id", v.remoteId)
@@ -576,8 +596,9 @@ class CloudSyncManager @Inject constructor(
                 }
             })
 
-            val labReports = labDao.getAllReportsOnce()
-            val reportRemoteById = labReports.associate { it.id to it.remoteId }
+            val allLabReports = labDao.getAllReportsOnce()
+            val reportRemoteById = allLabReports.associate { it.id to it.remoteId }
+            val labReports = allLabReports.filter { shouldUpload(it.syncState) }
             uploadBatched(auth, "lab_reports", "remote_id", labReports.map { r ->
                 buildJsonObject {
                     put("remote_id", r.remoteId)
@@ -591,7 +612,7 @@ class CloudSyncManager @Inject constructor(
                 }
             })
 
-            val labMarkers = labDao.getAllMarkersOnce()
+            val labMarkers = labDao.getAllMarkersOnce().filter { shouldUpload(it.syncState) }
             uploadBatched(auth, "lab_markers", "remote_id", labMarkers.mapNotNull { m ->
                 val reportRid = reportRemoteById[m.labReportId] ?: return@mapNotNull null
                 buildJsonObject {
@@ -611,7 +632,7 @@ class CloudSyncManager @Inject constructor(
                 }
             })
 
-            val events = journalDao.getAllEventsOnce()
+            val events = journalDao.getAllEventsOnce().filter { shouldUpload(it.syncState) }
             uploadBatched(auth, "health_events", "remote_id", events.map { ev ->
                 buildJsonObject {
                     put("remote_id", ev.remoteId)
@@ -629,7 +650,7 @@ class CloudSyncManager @Inject constructor(
                 }
             })
 
-            val painLogs = journalDao.getAllPainLogsOnce()
+            val painLogs = journalDao.getAllPainLogsOnce().filter { shouldUpload(it.syncState) }
             uploadBatched(auth, "body_pain_logs", "remote_id", painLogs.map { p ->
                 buildJsonObject {
                     put("remote_id", p.remoteId)
@@ -645,8 +666,9 @@ class CloudSyncManager @Inject constructor(
 
             // 10. EMR v1.6.5 tables
             val emrDao = database.medicalRecordDao()
-            val cases = emrDao.getAllCasesOnce()
-            val caseRemoteById = cases.associate { it.id to it.remoteId }
+            val allCases = emrDao.getAllCasesOnce()
+            val caseRemoteById = allCases.associate { it.id to it.remoteId }
+            val cases = allCases.filter { shouldUpload(it.syncState) }
             uploadBatched(auth, "medical_cases", "remote_id", cases.map { c ->
                 buildJsonObject {
                     put("remote_id", c.remoteId)
@@ -663,8 +685,9 @@ class CloudSyncManager @Inject constructor(
                 }
             })
 
-            val visits = emrDao.getAllVisitsOnce()
-            val visitRemoteById = visits.associate { it.id to it.remoteId }
+            val allVisits = emrDao.getAllVisitsOnce()
+            val visitRemoteById = allVisits.associate { it.id to it.remoteId }
+            val visits = allVisits.filter { shouldUpload(it.syncState) }
             uploadBatched(auth, "doctor_visits", "remote_id", visits.map { v ->
                 buildJsonObject {
                     put("remote_id", v.remoteId)
@@ -684,7 +707,7 @@ class CloudSyncManager @Inject constructor(
                 }
             })
 
-            val rxs = emrDao.getAllPrescriptionsOnce()
+            val rxs = emrDao.getAllPrescriptionsOnce().filter { shouldUpload(it.syncState) }
             uploadBatched(auth, "medical_prescriptions", "remote_id", rxs.map { rx ->
                 buildJsonObject {
                     put("remote_id", rx.remoteId)
@@ -707,7 +730,7 @@ class CloudSyncManager @Inject constructor(
                 }
             })
 
-            val allergies = emrDao.getAllAllergiesOnce()
+            val allergies = emrDao.getAllAllergiesOnce().filter { shouldUpload(it.syncState) }
             uploadBatched(auth, "allergy_records", "remote_id", allergies.map { a ->
                 buildJsonObject {
                     put("remote_id", a.remoteId)
@@ -722,12 +745,35 @@ class CloudSyncManager @Inject constructor(
                     putNullableString("deleted_at", a.deletedAt?.toString())
                 }
             })
+
+            // 11. Periodic AI/Offline Reports (v1.7.0 / v1.8.0)
+            val reports = database.periodicReportDao().getAllOnce().filter { shouldUpload(it.syncState) }
+            uploadBatched(auth, "periodic_reports", "remote_id", reports.map { rep ->
+                val metricsElem = runCatching { json.parseToJsonElement(rep.metricsJson) }
+                    .getOrElse { JsonPrimitive(rep.metricsJson) }
+                val actionElem = runCatching { json.parseToJsonElement(rep.actionItemsJson) }
+                    .getOrElse { JsonArray(emptyList()) }
+                buildJsonObject {
+                    put("remote_id", rep.remoteId)
+                    put("user_id", auth.userId)
+                    put("period_type", rep.periodType.name)
+                    put("start_date", rep.startDate.toString())
+                    put("end_date", rep.endDate.toString())
+                    put("metrics_json", metricsElem)
+                    put("ai_summary_markdown", rep.aiSummaryMarkdown)
+                    put("action_items_json", actionElem)
+                    put("created_at", rep.createdAt.toString())
+                    put("updated_at", rep.updatedAt.toString())
+                    putNullableString("deleted_at", rep.deletedAt?.toString())
+                }
+            })
         }
 
+        database.syncStateDao().markAllSyncedUpTo(syncCutoff)
         prefsRepo.setSupabaseLastSync(Instant.now().epochSecond)
         CloudSyncSummary(
-            workoutsUploaded = workouts.size,
-            setsUploaded = workoutSets.size,
+            workoutsUploaded = pendingWorkouts.size,
+            setsUploaded = pendingWorkoutSets.size,
             bodyWeightsUploaded = bodyWeights.size,
             scaleReadingsUploaded = scaleSnapshots.size
         )
@@ -783,6 +829,9 @@ class CloudSyncManager @Inject constructor(
         }.getOrDefault(emptyList())
         val remoteAllergies = runCatching {
             http.selectAllRows(auth.url, auth.key, auth.accessToken, "allergy_records")
+        }.getOrDefault(emptyList())
+        val remotePeriodicReports = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "periodic_reports")
         }.getOrDefault(emptyList())
 
         val restoredWorkoutIds = mutableListOf<Long>()
@@ -1403,6 +1452,31 @@ class CloudSyncManager @Inject constructor(
                     syncState = SyncState.SYNCED
                 )
                 if (existing == null) emrDao.insertAllergy(entity) else emrDao.updateAllergy(entity)
+            }
+
+            val reportDao = database.periodicReportDao()
+            for (row in remotePeriodicReports) {
+                val rId = row.str("remote_id") ?: continue
+                val sDate = row.str("start_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: continue
+                val eDate = row.str("end_date")?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: continue
+                val existing = reportDao.findByRemoteId(rId)
+                val metricsStr = row["metrics_json"]?.toString() ?: "{}"
+                val actionStr = row["action_items_json"]?.toString() ?: "[]"
+                val entity = PeriodicReportEntity(
+                    id = existing?.id ?: 0L,
+                    periodType = row.enum("period_type", ReportPeriodType.WEEKLY),
+                    startDate = sDate,
+                    endDate = eDate,
+                    metricsJson = metricsStr,
+                    aiSummaryMarkdown = row.str("ai_summary_markdown") ?: "",
+                    actionItemsJson = actionStr,
+                    createdAt = row.instant("created_at") ?: Instant.now(),
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                if (existing == null) reportDao.insert(entity) else reportDao.update(entity)
             }
         }
 

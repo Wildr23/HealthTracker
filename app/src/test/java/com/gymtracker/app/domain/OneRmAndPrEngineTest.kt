@@ -42,7 +42,14 @@ class OneRmAndPrEngineTest {
         val highRep = OneRmEngine.calculate(40.0, 14, OneRmFormula.EPLEY)!!
         assertTrue(highRep.isHighRepLowAccuracy)
 
-        assertNull(OneRmEngine.calculate(40.0, 18))
+        val rep18 = OneRmEngine.calculate(40.0, 18, OneRmFormula.EPLEY)!!
+        assertTrue(rep18.isHighRepLowAccuracy)
+        assertEquals(64.0, rep18.e1rmKg, 0.01)
+
+        val brzyckiHigh = OneRmEngine.calculate(100.0, 20, OneRmFormula.BRZYCKI)!!
+        assertTrue(brzyckiHigh.e1rmKg in 160.0..170.0)
+
+        assertNull(OneRmEngine.calculate(40.0, 31))
         assertNull(OneRmEngine.calculate(0.0, 10))
     }
 
@@ -109,5 +116,29 @@ class OneRmAndPrEngineTest {
         )
         assertTrue(liveHits.any { it.type == PrType.MAX_WEIGHT })
         assertTrue(liveHits.any { it.type == PrType.BEST_E1RM })
+    }
+
+    @Test
+    fun `pr engine calculates bodyweight tonnage and 1RM using user body weight plus extra weight`() {
+        val bwSession = ExerciseSessionInput(
+            workoutId = 10L,
+            startedAt = Instant.parse("2026-11-27T18:00:00Z"),
+            workoutTitle = "Back",
+            note = null,
+            blockAvgHr = null,
+            blockMaxHr = null,
+            sets = listOf(
+                PrSetInput(10, 0, 0.0, 15, null, SetType.WORK),
+                PrSetInput(11, 1, 15.0, 10, null, SetType.WORK)
+            )
+        )
+        val analysis = PrEngine.analyzeExerciseHistory(
+            exerciseType = ExerciseType.BODYWEIGHT,
+            sessions = listOf(bwSession),
+            bodyWeightKg = 105.0
+        )
+        assertEquals(2775.0, analysis.points.first().totalVolumeKg, 0.01)
+        assertEquals(160.0, analysis.records.bestE1rmKg!!, 0.05)
+        assertEquals(120.0, analysis.records.maxWeightKg!!, 0.01)
     }
 }

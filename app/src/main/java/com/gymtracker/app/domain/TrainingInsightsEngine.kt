@@ -266,15 +266,17 @@ object TrainingInsightsEngine {
         for (wf in workouts) {
             for (we in wf.exercises) {
                 val ex = we.exercise
-                if (ex.type != ExerciseType.WEIGHTED) continue
+                if (ex.type == ExerciseType.CARDIO) continue
                 val best = we.sets
                     .filter {
                         it.setType != SetType.WARMUP &&
                             WorkoutSetFilter.isCompletedForStats(wf.workout, it) &&
-                            (it.weightKg ?: 0.0) > 0.0 &&
-                            (it.reps ?: 0) in 1..15
+                            (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS
                     }
-                    .mapNotNull { OneRmEngine.calculate(it.weightKg!!, it.reps!!, OneRmFormula.EPLEY, it.rpe)?.e1rmKg }
+                    .mapNotNull {
+                        val effW = EffectiveLoadCalculator.effectiveWeightKg(ex.type, it.weightKg, 105.0)
+                        if (effW <= 0.0) null else OneRmEngine.calculate(effW, it.reps!!, OneRmFormula.EPLEY, it.rpe)?.e1rmKg
+                    }
                     .maxOrNull() ?: continue
                 byExId.getOrPut(ex.id) { mutableListOf() }.add(
                     SessionE1rm(wf.workout.startedAt, best, ex.nameEn, ex.nameUk)
@@ -533,15 +535,17 @@ object TrainingInsightsEngine {
         val best = mutableMapOf<Long, Double>()
         for (wf in workouts) {
             for (we in wf.exercises) {
-                if (we.exercise.type != ExerciseType.WEIGHTED) continue
+                if (we.exercise.type == ExerciseType.CARDIO) continue
                 val e1rm = we.sets
                     .filter {
                         it.setType != SetType.WARMUP &&
                             WorkoutSetFilter.isCompletedForStats(wf.workout, it) &&
-                            (it.weightKg ?: 0.0) > 0.0 &&
-                            (it.reps ?: 0) in 1..15
+                            (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS
                     }
-                    .mapNotNull { OneRmEngine.calculate(it.weightKg!!, it.reps!!, OneRmFormula.EPLEY, it.rpe)?.e1rmKg }
+                    .mapNotNull {
+                        val effW = EffectiveLoadCalculator.effectiveWeightKg(we.exercise.type, it.weightKg, bwKg)
+                        if (effW <= 0.0) null else OneRmEngine.calculate(effW, it.reps!!, OneRmFormula.EPLEY, it.rpe)?.e1rmKg
+                    }
                     .maxOrNull() ?: continue
                 val rel = e1rm / bwKg
                 if (rel > (best[we.exercise.id] ?: 0.0)) {
