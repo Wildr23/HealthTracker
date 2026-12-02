@@ -11,9 +11,11 @@ import com.gymtracker.app.data.db.SupplementTrigger
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import com.gymtracker.app.data.db.WorkoutDao
 import com.gymtracker.app.data.health.EmrAttachmentStorage
+import com.gymtracker.app.data.health.HcHrSample
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.AiCoachRepository
+import com.gymtracker.app.data.repo.DailyHrCacheEntry
 import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.LabsRepository
 import com.gymtracker.app.data.repo.MedicalRecordsRepository
@@ -28,6 +30,7 @@ import com.gymtracker.app.domain.CaffeineHalfLifeEngine
 import com.gymtracker.app.domain.CyclePhase
 import com.gymtracker.app.domain.IngredientTag
 import com.gymtracker.app.domain.InteractionKind
+import com.gymtracker.app.domain.LiveDaytimeHrSample
 import com.gymtracker.app.domain.PersonalizedDosingEngine
 import com.gymtracker.app.domain.PersonalizedStackAdvice
 import com.gymtracker.app.domain.ReadinessEngine
@@ -154,16 +157,37 @@ class StackViewModel @Inject constructor(
     private val _events = MutableSharedFlow<StackSnackbarEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
 
+    private val vitalsAndLiveHrFlow = combine(
+        vitalsRepository.observeVitals(90),
+        vitalsRepository.todayHrSamples,
+        vitalsRepository.dailyHrByDate,
+        vitalsRepository.todayHcWorkoutWindows
+    ) { vitals, todaySamples, dailyHrMap, hcWindows ->
+        VitalsWithLiveHr(vitals, todaySamples, dailyHrMap, hcWindows)
+    }
+
     private val contextHealthFlow = combine(
-        vitalsRepository.observeVitals(30),
+        vitalsAndLiveHrFlow,
         labsRepository.observeReportsWithMarkers(),
         healthJournalRepository.observeEvents(),
         combine(healthJournalRepository.observeActivePainLogs(72), medicalRecordsRepository.observePrescriptions()) { p, rx -> p to rx },
         combine(bodyWeightDao.observeAll(), scaleReadingsRepository.readingsByDate, workoutDao.observeCompletedWorkoutsFull()) { bws, scaleMap, workouts ->
             Triple(bws, scaleMap, workouts)
         }
-    ) { vitals, labs, events, (pain, rxList), (bws, scaleMap, workouts) ->
-        ContextHealthBundle(vitals, labs, events, pain, rxList, bws, scaleMap, workouts)
+    ) { vitalsLive, labs, events, (pain, rxList), (bws, scaleMap, workouts) ->
+        ContextHealthBundle(
+            vitals = vitalsLive.vitals,
+            todayHrSamples = vitalsLive.todayHrSamples,
+            dailyHrByDate = vitalsLive.dailyHrByDate,
+            hcWorkoutWindowsToday = vitalsLive.hcWorkoutWindowsToday,
+            labs = labs,
+            events = events,
+            pain = pain,
+            prescriptions = rxList,
+            bws = bws,
+            scaleMap = scaleMap,
+            workouts = workouts
+        )
     }
 
     private val coreStackFlow = combine(
@@ -327,12 +351,17 @@ class StackViewModel @Inject constructor(
         val weightKg = validBw?.kg ?: latestScale?.weightKg ?: prefs.defaultBodyWeightKg
         val fatPct = latestScale?.fatPercent ?: validBw?.fatPercent
         val lbmKg = latestScale?.leanBodyMassKg
-        val hasIllness = ctx.events.any { ev ->
-            ev.deletedAt == null &&
-                ev.type == com.gymtracker.app.data.db.HealthEventType.ILLNESS &&
-                (ev.endDate == null || !ev.endDate.isBefore(today))
-        }
-        val readiness = ReadinessEngine.computeReadiness(ctx.vitals, hasIllness)
+        val readiness = ReadinessEngine.computeUnifiedReadiness(
+            vitalsAsc = ctx.vitals,
+            healthEvents = ctx.events,
+            completedWorkouts = ctx.workouts,
+            todayHrSamples = ctx.todayHrSamples.map { LiveDaytimeHrSample(it.time, it.bpm) },
+            dailyHrAvgByDate = ctx.dailyHrByDate.mapValues { it.value.avgBpm },
+            hcWorkoutWindowsToday = ctx.hcWorkoutWindowsToday,
+            today = today,
+            zoneId = zone,
+            now = now
+        )
         val lastWorkoutAt = ctx.workouts
             .firstOrNull { !it.workout.excludedFromStats && !it.workout.isInProgress }
             ?.workout?.startedAt
@@ -649,8 +678,18 @@ class StackViewModel @Inject constructor(
         val webSearchError: String? = null
     )
 
+    private data class VitalsWithLiveHr(
+        val vitals: List<com.gymtracker.app.data.db.DailyVitalsEntity>,
+        val todayHrSamples: List<HcHrSample>,
+        val dailyHrByDate: Map<LocalDate, DailyHrCacheEntry>,
+        val hcWorkoutWindowsToday: List<Pair<Instant, Instant>>
+    )
+
     private data class ContextHealthBundle(
         val vitals: List<com.gymtracker.app.data.db.DailyVitalsEntity>,
+        val todayHrSamples: List<HcHrSample>,
+        val dailyHrByDate: Map<LocalDate, DailyHrCacheEntry>,
+        val hcWorkoutWindowsToday: List<Pair<Instant, Instant>>,
         val labs: List<com.gymtracker.app.data.db.LabReportWithMarkers>,
         val events: List<com.gymtracker.app.data.db.HealthEventEntity>,
         val pain: List<com.gymtracker.app.data.db.BodyPainLogEntity>,

@@ -242,4 +242,54 @@ class ReadinessEngineTest {
         assertTrue("Expected score >= 85 despite low estimated stages, got ${snap.score0To100}", snap.score0To100!! >= 85)
         assertTrue(snap.signals.any { it.id == "hr_nadir_early" && !it.isWarning })
     }
+
+    @Test
+    fun `computeUnifiedReadiness matches computeReadiness and distinguishes calm median from latest HR sample`() {
+        val day = LocalDate.of(2026, 12, 1)
+        val now = Instant.parse("2026-12-01T15:00:00Z")
+        val vitals = listOf(
+            DailyVitalsEntity(date = day.minusDays(2), sleepMinutes = 420, restingHr = 56),
+            DailyVitalsEntity(date = day.minusDays(1), sleepMinutes = 410, restingHr = 57),
+            DailyVitalsEntity(date = day, sleepMinutes = 400, restingHr = 58, sleepHrNadirPct = 0.62)
+        )
+        val samples = listOf(
+            LiveDaytimeHrSample(now.minusSeconds(3600), 82),
+            LiveDaytimeHrSample(now.minusSeconds(1800), 79),
+            LiveDaytimeHrSample(now.minusSeconds(300), 74)
+        )
+        val dailyAvg = mapOf(
+            day.minusDays(3) to 75,
+            day.minusDays(2) to 76,
+            day.minusDays(1) to 77
+        )
+
+        val unified = ReadinessEngine.computeUnifiedReadiness(
+            vitalsAsc = vitals,
+            healthEvents = emptyList(),
+            completedWorkouts = emptyList(),
+            todayHrSamples = samples,
+            dailyHrAvgByDate = dailyAvg,
+            hcWorkoutWindowsToday = emptyList(),
+            today = day,
+            now = now
+        )
+        val direct = ReadinessEngine.computeReadiness(
+            vitalsAsc = vitals,
+            hasActiveIllness = false,
+            liveHr = LiveDaytimeHrContext(
+                todaySamples = samples,
+                historicalDailyAvgBpms = listOf(75, 76, 77),
+                workoutWindowsToday = emptyList(),
+                now = now
+            ),
+            today = day
+        )
+
+        assertEquals(direct.score0To100, unified.score0To100)
+        val hrSig = unified.signals.first { it.id == "live_hr_normal" }
+        assertTrue(hrSig.titleUk.contains("фон"))
+        assertTrue(hrSig.titleUk.contains("79"))
+        assertTrue(hrSig.detailUk.contains("74"))
+        assertTrue(hrSig.titleEn.contains("background"))
+    }
 }

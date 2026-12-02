@@ -91,40 +91,44 @@ fun StructuredPeriodicReportControlsCard(
                 FilterChip(
                     selected = selectedType == ReportPeriodType.WEEKLY,
                     onClick = { onSelectType(ReportPeriodType.WEEKLY) },
-                    label = { Text(stringResource(R.string.insights_report_tab_weekly), maxLines = 1) }
+                    label = { Text(stringResource(R.string.insights_report_tab_weekly), maxLines = 1) },
+                    modifier = Modifier.weight(1f)
                 )
                 FilterChip(
                     selected = selectedType == ReportPeriodType.MONTHLY,
                     onClick = { onSelectType(ReportPeriodType.MONTHLY) },
-                    label = { Text(stringResource(R.string.insights_report_tab_monthly), maxLines = 1) }
+                    label = { Text(stringResource(R.string.insights_report_tab_monthly), maxLines = 1) },
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.weight(1f))
-                Button(
-                    onClick = onGenerate,
-                    enabled = !isGenerating,
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    if (isGenerating) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.insights_report_generate_refresh),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+            }
+
+            Button(
+                onClick = onGenerate,
+                enabled = !isGenerating,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+            ) {
+                if (isGenerating) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.insights_report_generate_refresh),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             if (isGenerating) {

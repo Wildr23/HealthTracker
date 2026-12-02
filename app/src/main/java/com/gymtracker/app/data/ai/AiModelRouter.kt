@@ -1,6 +1,8 @@
 package com.gymtracker.app.data.ai
 
+import android.util.Log
 import com.gymtracker.app.data.prefs.AiCoachMood
+import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -40,7 +42,12 @@ class AiModelRouter @Inject constructor(
         val models = client.listAvailableModels(key)
         prefsRepo.setAiDiscoveredModelsJson(json.encodeToString(models))
         AiTaskRole.entries.associateWith { role ->
-            resolveChainForRole(role = role, discoveredModels = models, estimatedTokens = 1000)
+            resolveChainForRole(
+                role = role,
+                discoveredModels = models,
+                estimatedTokens = 1000,
+                preferredModel = prefs.geminiModel
+            )
         }
     }
 
@@ -48,7 +55,12 @@ class AiModelRouter @Inject constructor(
         val prefs = prefsRepo.getOnce()
         val discovered = parseDiscovered(prefs.aiDiscoveredModelsJson)
         return AiTaskRole.entries.associateWith { role ->
-            resolveChainForRole(role = role, discoveredModels = discovered, estimatedTokens = 1000)
+            resolveChainForRole(
+                role = role,
+                discoveredModels = discovered,
+                estimatedTokens = 1000,
+                preferredModel = prefs.geminiModel
+            )
         }
     }
 
@@ -69,41 +81,32 @@ class AiModelRouter @Inject constructor(
         val chain = resolveChainForRole(
             role = role,
             discoveredModels = discovered,
-            estimatedTokens = estimatedTokens
+            estimatedTokens = estimatedTokens,
+            preferredModel = prefs.geminiModel
         )
         val useSearch = role == AiTaskRole.WEB_SEARCH
         val mime = if (jsonMode && !useSearch) "application/json" else null
 
-        var lastErr: Throwable? = null
-        for (modelId in chain) {
-            try {
-                val res = client.generateContent(
-                    apiKey = apiKey,
-                    model = modelId,
-                    systemPrompt = systemPrompt,
-                    userPrompt = userPrompt,
-                    responseMimeType = mime,
-                    useGoogleSearch = useSearch,
-                    relaxedSafetySettings = relaxedSafety,
-                    temperature = temperature,
-                    maxOutputTokens = maxOutputTokens
-                )
-                prefsRepo.incrementAiUsage(modelId, LocalDate.now().toString())
-                return@runCatching AiRoutedResult(
-                    text = res.text,
-                    modelUsed = modelId,
-                    role = role,
-                    sources = res.sources
-                )
-            } catch (e: GeminiHttpException) {
-                lastErr = e
-                if (e.isFallbackEligible) continue else throw e
-            } catch (e: IOException) {
-                lastErr = e
-                continue
-            }
+        executeChainWithFallback(role = role, chain = chain) { modelId ->
+            val res = client.generateContent(
+                apiKey = apiKey,
+                model = modelId,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                responseMimeType = mime,
+                useGoogleSearch = useSearch,
+                relaxedSafetySettings = relaxedSafety,
+                temperature = temperature,
+                maxOutputTokens = maxOutputTokens
+            )
+            prefsRepo.incrementAiUsage(modelId, LocalDate.now().toString())
+            AiRoutedResult(
+                text = res.text,
+                modelUsed = modelId,
+                role = role,
+                sources = res.sources
+            )
         }
-        throw lastErr ?: IOException("All Gemini models failed for role $role")
     }
 
     suspend fun generateVision(
@@ -119,35 +122,26 @@ class AiModelRouter @Inject constructor(
         val chain = resolveChainForRole(
             role = role,
             discoveredModels = discovered,
-            estimatedTokens = 2000
+            estimatedTokens = 2000,
+            preferredModel = prefs.geminiModel
         )
         val mime = if (jsonMode) "application/json" else null
 
-        var lastErr: Throwable? = null
-        for (modelId in chain) {
-            try {
-                val text = client.extractDocumentTextWithVision(
-                    apiKey = apiKey,
-                    model = modelId,
-                    imageParts = imageParts,
-                    instruction = instruction,
-                    responseMimeType = mime
-                )
-                prefsRepo.incrementAiUsage(modelId, LocalDate.now().toString())
-                return@runCatching AiRoutedResult(
-                    text = text,
-                    modelUsed = modelId,
-                    role = role
-                )
-            } catch (e: GeminiHttpException) {
-                lastErr = e
-                if (e.isFallbackEligible) continue else throw e
-            } catch (e: IOException) {
-                lastErr = e
-                continue
-            }
+        executeChainWithFallback(role = role, chain = chain) { modelId ->
+            val text = client.extractDocumentTextWithVision(
+                apiKey = apiKey,
+                model = modelId,
+                imageParts = imageParts,
+                instruction = instruction,
+                responseMimeType = mime
+            )
+            prefsRepo.incrementAiUsage(modelId, LocalDate.now().toString())
+            AiRoutedResult(
+                text = text,
+                modelUsed = modelId,
+                role = role
+            )
         }
-        throw lastErr ?: IOException("All Gemini Vision models failed for role $role")
     }
 
     private fun parseDiscovered(raw: String?): List<String> {
@@ -156,19 +150,81 @@ class AiModelRouter @Inject constructor(
     }
 
     companion object {
+        private const val TAG = "AiModelRouter"
         const val GEMMA_SAFE_TOKEN_CEILING = 12_000
+        const val GUARANTEED_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+
+        internal suspend fun <T> executeChainWithFallback(
+            role: AiTaskRole,
+            chain: List<String>,
+            attempt: suspend (modelId: String) -> T
+        ): T {
+            var lastErr: Throwable? = null
+            val failures = mutableListOf<String>()
+            for (modelId in chain) {
+                try {
+                    return attempt(modelId)
+                } catch (e: GeminiHttpException) {
+                    lastErr = e
+                    val detail = "$modelId -> HTTP ${e.httpCode}: ${e.message}"
+                    failures += detail
+                    Log.w(
+                        TAG,
+                        "[$role] Model '$modelId' failed (HTTP ${e.httpCode}, fallbackEligible=${e.isFallbackEligible}): ${e.message}"
+                    )
+                    if (e.isFallbackEligible) {
+                        continue
+                    } else {
+                        if (failures.size == 1) throw e
+                        throw IOException(
+                            "Gemini [$role] aborted on non-fallback HTTP ${e.httpCode} after ${failures.size} attempts: ${failures.joinToString(" | ")}",
+                            e
+                        )
+                    }
+                } catch (e: IOException) {
+                    lastErr = e
+                    val msg = e.message ?: "I/O error"
+                    val detail = "$modelId -> ${e.javaClass.simpleName}: $msg"
+                    failures += detail
+                    Log.w(
+                        TAG,
+                        "[$role] Model '$modelId' failed (${e.javaClass.simpleName}): $msg"
+                    )
+                    continue
+                }
+            }
+            val summary = if (failures.isNotEmpty()) {
+                "All ${failures.size} Gemini models failed for role $role: ${failures.joinToString(" | ")}"
+            } else {
+                "No Gemini models available for role $role"
+            }
+            throw IOException(summary, lastErr)
+        }
 
         /**
          * Resolves the ordered fallback chain of wire model IDs for [role].
-         * Matches discovered `/v1beta/models` IDs against priority families and falls back to known defaults.
+         * Matches discovered `/v1beta/models` IDs against active Gemini 3.x/4.x priority families,
+         * honors any non-deprecated custom [preferredModel], and guarantees [GUARANTEED_FALLBACK_MODEL].
          */
         fun resolveChainForRole(
             role: AiTaskRole,
             discoveredModels: List<String>,
-            estimatedTokens: Int = 1000
+            estimatedTokens: Int = 1000,
+            preferredModel: String? = null
         ): List<String> {
             val lowerDiscovered = discoveredModels.map { it to it.lowercase() }
             val result = linkedSetOf<String>()
+
+            val customPreferred = preferredModel
+                ?.trim()
+                ?.takeIf {
+                    it.isNotBlank() &&
+                        !UserPreferences.isDeprecatedGeminiModel(it) &&
+                        !it.equals(UserPreferences.DEFAULT_GEMINI_MODEL, ignoreCase = true)
+                }
+            if (customPreferred != null) {
+                result += customPreferred
+            }
 
             fun addMatching(vararg patterns: Regex) {
                 for (rx in patterns) {
@@ -187,6 +243,7 @@ class AiModelRouter @Inject constructor(
                 }
             }
 
+            val sizeBeforeRole = result.size
             when (role) {
                 AiTaskRole.FAST_TEXT -> {
                     val allowGemma = estimatedTokens <= GEMMA_SAFE_TOKEN_CEILING
@@ -199,18 +256,16 @@ class AiModelRouter @Inject constructor(
                     addMatching(
                         Regex("gemini-3\\.5-flash-lite"),
                         Regex("gemini-3\\.1-flash-lite"),
-                        Regex("gemini-2\\.5-flash-lite"),
-                        Regex("gemini-2\\.5-flash(?![-.]lite)")
+                        Regex("gemini-3-flash")
                     )
-                    if (result.isEmpty()) {
+                    if (result.size == sizeBeforeRole) {
                         if (allowGemma) {
                             result += "gemma-4-31b-it"
                             result += "gemma-4-26b-it"
                         }
                         result += "gemini-3.5-flash-lite"
                         result += "gemini-3.1-flash-lite"
-                        result += "gemini-2.5-flash-lite"
-                        result += "gemini-2.5-flash"
+                        result += "gemini-3-flash"
                     }
                 }
 
@@ -218,26 +273,25 @@ class AiModelRouter @Inject constructor(
                     addMatching(
                         Regex("gemini-3\\.5-flash-lite"),
                         Regex("gemini-3\\.1-flash-lite"),
-                        Regex("gemini-2\\.5-flash-lite"),
-                        Regex("gemini-2\\.5-flash(?![-.]lite)")
+                        Regex("gemini-3-flash")
                     )
-                    if (result.isEmpty()) {
+                    if (result.size == sizeBeforeRole) {
                         result += "gemini-3.5-flash-lite"
                         result += "gemini-3.1-flash-lite"
-                        result += "gemini-2.5-flash-lite"
-                        result += "gemini-2.5-flash"
+                        result += "gemini-3-flash"
                     }
                 }
 
                 AiTaskRole.WEB_SEARCH -> {
-                    // Only Gemini 2.5 family has Search Grounding quota (0 / 1.5K) on Free Tier.
                     addMatching(
-                        Regex("gemini-2\\.5-flash(?![-.]lite)"),
-                        Regex("gemini-2\\.5-flash-lite")
+                        Regex("gemini-3-flash"),
+                        Regex("gemini-3\\.5-flash-lite"),
+                        Regex("gemini-3\\.1-flash-lite")
                     )
-                    if (result.isEmpty()) {
-                        result += "gemini-2.5-flash"
-                        result += "gemini-2.5-flash-lite"
+                    if (result.size == sizeBeforeRole) {
+                        result += "gemini-3-flash"
+                        result += "gemini-3.5-flash-lite"
+                        result += "gemini-3.1-flash-lite"
                     }
                 }
 
@@ -247,16 +301,22 @@ class AiModelRouter @Inject constructor(
                         Regex("gemini-3\\.8-flash"),
                         Regex("gemini-3\\.6-flash"),
                         Regex("gemini-3-flash"),
-                        Regex("gemini-2\\.5-flash(?![-.]lite)")
+                        Regex("gemini-3\\.5-flash-lite"),
+                        Regex("gemini-3\\.1-flash-lite")
                     )
-                    if (result.isEmpty()) {
+                    if (result.size == sizeBeforeRole) {
                         result += "gemini-4-hydrogen"
                         result += "gemini-3.8-flash"
                         result += "gemini-3.6-flash"
                         result += "gemini-3-flash"
-                        result += "gemini-2.5-flash"
+                        result += "gemini-3.5-flash-lite"
+                        result += "gemini-3.1-flash-lite"
                     }
                 }
+            }
+
+            if (result.none { it.contains(GUARANTEED_FALLBACK_MODEL, ignoreCase = true) }) {
+                result += GUARANTEED_FALLBACK_MODEL
             }
             return result.toList()
         }

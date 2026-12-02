@@ -195,4 +195,92 @@ class StructuredAiParserTest {
         assertEquals(2, parsedLegacy.actionPlan.size)
         assertTrue(parsedLegacy.sections.isNotEmpty())
     }
+
+    @Test
+    fun `offline Ukrainian periodic report localizes units muscles plurals and respects DELOAD phase`() {
+        val zone = ZoneOffset.UTC
+        val today = LocalDate.of(2026, 11, 30)
+        val now = LocalDateTime.of(today, LocalTime.of(12, 0)).toInstant(zone)
+
+        val vitD = SupplementItemEntity(
+            id = 2L,
+            nameEn = "Vitamin D3",
+            nameUk = "Вітамін D3",
+            category = SupplementCategory.VITAMIN,
+            defaultDose = 4000.0,
+            unit = SupplementUnit.IU,
+            updatedAt = now.minusSeconds(6L * 86400L)
+        )
+        val creatine = SupplementItemEntity(
+            id = 3L,
+            nameEn = "Creatine",
+            nameUk = "Креатин",
+            category = SupplementCategory.CREATINE,
+            defaultDose = 5.0,
+            unit = SupplementUnit.G,
+            updatedAt = now.minusSeconds(6L * 86400L)
+        )
+        val snap = HolisticHealthSnapshotBuilder.build(
+            vitals = listOf(
+                DailyVitalsEntity(
+                    date = today,
+                    sleepMinutes = 435,
+                    restingHr = 56,
+                    respiratoryRateAvg = 15.2,
+                    sleepHrNadirPct = 0.44,
+                    sleepHrMinNight = 50.0,
+                    sleepDebt3dMinutes = 30
+                )
+            ),
+            supplementStack = listOf(
+                SupplementWithSchedules(vitD, listOf(SupplementScheduleEntity(id = 2L, supplementId = 2L, triggerType = SupplementTrigger.FIXED_TIME, timeOfDay = LocalTime.of(9, 0)))),
+                SupplementWithSchedules(creatine, listOf(SupplementScheduleEntity(id = 3L, supplementId = 3L, triggerType = SupplementTrigger.FIXED_TIME, timeOfDay = LocalTime.of(9, 0))))
+            ),
+            supplementLogs = (0..6).flatMap { d ->
+                val ts = LocalDateTime.of(today.minusDays(d.toLong()), LocalTime.of(9, 0)).toInstant(zone)
+                listOf(
+                    SupplementLogEntity(id = 100L + d, supplementId = 2L, takenAt = ts, dose = 4000.0),
+                    SupplementLogEntity(id = 200L + d, supplementId = 3L, takenAt = ts, dose = 5.0)
+                )
+            },
+            labReports = listOf(
+                LabReportWithMarkers(
+                    report = LabReportEntity(id = 1L, reportDate = today.minusDays(14)),
+                    markers = listOf(
+                        LabMarkerEntity(id = 1L, labReportId = 1L, markerCode = "VITAMIN_D", markerName = "Vitamin D", value = 32.0, unit = "ng/mL")
+                    )
+                )
+            ),
+            trainingCycleConfig = com.gymtracker.app.data.prefs.TrainingCycleConfig(
+                enabled = true,
+                cycleStartDateIso = today.minusDays(35).toString(),
+                cycleWeeks = 6 // week 6 of 6 = DELOAD
+            ),
+            periodDays = 7,
+            now = now,
+            zoneId = zone
+        )
+        val gapItems = SupplementLabGapEngine.evaluate(snap)
+        val ukReport = StructuredAiParser.buildOfflineStructuredPeriodicReport(
+            snapshot = snap,
+            gapItems = gapItems,
+            periodType = ReportPeriodType.WEEKLY,
+            isUk = true
+        )
+
+        val trainingSec = ukReport.sections.first { it.pillar == ReportPillar.TRAINING }
+        assertEquals(ReportSectionStatus.GOOD, trainingSec.status)
+
+        val allUkText = (listOf(ukReport.executiveVerdict) +
+            ukReport.sections.flatMap { it.bullets } +
+            ukReport.actionPlan.map { it.title }).joinToString("\n")
+
+        assertTrue("Expected localized МО/д without .0", allUkText.contains("4000 МО/д"))
+        assertTrue("Expected localized г/д without .0", allUkText.contains("5 г/д"))
+        assertTrue("Expected localized уд/хв", allUkText.contains("уд/хв"))
+        assertTrue("Expected localized /хв", allUkText.contains("/хв"))
+        assertTrue("Expected proper plural '1 маркер'", ukReport.executiveVerdict.contains("1 маркер крові"))
+        assertTrue("Must not leak raw English units", !allUkText.contains("iu/d") && !allUkText.contains("g/d") && !allUkText.contains("bpm"))
+        assertTrue("Must not leak raw muscle enum", !allUkText.contains("SHOULDERS") && !allUkText.contains("CHEST"))
+    }
 }

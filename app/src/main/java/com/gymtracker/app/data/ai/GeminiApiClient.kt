@@ -211,7 +211,7 @@ class GeminiApiClient @Inject constructor() {
     ): GeminiGenerationResult {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) throw IllegalArgumentException("Gemini API key is empty")
-        val cleanModel = model.trim().ifBlank { "gemini-2.5-flash" }
+        val cleanModel = model.trim().ifBlank { "gemini-3.5-flash-lite" }
             .replace(Regex("[^A-Za-z0-9._-]"), "")
         val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
 

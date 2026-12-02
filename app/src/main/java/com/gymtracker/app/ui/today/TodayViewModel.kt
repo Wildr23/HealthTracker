@@ -10,6 +10,7 @@ import com.gymtracker.app.data.db.RoutineDao
 import com.gymtracker.app.data.db.RoutineDayWithExercises
 import com.gymtracker.app.data.db.RoutineWithDays
 import com.gymtracker.app.data.db.WorkoutFull
+import com.gymtracker.app.data.health.HcHrSample
 import com.gymtracker.app.data.health.HcPermissionState
 import com.gymtracker.app.data.health.HcTodaySummary
 import com.gymtracker.app.data.health.HealthDataSource
@@ -18,6 +19,7 @@ import com.gymtracker.app.data.health.WatchActivityRepository
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.AiCoachRepository
+import com.gymtracker.app.data.repo.DailyHrCacheEntry
 import com.gymtracker.app.data.repo.PreWorkoutBriefing
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.VitalsRepository
@@ -27,6 +29,7 @@ import com.gymtracker.app.domain.CaffeineDose
 import com.gymtracker.app.domain.CaffeineHalfLifeEngine
 import com.gymtracker.app.domain.CaffeineSleepStatus
 import com.gymtracker.app.domain.DailyReadinessSnapshot
+import com.gymtracker.app.domain.LiveDaytimeHrSample
 import com.gymtracker.app.domain.ReadinessEngine
 import com.gymtracker.app.domain.SupplementScheduleEngine
 import com.gymtracker.app.work.WorkoutTimerService
@@ -116,6 +119,14 @@ class TodayViewModel @Inject constructor(
         briefingErrorFlow
     ) { br, loading, err -> Triple(br, loading, err) }
 
+    private val liveHrFlow = combine(
+        vitalsRepository.todayHrSamples,
+        vitalsRepository.dailyHrByDate,
+        vitalsRepository.todayHcWorkoutWindows
+    ) { samples, dailyMap, hcWindows ->
+        Triple(samples, dailyMap, hcWindows)
+    }
+
     val uiState: StateFlow<TodayUiState> = combine(
         workoutRepository.observeActiveWorkout(),
         workoutRepository.observeCompletedWorkouts(),
@@ -129,14 +140,14 @@ class TodayViewModel @Inject constructor(
             combine(
                 prefsRepo.preferences,
                 stackSummaryFlow,
-                vitalsRepository.observeVitals(16),
+                vitalsRepository.observeVitals(90),
                 healthJournalDao.observeEvents(),
-                briefingStateFlow
-            ) { prefs, stackTriple, vitals16d, healthEvents, brTriple ->
-                VitalsAndPrefs(prefs, stackTriple, vitals16d, healthEvents, brTriple)
+                combine(briefingStateFlow, liveHrFlow) { br, liveHr -> br to liveHr }
+            ) { prefs, stackTriple, vitals90d, healthEvents, (brTriple, liveHrTriple) ->
+                VitalsAndPrefs(prefs, stackTriple, vitals90d, healthEvents, brTriple, liveHrTriple)
             }
         ) { p, s, pw, r, vp ->
-            ExtraBundle(p, s, pw, r, vp.prefs, vp.stackTriple, vp.vitals16d, vp.healthEvents, vp.briefingTriple)
+            ExtraBundle(p, s, pw, r, vp.prefs, vp.stackTriple, vp.vitals90d, vp.healthEvents, vp.briefingTriple, vp.liveHrTriple)
         }
     ) { active, completed, routines, pending, extra ->
         val nonExcluded = completed.filter { !it.workout.excludedFromStats }
@@ -145,18 +156,20 @@ class TodayViewModel @Inject constructor(
         val today = LocalDate.now(zone)
         val todayStart = today.atStartOfDay(zone).toInstant()
 
-        val latestSleepVital = extra.vitals16d.lastOrNull {
+        val latestSleepVital = extra.vitals90d.lastOrNull {
             it.deletedAt == null && (it.sleepMinutes != null || it.sleepStagesJson != null)
         }
-        val hasActiveIllness = extra.healthEvents.any { ev ->
-            ev.deletedAt == null &&
-                ev.type == HealthEventType.ILLNESS &&
-                (ev.endDate == null || !ev.endDate.isBefore(today))
-        }
-        val readinessSnap = ReadinessEngine.computeReadiness(
-            vitalsAsc = extra.vitals16d,
-            hasActiveIllness = hasActiveIllness,
-            today = today
+        val (todayHrList, dailyHrMap, hcWorkoutWindows) = extra.liveHrTriple
+        val readinessSnap = ReadinessEngine.computeUnifiedReadiness(
+            vitalsAsc = extra.vitals90d,
+            healthEvents = extra.healthEvents,
+            completedWorkouts = completed,
+            todayHrSamples = todayHrList.map { LiveDaytimeHrSample(it.time, it.bpm) },
+            dailyHrAvgByDate = dailyHrMap.mapValues { it.value.avgBpm },
+            hcWorkoutWindowsToday = hcWorkoutWindows,
+            today = today,
+            zoneId = zone,
+            now = now
         )
         val latestActSleep = latestSleepVital?.let {
             (it.sleepDeepMinutes ?: 0) + (it.sleepLightMinutes ?: 0) + (it.sleepRemMinutes ?: 0)
@@ -346,9 +359,10 @@ class TodayViewModel @Inject constructor(
     private data class VitalsAndPrefs(
         val prefs: UserPreferences,
         val stackTriple: Triple<List<com.gymtracker.app.data.db.SupplementWithSchedules>, List<com.gymtracker.app.data.db.SupplementLogEntity>, com.gymtracker.app.data.db.SupplementLogEntity?>,
-        val vitals16d: List<com.gymtracker.app.data.db.DailyVitalsEntity>,
+        val vitals90d: List<com.gymtracker.app.data.db.DailyVitalsEntity>,
         val healthEvents: List<HealthEventEntity>,
-        val briefingTriple: Triple<PreWorkoutBriefing?, Boolean, String?>
+        val briefingTriple: Triple<PreWorkoutBriefing?, Boolean, String?>,
+        val liveHrTriple: Triple<List<HcHrSample>, Map<LocalDate, DailyHrCacheEntry>, List<Pair<Instant, Instant>>>
     )
 
     private data class ExtraBundle(
@@ -358,8 +372,9 @@ class TodayViewModel @Inject constructor(
         val r: Boolean,
         val prefs: UserPreferences,
         val stackTriple: Triple<List<com.gymtracker.app.data.db.SupplementWithSchedules>, List<com.gymtracker.app.data.db.SupplementLogEntity>, com.gymtracker.app.data.db.SupplementLogEntity?>,
-        val vitals16d: List<com.gymtracker.app.data.db.DailyVitalsEntity>,
+        val vitals90d: List<com.gymtracker.app.data.db.DailyVitalsEntity>,
         val healthEvents: List<HealthEventEntity>,
-        val briefingTriple: Triple<PreWorkoutBriefing?, Boolean, String?>
+        val briefingTriple: Triple<PreWorkoutBriefing?, Boolean, String?>,
+        val liveHrTriple: Triple<List<HcHrSample>, Map<LocalDate, DailyHrCacheEntry>, List<Pair<Instant, Instant>>>
     )
 }

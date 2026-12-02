@@ -630,7 +630,7 @@ private fun VitalsReadinessTab(
                         val restPct = ((deep + rem) * 100.0 / actTotal).roundToInt()
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
-                                text = "${mins / 60}h ${mins % 60}m",
+                                text = stringResource(R.string.sleep_duration_hm, mins / 60, mins % 60),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )

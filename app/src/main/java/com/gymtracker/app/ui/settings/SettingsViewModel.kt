@@ -90,7 +90,7 @@ class SettingsViewModel @Inject constructor(
             runCatching { kotlinx.serialization.json.Json.decodeFromString<List<String>>(raw) }.getOrNull()
         }.orEmpty()
         val resolved = AiTaskRole.entries.associateWith { role ->
-            AiModelRouter.resolveChainForRole(role, discoveredList)
+            AiModelRouter.resolveChainForRole(role, discoveredList, preferredModel = p.geminiModel)
         }
         SettingsUiState(
             prefs = p,

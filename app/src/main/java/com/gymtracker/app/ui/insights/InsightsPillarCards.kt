@@ -41,6 +41,7 @@ import com.gymtracker.app.domain.CorrelationDirection
 import com.gymtracker.app.domain.GymReadinessDecision
 import com.gymtracker.app.domain.HabitConnectionComparison
 import com.gymtracker.app.domain.IngredientTag
+import com.gymtracker.app.domain.MesocyclePhase
 import com.gymtracker.app.domain.PrEngine
 import com.gymtracker.app.domain.holistic.HolisticHealthSnapshot
 import com.gymtracker.app.domain.holistic.PlainVolumeStatus
@@ -61,14 +62,15 @@ fun InsightsPillarStatusSection(
     val semantic = LocalAppSemanticColors.current
 
     // 1. Gym Pillar
+    val isDeloadPhase = holistic.training.mesocycle?.let { it.enabled && it.phase == MesocyclePhase.DELOAD } == true
     val overreached = holistic.training.muscleVolumes.filter { it.plainStatus == PlainVolumeStatus.OVERREACHED }
     val underTarget = holistic.training.muscleVolumes.filter { it.plainStatus == PlainVolumeStatus.UNDER_TARGET && it.mev > 0 }
     val gymColor = when {
-        overreached.isNotEmpty() || holistic.training.regressing.isNotEmpty() -> semantic.statusAlert
-        holistic.training.workoutCount == 0 || holistic.training.plateaus.isNotEmpty() -> semantic.statusCaution
+        overreached.isNotEmpty() || (!isDeloadPhase && holistic.training.regressing.isNotEmpty()) -> semantic.statusAlert
+        !isDeloadPhase && (holistic.training.workoutCount == 0 || holistic.training.plateaus.isNotEmpty()) -> semantic.statusCaution
         else -> semantic.statusGood
     }
-    val gymSentence = buildGymPlainSentence(holistic, overreached, underTarget, isUk)
+    val gymSentence = buildGymPlainSentence(holistic, overreached, underTarget, isDeloadPhase, isUk)
 
     // 2. Sleep & Body Pillar
     val sv = holistic.sleepVitals
@@ -179,6 +181,7 @@ private fun buildGymPlainSentence(
     holistic: HolisticHealthSnapshot,
     overreached: List<com.gymtracker.app.domain.holistic.HolisticMuscleVolume>,
     underTarget: List<com.gymtracker.app.domain.holistic.HolisticMuscleVolume>,
+    isDeloadPhase: Boolean,
     isUk: Boolean
 ): String {
     val t = holistic.training
@@ -190,7 +193,7 @@ private fun buildGymPlainSentence(
                 if (isUk) "$lbl: високий обсяг (${first.effectiveSets.roundToInt()} сет.)"
                 else "$lbl volume high (${first.effectiveSets.roundToInt()} sets)"
             )
-        } else if (underTarget.isNotEmpty() && t.workoutCount > 0) {
+        } else if (!isDeloadPhase && underTarget.isNotEmpty() && t.workoutCount > 0) {
             val first = underTarget.first()
             val lbl = stringResource(first.group.labelRes())
             add(if (isUk) "$lbl нижче цілі" else "$lbl under target")

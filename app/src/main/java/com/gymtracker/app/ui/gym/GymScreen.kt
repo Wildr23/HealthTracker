@@ -350,7 +350,7 @@ private fun RoutinesTab(
             } else if (subMode == 0) {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 92.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     itemsIndexed(allDays, key = { _, it -> it.day.id }) { idx, dayWithEx ->
@@ -485,7 +485,7 @@ private fun RoutinesTab(
                     .sortedBy { it.dayExercise.orderIndex }
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 92.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     item {

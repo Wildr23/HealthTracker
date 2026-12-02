@@ -328,18 +328,22 @@ class AiCoachRepository @Inject constructor(
                     cycleNote = cycleNote,
                     isUk = isUk
                 )
-                val routed = aiModelRouter.generateText(
+                val routedResult = aiModelRouter.generateText(
                     role = AiTaskRole.DEEP_ANALYSIS,
                     systemPrompt = promptSpec.systemPrompt,
                     userPrompt = promptSpec.userPrompt,
                     jsonMode = promptSpec.jsonMode,
                     relaxedSafety = promptSpec.relaxedSafety,
                     temperature = 0.25,
-                    maxOutputTokens = 2500
-                ).getOrNull()
+                    maxOutputTokens = 8192
+                )
+                routedResult.onFailure { err ->
+                    android.util.Log.w("AiCoachRepository", "generatePeriodicReport Gemini call failed; falling back to offline builder: ${err.message}", err)
+                }
+                val routed = routedResult.getOrNull()
 
                 if (routed != null && routed.text.isNotBlank()) {
-                    StructuredAiParser.parsePeriodicReport(
+                    val parsed = StructuredAiParser.parsePeriodicReport(
                         rawSummary = routed.text,
                         startDate = snapshot.startDate,
                         endDate = snapshot.endDate,
@@ -349,6 +353,13 @@ class AiCoachRepository @Inject constructor(
                         modelUsed = routed.modelUsed,
                         offlineFallback = offlineStructured
                     )
+                    if (!parsed.usedAi) {
+                        android.util.Log.w(
+                            "AiCoachRepository",
+                            "generatePeriodicReport Gemini output from ${routed.modelUsed} could not be parsed as v2 JSON (len=${routed.text.length}); fell back to offline builder."
+                        )
+                    }
+                    parsed
                 } else {
                     offlineStructured
                 }

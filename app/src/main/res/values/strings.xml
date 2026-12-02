@@ -27,6 +27,7 @@
 
     <!-- Units & Short Labels -->
     <string name="unit_kg">kg</string>
+    <string name="unit_mg">mg</string>
     <string name="unit_kcal">kcal</string>
     <string name="unit_bpm">bpm</string>
     <string name="unit_min">min</string>

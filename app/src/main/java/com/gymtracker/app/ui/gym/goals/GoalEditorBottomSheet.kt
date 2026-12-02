@@ -224,7 +224,7 @@ fun GoalEditorBottomSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = currentBestE1rm?.let { "${PrEngine.formatKg(it)} $unitKg" } ?: "—",
+                                text = currentBestE1rm?.let { "${formatGoalDecimal(it)} $unitKg" } ?: "—",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -238,7 +238,7 @@ fun GoalEditorBottomSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = "${PrEngine.formatKg(currentMaxWeight)} $unitKg",
+                                    text = "${formatGoalDecimal(currentMaxWeight)} $unitKg",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -481,9 +481,10 @@ fun GoalEditorBottomSheet(
 }
 
 private fun formatGoalDecimal(kg: Double): String {
-    return if (kg % 1.0 == 0.0) {
-        String.format(Locale.US, "%.0f", kg)
+    val rounded = kotlin.math.round(kg * 10.0) / 10.0
+    return if (rounded % 1.0 == 0.0) {
+        String.format(Locale.US, "%.0f", rounded)
     } else {
-        String.format(Locale.US, "%.1f", kg)
+        String.format(Locale.US, "%.1f", rounded)
     }
 }

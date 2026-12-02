@@ -1,9 +1,13 @@
 package com.gymtracker.app.domain
 
 import com.gymtracker.app.data.db.DailyVitalsEntity
+import com.gymtracker.app.data.db.HealthEventEntity
+import com.gymtracker.app.data.db.HealthEventType
+import com.gymtracker.app.data.db.WorkoutFull
 import com.gymtracker.app.domain.sleep.SleepQualityAnalyzer
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -107,6 +111,59 @@ object ReadinessEngine {
 
     private const val NADIR_EARLY_MAX = 0.55
     private const val NADIR_MODERATE_MAX = 0.72
+
+    /**
+     * Single shared readiness entry point used across Today, Stack, and Health so every screen
+     * computes the exact same score from the exact same vitals, illness, workout-window, and live daytime HR inputs.
+     */
+    fun computeUnifiedReadiness(
+        vitalsAsc: List<DailyVitalsEntity>,
+        healthEvents: List<HealthEventEntity>,
+        completedWorkouts: List<WorkoutFull>,
+        todayHrSamples: List<LiveDaytimeHrSample>,
+        dailyHrAvgByDate: Map<LocalDate, Int>,
+        hcWorkoutWindowsToday: List<Pair<Instant, Instant>>,
+        today: LocalDate = LocalDate.now(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        now: Instant = Instant.now(),
+        sleepTargetMinutes: Int = SleepQualityAnalyzer.DEFAULT_SLEEP_TARGET_MINUTES
+    ): DailyReadinessSnapshot {
+        val hasActiveIllness = healthEvents.any { ev ->
+            ev.deletedAt == null &&
+                ev.type == HealthEventType.ILLNESS &&
+                (ev.endDate == null || !ev.endDate.isBefore(today))
+        }
+        val appWorkoutWindowsToday = completedWorkouts
+            .filter {
+                !it.workout.excludedFromStats &&
+                    !it.workout.isInProgress &&
+                    it.workout.deletedAt == null &&
+                    it.workout.startedAt.atZone(zoneId).toLocalDate() == today
+            }
+            .map {
+                it.workout.startedAt to (it.workout.endedAt ?: it.workout.startedAt.plusSeconds(45 * 60L))
+            }
+        val liveHrContext = if (todayHrSamples.isNotEmpty() || dailyHrAvgByDate.isNotEmpty()) {
+            LiveDaytimeHrContext(
+                todaySamples = todayHrSamples,
+                historicalDailyAvgBpms = dailyHrAvgByDate
+                    .filterKeys { it != today }
+                    .values
+                    .toList(),
+                workoutWindowsToday = hcWorkoutWindowsToday + appWorkoutWindowsToday,
+                now = now
+            )
+        } else {
+            null
+        }
+        return computeReadiness(
+            vitalsAsc = vitalsAsc,
+            hasActiveIllness = hasActiveIllness,
+            liveHr = liveHrContext,
+            today = today,
+            sleepTargetMinutes = sleepTargetMinutes
+        )
+    }
 
     fun computeReadiness(
         vitalsAsc: List<DailyVitalsEntity>,
@@ -554,10 +611,10 @@ object ReadinessEngine {
                         signals += ReadinessSignal(
                             id = "live_hr_calm",
                             isWarning = false,
-                            titleUk = "Спокійний денний пульс ($calmMedian уд/хв)",
-                            titleEn = "Calm daytime HR ($calmMedian bpm)",
-                            detailUk = "Нижче твоєї денної норми ${baseline.roundToInt()} уд/хв — добрий рівень відновлення.",
-                            detailEn = "Below your daytime norm (${baseline.roundToInt()} bpm) — solid autonomic recovery."
+                            titleUk = "Спокійний денний фон (~$calmMedian уд/хв)",
+                            titleEn = "Calm daytime background (~$calmMedian bpm)",
+                            detailUk = "Останній замір: $nowDisplay уд/хв · нижче твоєї денної норми ${baseline.roundToInt()} уд/хв — добрий рівень відновлення.",
+                            detailEn = "Latest sample: $nowDisplay bpm · below your daytime norm (${baseline.roundToInt()} bpm) — solid autonomic recovery."
                         )
                     }
                     else -> {
@@ -565,10 +622,10 @@ object ReadinessEngine {
                         signals += ReadinessSignal(
                             id = "live_hr_normal",
                             isWarning = false,
-                            titleUk = "Денний пульс у нормі ($calmMedian уд/хв)",
-                            titleEn = "Daytime HR normal ($calmMedian bpm)",
-                            detailUk = "Останній замір: $nowDisplay уд/хв (твоя денна норма ~${baseline.roundToInt()} уд/хв).",
-                            detailEn = "Latest sample: $nowDisplay bpm (daytime norm ~${baseline.roundToInt()} bpm)."
+                            titleUk = "Денний фон у нормі (~$calmMedian уд/хв)",
+                            titleEn = "Daytime background normal (~$calmMedian bpm)",
+                            detailUk = "Медіана спокою ~$calmMedian уд/хв · останній замір: $nowDisplay уд/хв (норма ~${baseline.roundToInt()} уд/хв).",
+                            detailEn = "Calm median ~$calmMedian bpm · latest sample: $nowDisplay bpm (daytime norm ~${baseline.roundToInt()} bpm)."
                         )
                     }
                 }

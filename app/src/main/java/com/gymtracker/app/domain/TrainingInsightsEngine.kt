@@ -325,8 +325,20 @@ object TrainingInsightsEngine {
             val restedHr = restedWorkouts.mapNotNull { it.metrics?.avgHr?.toDouble() }.takeIf { it.isNotEmpty() }?.average()
             val strainedHr = strainedWorkouts.mapNotNull { it.metrics?.avgHr?.toDouble() }.takeIf { it.isNotEmpty() }?.average()
             val hrDelta = if (restedHr != null && strainedHr != null) (strainedHr - restedHr).roundToInt() else null
-            val hrPartEn = hrDelta?.let { " and avg workout HR shifts ${if (it >= 0) "+" else ""}$it bpm" }.orEmpty()
-            val hrPartUk = hrDelta?.let { ", а середній пульс змінюється на ${if (it >= 0) "+" else ""}$it bpm" }.orEmpty()
+            val hrPartEn = hrDelta?.let {
+                when {
+                    it > 0 -> " and avg workout HR rose by $it bpm"
+                    it < 0 -> " and avg workout HR dropped by ${-it} bpm"
+                    else -> ""
+                }
+            }.orEmpty()
+            val hrPartUk = hrDelta?.let {
+                when {
+                    it > 0 -> ", а середній пульс зріс на $it уд/хв"
+                    it < 0 -> ", а середній пульс знизився на ${-it} уд/хв"
+                    else -> ""
+                }
+            }.orEmpty()
             val pctStr = String.format(Locale.US, "%+.0f%%", pctChange)
             list += HabitConnectionComparison(
                 kind = HabitConnectionKind.SLEEP_NADIR_VS_STRENGTH,

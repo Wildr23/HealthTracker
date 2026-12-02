@@ -124,7 +124,22 @@ data class UserPreferences(
     val bwMetricsBackfillDone: Boolean = false
 ) {
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+        private val DEPRECATED_GEMINI_REGEX = Regex("^gemini-(1\\.|2\\.(0|5))", RegexOption.IGNORE_CASE)
+
+        fun isDeprecatedGeminiModel(model: String?): Boolean {
+            val trimmed = model?.trim().orEmpty()
+            return trimmed.isNotBlank() && DEPRECATED_GEMINI_REGEX.containsMatchIn(trimmed)
+        }
+
+        fun normalizeGeminiModel(model: String?): String {
+            val trimmed = model?.trim().orEmpty()
+            if (trimmed.isBlank() || isDeprecatedGeminiModel(trimmed)) {
+                return DEFAULT_GEMINI_MODEL
+            }
+            return trimmed
+        }
     }
 }
 
@@ -277,8 +292,7 @@ class UserPreferencesRepository @Inject constructor(
             stackLogScheduleMap = logScheduleMap,
             emrBiometricLockEnabled = prefs[Keys.EMR_BIOMETRIC_LOCK] ?: false,
             geminiApiKey = SecureTokenCipher.decrypt(prefs[Keys.GEMINI_API_KEY])?.takeIf { it.isNotBlank() },
-            geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() }
-                ?: UserPreferences.DEFAULT_GEMINI_MODEL,
+            geminiModel = UserPreferences.normalizeGeminiModel(prefs[Keys.GEMINI_MODEL]),
             aiCoachMood = prefs[Keys.AI_COACH_MOOD]?.let { runCatching { AiCoachMood.valueOf(it) }.getOrNull() }
                 ?: AiCoachMood.RANDOM,
             aiAllowProfanityInRandom = prefs[Keys.AI_ALLOW_PROFANITY_RANDOM] ?: true,
@@ -512,8 +526,7 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setGeminiModel(model: String) {
         context.dataStore.edit { prefs ->
-            val clean = model.trim().ifBlank { UserPreferences.DEFAULT_GEMINI_MODEL }
-            prefs[Keys.GEMINI_MODEL] = clean
+            prefs[Keys.GEMINI_MODEL] = UserPreferences.normalizeGeminiModel(model)
         }
     }
 

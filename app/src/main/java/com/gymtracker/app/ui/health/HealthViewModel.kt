@@ -277,30 +277,17 @@ class HealthViewModel @Inject constructor(
 
         val today = LocalDate.now()
         val zone = java.time.ZoneId.systemDefault()
-        val hasActiveIllness = hp.events.any { ev ->
-            ev.deletedAt == null &&
-                ev.type == HealthEventType.ILLNESS &&
-                (ev.endDate == null || !ev.endDate.isBefore(today))
-        }
         val (todayHrList, dailyHrMap, hcWorkoutWindows) = ctrl.liveHrTriple
-        val appWorkoutWindowsToday = completedWorkouts
-            .filter {
-                !it.workout.excludedFromStats &&
-                    !it.workout.isInProgress &&
-                    it.workout.startedAt.atZone(zone).toLocalDate() == today
-            }
-            .map {
-                it.workout.startedAt to (it.workout.endedAt ?: it.workout.startedAt.plusSeconds(45 * 60L))
-            }
-        val liveHrContext = LiveDaytimeHrContext(
-            todaySamples = todayHrList.map { LiveDaytimeHrSample(it.time, it.bpm) },
-            historicalDailyAvgBpms = dailyHrMap
-                .filterKeys { it != today }
-                .values
-                .map { it.avgBpm },
-            workoutWindowsToday = hcWorkoutWindows + appWorkoutWindowsToday
+        val readiness = ReadinessEngine.computeUnifiedReadiness(
+            vitalsAsc = hp.vitals,
+            healthEvents = hp.events,
+            completedWorkouts = completedWorkouts,
+            todayHrSamples = todayHrList.map { LiveDaytimeHrSample(it.time, it.bpm) },
+            dailyHrAvgByDate = dailyHrMap.mapValues { it.value.avgBpm },
+            hcWorkoutWindowsToday = hcWorkoutWindows,
+            today = today,
+            zoneId = zone
         )
-        val readiness = ReadinessEngine.computeReadiness(hp.vitals, hasActiveIllness, liveHrContext)
 
         val currentWeightKg = valid?.kg ?: latestScale?.weightKg ?: prefs.defaultBodyWeightKg
         val lastWorkoutAt = completedWorkouts

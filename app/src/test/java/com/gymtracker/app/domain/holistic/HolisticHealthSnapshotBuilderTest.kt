@@ -315,6 +315,48 @@ class HolisticHealthSnapshotBuilderTest {
         assertTrue(empty.labsMedical.markers.isEmpty())
     }
 
+    @Test
+    fun `clamps supplement adherence denominator to effective tracking window in 30d view`() {
+        val recentItem = SupplementItemEntity(
+            id = 20L,
+            nameEn = "Vitamin D3",
+            nameUk = "Вітамін D3",
+            category = SupplementCategory.VITAMIN,
+            defaultDose = 4000.0,
+            unit = SupplementUnit.IU,
+            updatedAt = LocalDateTime.of(endDate.minusDays(3), LocalTime.of(10, 0)).toInstant(zone)
+        )
+        val schedule = SupplementScheduleEntity(
+            id = 20L,
+            supplementId = 20L,
+            triggerType = SupplementTrigger.FIXED_TIME,
+            timeOfDay = LocalTime.of(9, 0)
+        )
+        // Logged on all 4 days since it was added (endDate-3 .. endDate)
+        val logs = (0..3).map { offset ->
+            SupplementLogEntity(
+                id = 200L + offset,
+                supplementId = 20L,
+                takenAt = LocalDateTime.of(endDate.minusDays(offset.toLong()), LocalTime.of(9, 15)).toInstant(zone),
+                dose = 4000.0
+            )
+        }
+
+        val snap30 = HolisticHealthSnapshotBuilder.build(
+            supplementStack = listOf(SupplementWithSchedules(recentItem, listOf(schedule))),
+            supplementLogs = logs,
+            periodDays = HolisticPeriod.DAYS_30.days,
+            now = now,
+            zoneId = zone
+        )
+
+        val d3 = snap30.stack.items.first()
+        assertEquals(4, d3.scheduledDays)
+        assertEquals(4, d3.takenDays)
+        assertEquals(100, d3.adherencePercent)
+        assertEquals(4000.0, d3.avgDailyDoseNormalized, 0.1)
+    }
+
     private fun makeWorkout(
         id: Long,
         date: LocalDate,

@@ -5,9 +5,12 @@ import com.gymtracker.app.data.db.ReportPeriodType
 import com.gymtracker.app.data.prefs.AiCoachMood
 import com.gymtracker.app.domain.GymReadinessDecision
 import com.gymtracker.app.domain.IngredientTag
+import com.gymtracker.app.domain.MesocyclePhase
 import com.gymtracker.app.domain.PrEngine
+import com.gymtracker.app.domain.RecoveryMuscleGroup
 import com.gymtracker.app.domain.holistic.HolisticHealthSnapshot
 import com.gymtracker.app.domain.holistic.HolisticLabStatus
+import com.gymtracker.app.domain.holistic.NormalizedDoseUnit
 import com.gymtracker.app.domain.holistic.PlainVolumeStatus
 import com.gymtracker.app.domain.holistic.StackOptimizationActionType
 import com.gymtracker.app.domain.holistic.StackOptimizationItem
@@ -415,11 +418,11 @@ object StructuredAiParser {
             val parsedSections = runCatching {
                 obj["sections"]?.jsonArray?.mapNotNull { el ->
                     val sObj = el.jsonObject
-                    val pillar = sObj["pillar"]?.jsonPrimitive?.contentOrNull?.let {
-                        runCatching { ReportPillar.valueOf(it.uppercase(Locale.US)) }.getOrNull()
+                    val pillar = sObj["pillar"]?.jsonPrimitive?.contentOrNull?.let { raw ->
+                        parseReportPillar(raw)
                     } ?: return@mapNotNull null
-                    val status = sObj["status"]?.jsonPrimitive?.contentOrNull?.let {
-                        runCatching { ReportSectionStatus.valueOf(it.uppercase(Locale.US)) }.getOrNull()
+                    val status = sObj["status"]?.jsonPrimitive?.contentOrNull?.let { raw ->
+                        parseReportSectionStatus(raw)
                     } ?: ReportSectionStatus.GOOD
                     val headline = sObj["headline"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                         .ifBlank { defaultPillarTitle(pillar, isUk) }
@@ -531,11 +534,14 @@ object StructuredAiParser {
         val periodLabel = formatPeriodLabel(snapshot.startDate, snapshot.endDate, periodType, isUk)
 
         // 1. TRAINING pillar
+        val isDeloadPhase = snapshot.training.mesocycle?.let {
+            it.enabled && it.phase == MesocyclePhase.DELOAD
+        } == true
         val overreached = snapshot.training.muscleVolumes.filter { it.plainStatus == PlainVolumeStatus.OVERREACHED }
         val underTarget = snapshot.training.muscleVolumes.filter { it.plainStatus == PlainVolumeStatus.UNDER_TARGET && it.mev > 0 }
         val trainingStatus = when {
-            overreached.isNotEmpty() || snapshot.training.regressing.isNotEmpty() -> ReportSectionStatus.ATTENTION
-            snapshot.training.workoutCount == 0 || snapshot.training.plateaus.isNotEmpty() -> ReportSectionStatus.CAUTION
+            overreached.isNotEmpty() || (!isDeloadPhase && snapshot.training.regressing.isNotEmpty()) -> ReportSectionStatus.ATTENTION
+            !isDeloadPhase && (snapshot.training.workoutCount == 0 || snapshot.training.plateaus.isNotEmpty()) -> ReportSectionStatus.CAUTION
             else -> ReportSectionStatus.GOOD
         }
         val tonsStr = String.format(Locale.US, "%.1f", snapshot.training.totalTonnageKg / 1000.0)
@@ -544,24 +550,31 @@ object StructuredAiParser {
                 if (isUk) "Тренувань: ${snapshot.training.workoutCount} • Робочих сетів: ${snapshot.training.totalWorkSets} • Тоннаж: $tonsStr т."
                 else "Workouts: ${snapshot.training.workoutCount} • Work sets: ${snapshot.training.totalWorkSets} • Tonnage: $tonsStr t."
             )
+            if (isDeloadPhase) {
+                add(
+                    if (isUk) "Активна фаза розвантаження (Deload) — знижений обсяг є плановим для відновлення ЦНС."
+                    else "Active Deload phase — lower weekly set volume is intentional for CNS recovery."
+                )
+            }
             snapshot.training.progressing.firstOrNull()?.let { p ->
                 val name = if (isUk) p.nameUk else p.nameEn
                 add(
-                    if (isUk) "Прогрес: $name +${String.format(Locale.US, "%.1f", p.deltaPercent)}% (${PrEngine.formatKg(p.latestE1rmKg)} кг e1RM)."
-                    else "Progressing: $name +${String.format(Locale.US, "%.1f", p.deltaPercent)}% (${PrEngine.formatKg(p.latestE1rmKg)} kg e1RM)."
+                    if (isUk) "Прогрес: $name +${String.format(Locale.US, "%.1f", p.deltaPercent)}% (${formatKgOneDecimal(p.latestE1rmKg)} кг e1RM)."
+                    else "Progressing: $name +${String.format(Locale.US, "%.1f", p.deltaPercent)}% (${formatKgOneDecimal(p.latestE1rmKg)} kg e1RM)."
                 )
             }
             if (overreached.isNotEmpty()) {
-                val names = overreached.take(2).joinToString(", ") { it.group.name }
+                val names = overreached.take(2).joinToString(", ") { localizedMuscleGroupName(it.group, isUk) }
                 add(
                     if (isUk) "Перевищений обсяг: $names — контролюй відновлення або зменш на 2–3 сети."
                     else "High volume load: $names — watch recovery or trim 2–3 working sets."
                 )
-            } else if (snapshot.training.plateaus.isNotEmpty()) {
+            } else if (!isDeloadPhase && snapshot.training.plateaus.isNotEmpty()) {
                 val p = snapshot.training.plateaus.first()
                 val name = if (isUk) p.nameUk else p.nameEn
+                val sessWord = pluralUk(p.sessionsCount, "сесія", "сесії", "сесій")
                 add(
-                    if (isUk) "Плато: $name (${p.sessionsCount} сесій) — додай мікрокрок або паузні повторення."
+                    if (isUk) "Плато: $name (${p.sessionsCount} $sessWord) — додай мікрокрок або паузні повторення."
                     else "Plateau: $name (${p.sessionsCount} sessions) — try micro-loading or tempo pauses."
                 )
             }
@@ -569,8 +582,8 @@ object StructuredAiParser {
                 val gName = if (isUk) g.nameUk else g.nameEn
                 val pctPart = g.progressPercent?.let { "$it%" } ?: "—"
                 add(
-                    if (isUk) "Ціль: $gName → ${PrEngine.formatKg(g.targetWeightKg)} кг ($pctPart)."
-                    else "Goal: $gName -> ${PrEngine.formatKg(g.targetWeightKg)} kg ($pctPart)."
+                    if (isUk) "Ціль: $gName → ${formatKgOneDecimal(g.targetWeightKg)} кг ($pctPart)."
+                    else "Goal: $gName -> ${formatKgOneDecimal(g.targetWeightKg)} kg ($pctPart)."
                 )
             }
         }.take(4)
@@ -603,33 +616,37 @@ object StructuredAiParser {
             }
             sv.avgSleepHrNadirPct?.let { nadir ->
                 val pct = (nadir * 100.0).roundToInt()
-                val minPart = sv.avgSleepHrMinNight?.let { " (${it.roundToInt()} bpm)" }.orEmpty()
+                val bpmUnit = if (isUk) "уд/хв" else "bpm"
+                val minPart = sv.avgSleepHrMinNight?.let { " (${it.roundToInt()} $bpmUnit)" }.orEmpty()
                 add(
                     if (isUk) "Мінімум нічного ЧСС: $pct% ночі$minPart."
                     else "Overnight HR nadir: $pct% of night$minPart."
                 )
             }
             val vitalsParts = buildList {
+                val bpmUnit = if (isUk) "уд/хв" else "bpm"
                 sv.avgRhr?.let { r ->
                     val d = sv.rhrDeltaVsBaseline?.let { String.format(Locale.US, " (%+.1f)", it) }.orEmpty()
-                    add("RHR $r bpm$d")
+                    add("RHR $r $bpmUnit$d")
                 }
                 sv.avgRespRate?.let { rr ->
-                    add(String.format(Locale.US, "RR %.1f/min", rr))
+                    add(String.format(Locale.US, if (isUk) "Дихання %.1f/хв" else "RR %.1f/min", rr))
                 }
                 sv.spo2MinNight?.let { sp ->
-                    add(String.format(Locale.US, "SpO₂ min %.1f%%", sp))
+                    add(String.format(Locale.US, if (isUk) "SpO₂ мін. %.1f%%" else "SpO₂ min %.1f%%", sp))
                 }
             }
             if (vitalsParts.isNotEmpty()) {
                 add(vitalsParts.joinToString(" • "))
             }
             snapshot.bodyComp.latestWeightKg?.let { w ->
+                val kgUnit = if (isUk) "кг" else "kg"
+                val d30Label = if (isUk) "30д" else "30d"
                 val lbmPart = snapshot.bodyComp.latestLbmKg?.let {
-                    String.format(Locale.US, " • LBM %.1f kg", it)
+                    String.format(Locale.US, " • LBM %.1f %s", it, kgUnit)
                 }.orEmpty()
                 val dPart = snapshot.bodyComp.weightDelta30dKg?.let {
-                    String.format(Locale.US, " (30d %+.1f kg)", it)
+                    String.format(Locale.US, " (%s %+.1f %s)", d30Label, it, kgUnit)
                 }.orEmpty()
                 add(
                     if (isUk) "Вага: ${String.format(Locale.US, "%.1f", w)} кг$lbmPart$dPart."
@@ -661,7 +678,9 @@ object StructuredAiParser {
                     IngredientTag.MAGNESIUM to (if (isUk) "Магній" else "Magnesium")
                 ).mapNotNull { (tag, label) ->
                     snapshot.stack.stapleByTag[tag]?.let { st ->
-                        "$label ${st.adherencePercent}% (${String.format(Locale.US, "%.1f", st.avgDailyDoseNormalized)} ${st.normalizedUnit.name.lowercase(Locale.US)}/d)"
+                        val doseStr = formatDoseValue(st.avgDailyDoseNormalized, st.normalizedUnit)
+                        val unitStr = localizedDosePerDayUnit(st.normalizedUnit, isUk)
+                        "$label ${st.adherencePercent}% ($doseStr $unitStr)"
                     }
                 }
                 if (stapleSummary.isNotEmpty()) {
@@ -683,8 +702,9 @@ object StructuredAiParser {
                 )
             }
             if (snapshot.stack.lateCaffeineNightsCount > 0) {
+                val eveWord = pluralUk(snapshot.stack.lateCaffeineNightsCount, "вечір", "вечори", "вечорів")
                 add(
-                    if (isUk) "Пізній кофеїн (>50 мг на ніч): ${snapshot.stack.lateCaffeineNightsCount} вечор. — перенеси прийом раніше."
+                    if (isUk) "Пізній кофеїн (>50 мг на ніч): ${snapshot.stack.lateCaffeineNightsCount} $eveWord — перенеси прийом раніше."
                     else "Late caffeine (>50 mg at bedtime): ${snapshot.stack.lateCaffeineNightsCount} night(s) — move intake earlier."
                 )
             }
@@ -785,19 +805,19 @@ object StructuredAiParser {
                 )
             }
             if (overreached.isNotEmpty()) {
-                val grp = overreached.first().group.name
+                val grp = localizedMuscleGroupName(overreached.first().group, isUk)
                 add(
                     StructuredReportActionItem(
-                        title = if (isUk) "Скороти обсяг $grp на 2–3 сети" else "Trim $grp volume by 2–3 sets",
+                        title = if (isUk) "Скороти обсяг ($grp) на 2–3 сети" else "Trim $grp volume by 2–3 sets",
                         detail = if (isUk) "Навантаження біля/вище MRV — бережи відновлення ЦНС." else "Volume near/above MRV — protect CNS recovery.",
                         targetRoute = "RECOVERY"
                     )
                 )
-            } else if (underTarget.isNotEmpty() && snapshot.training.workoutCount > 0) {
-                val grp = underTarget.first().group.name
+            } else if (!isDeloadPhase && underTarget.isNotEmpty() && snapshot.training.workoutCount > 0) {
+                val grp = localizedMuscleGroupName(underTarget.first().group, isUk)
                 add(
                     StructuredReportActionItem(
-                        title = if (isUk) "Додай 2–3 робочих сети на $grp" else "Add 2–3 direct sets for $grp",
+                        title = if (isUk) "Додай 2–3 робочих сети ($grp)" else "Add 2–3 direct sets for $grp",
                         detail = if (isUk) "Поточний обсяг нижче мінімального порогу росту." else "Current sets are below minimum effective target.",
                         targetRoute = "GYM_GOALS"
                     )
@@ -833,12 +853,20 @@ object StructuredAiParser {
         }
 
         val executiveVerdict = if (isUk) {
-            "Виконано ${snapshot.training.workoutCount} тренувань ($tonsStr т), готовність ${sv.readinessScore?.let { "$it%" } ?: "—"}, дисципліна стеку ${stackAdh?.let { "$it%" } ?: "—"}. " +
-                if (outOfOpt.isNotEmpty()) "Зверни увагу на ${outOfOpt.size} маркер(ів) крові поза оптимумом та план дій нижче."
+            val wCount = snapshot.training.workoutCount
+            val wWord = pluralUk(wCount, "тренування", "тренування", "тренувань")
+            val mCount = outOfOpt.size
+            val mWord = pluralUk(mCount, "маркер", "маркери", "маркерів")
+            "Виконано $wCount $wWord ($tonsStr т), готовність ${sv.readinessScore?.let { "$it%" } ?: "—"}, дисципліна стеку ${stackAdh?.let { "$it%" } ?: "—"}. " +
+                if (outOfOpt.isNotEmpty()) "Зверни увагу на $mCount $mWord крові поза оптимумом та план дій нижче."
                 else "Ключові біометричні та тренувальні показники під контролем."
         } else {
-            "Logged ${snapshot.training.workoutCount} workouts ($tonsStr t), readiness ${sv.readinessScore?.let { "$it%" } ?: "—"}, stack adherence ${stackAdh?.let { "$it%" } ?: "—"}. " +
-                if (outOfOpt.isNotEmpty()) "Focus on ${outOfOpt.size} out-of-optimum blood marker(s) and the action plan below."
+            val wCount = snapshot.training.workoutCount
+            val wWord = if (wCount == 1) "workout" else "workouts"
+            val mCount = outOfOpt.size
+            val mWord = if (mCount == 1) "marker" else "markers"
+            "Logged $wCount $wWord ($tonsStr t), readiness ${sv.readinessScore?.let { "$it%" } ?: "—"}, stack adherence ${stackAdh?.let { "$it%" } ?: "—"}. " +
+                if (outOfOpt.isNotEmpty()) "Focus on $mCount out-of-optimum blood $mWord and the action plan below."
                 else "Core training, recovery, and stack metrics are on track."
         }
 
@@ -905,5 +933,78 @@ object StructuredAiParser {
         val words = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         return if (words.size <= maxWords) words.joinToString(" ")
         else words.take(maxWords).joinToString(" ") + "…"
+    }
+
+    private fun parseReportPillar(raw: String): ReportPillar? {
+        val norm = raw.trim().uppercase(Locale.US).replace("-", "_").replace(" ", "_")
+        return runCatching { ReportPillar.valueOf(norm) }.getOrNull() ?: when {
+            norm.startsWith("TRAIN") || norm == "GYM" -> ReportPillar.TRAINING
+            norm.startsWith("SLEEP") || norm.startsWith("RECOV") -> ReportPillar.SLEEP_RECOVERY
+            norm.startsWith("STACK") || norm.startsWith("SUPP") -> ReportPillar.STACK_ADHERENCE
+            norm.startsWith("LAB") || norm.startsWith("BLOOD") -> ReportPillar.LABS_OPTIMIZATION
+            else -> null
+        }
+    }
+
+    private fun parseReportSectionStatus(raw: String): ReportSectionStatus {
+        val norm = raw.trim().uppercase(Locale.US)
+        return runCatching { ReportSectionStatus.valueOf(norm) }.getOrNull() ?: when (norm) {
+            "OK", "OPTIMAL", "STRONG", "ON_TRACK" -> ReportSectionStatus.GOOD
+            "WARN", "WARNING", "MODERATE" -> ReportSectionStatus.CAUTION
+            "ALERT", "CRITICAL", "HIGH", "LOW" -> ReportSectionStatus.ATTENTION
+            else -> ReportSectionStatus.GOOD
+        }
+    }
+
+    internal fun localizedMuscleGroupName(group: RecoveryMuscleGroup, isUk: Boolean): String = when (group) {
+        RecoveryMuscleGroup.CHEST -> if (isUk) "Груди" else "Chest"
+        RecoveryMuscleGroup.BACK -> if (isUk) "Спина" else "Back"
+        RecoveryMuscleGroup.SHOULDERS -> if (isUk) "Плечі" else "Shoulders"
+        RecoveryMuscleGroup.THIGHS -> if (isUk) "Стегна" else "Thighs"
+        RecoveryMuscleGroup.GLUTES -> if (isUk) "Сідниці" else "Glutes"
+        RecoveryMuscleGroup.BICEPS -> if (isUk) "Біцепс" else "Biceps"
+        RecoveryMuscleGroup.TRICEPS -> if (isUk) "Трицепс" else "Triceps"
+        RecoveryMuscleGroup.ABS -> if (isUk) "Прес" else "Abs"
+        RecoveryMuscleGroup.CALVES -> if (isUk) "Литки" else "Calves"
+        RecoveryMuscleGroup.FOREARMS -> if (isUk) "Передпліччя" else "Forearms"
+    }
+
+    private fun localizedDosePerDayUnit(unit: NormalizedDoseUnit, isUk: Boolean): String = when (unit) {
+        NormalizedDoseUnit.G -> if (isUk) "г/д" else "g/d"
+        NormalizedDoseUnit.MG -> if (isUk) "мг/д" else "mg/d"
+        NormalizedDoseUnit.MCG -> if (isUk) "мкг/д" else "mcg/d"
+        NormalizedDoseUnit.IU -> if (isUk) "МО/д" else "IU/d"
+        NormalizedDoseUnit.ML -> if (isUk) "мл/д" else "ml/d"
+        NormalizedDoseUnit.COUNT -> if (isUk) "порц./д" else "serv/d"
+    }
+
+    private fun formatDoseValue(value: Double, unit: NormalizedDoseUnit): String {
+        val rounded1 = (value * 10.0).roundToInt() / 10.0
+        return if (unit == NormalizedDoseUnit.IU || rounded1 % 1.0 == 0.0) {
+            rounded1.roundToInt().toString()
+        } else {
+            String.format(Locale.US, "%.1f", rounded1)
+        }
+    }
+
+    private fun formatKgOneDecimal(kg: Double): String {
+        val rounded = (kg * 10.0).roundToInt() / 10.0
+        return if (rounded % 1.0 == 0.0) {
+            rounded.roundToInt().toString()
+        } else {
+            String.format(Locale.US, "%.1f", rounded)
+        }
+    }
+
+    internal fun pluralUk(count: Int, one: String, few: String, many: String): String {
+        val absN = kotlin.math.abs(count)
+        val mod100 = absN % 100
+        val mod10 = absN % 10
+        return when {
+            mod100 in 11..14 -> many
+            mod10 == 1 -> one
+            mod10 in 2..4 -> few
+            else -> many
+        }
     }
 }

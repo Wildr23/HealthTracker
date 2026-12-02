@@ -237,8 +237,8 @@ private fun ExerciseGoalCard(
             }
 
             // Prominent Current -> Target row
-            val curText = prog.currentWeightKg?.let { "${PrEngine.formatKg(it)} $unitKg" } ?: "—"
-            val tgtText = "${PrEngine.formatKg(prog.targetWeightKg)} $unitKg"
+            val curText = prog.currentWeightKg?.let { "${formatGoalKg1Decimal(it)} $unitKg" } ?: "—"
+            val tgtText = "${formatGoalKg1Decimal(prog.targetWeightKg)} $unitKg"
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Bottom,
@@ -303,7 +303,7 @@ private fun ExerciseGoalCard(
                             text = if (prog.isAchieved) {
                                 stringResource(R.string.goals_achieved_badge)
                             } else {
-                                stringResource(R.string.goals_to_go_kg, PrEngine.formatKg(prog.remainingKg))
+                                stringResource(R.string.goals_to_go_kg, formatGoalKg1Decimal(prog.remainingKg))
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (prog.isAchieved) semantic.statusGood else MaterialTheme.colorScheme.primary,
@@ -354,5 +354,14 @@ private fun ExerciseGoalCard(
                 }
             }
         }
+    }
+}
+
+private fun formatGoalKg1Decimal(kg: Double): String {
+    val rounded = kotlin.math.round(kg * 10.0) / 10.0
+    return if (rounded % 1.0 == 0.0) {
+        String.format(Locale.US, "%.0f", rounded)
+    } else {
+        String.format(Locale.US, "%.1f", rounded)
     }
 }

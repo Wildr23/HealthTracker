@@ -323,21 +323,7 @@ fun StackScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        floatingActionButton = {
-            if (!state.isStackEmpty && selectedTab != 2) {
-                FloatingActionButton(
-                    onClick = {
-                        editingItemId = null
-                        prefillEntry = null
-                        showAddSheet = true
-                    },
-                    containerColor = ElectricBlue
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = stringResource(R.string.stack_add_manual))
-                }
-            }
-        }
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -370,12 +356,12 @@ fun StackScreen(
                 val bottlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     if (uri != null) viewModel.scanSupplementBottleUri(uri, isUk)
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     AssistChip(
                         onClick = {
@@ -1428,7 +1414,7 @@ private fun StackTodayTab(
                                         ) {
                                             Icon(Icons.Default.AccessTime, contentDescription = null, tint = GoldPr, modifier = Modifier.size(13.dp))
                                             Text(
-                                                text = "$mgVal mg • $hhmm",
+                                                text = "$mgVal ${stringResource(R.string.unit_mg)} • $hhmm",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
@@ -1825,9 +1811,10 @@ private fun StackInventoryTab(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
+                            val cafLabel = if (isUk) "мг кофеїну" else "mg caffeine"
                             Text(
                                 text = stringResource(categoryLabelRes(item.category)) +
-                                    ((item.caffeineMgPerServing ?: 0).takeIf { it > 0 }?.let { " • $it mg caffeine" } ?: "") +
+                                    ((item.caffeineMgPerServing ?: 0).takeIf { it > 0 }?.let { " • $it $cafLabel" } ?: "") +
                                     (if (ui.dueTodayCount > 0) " • ${ui.takenTodayCount}/${ui.dueTodayCount}" else ""),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1988,12 +1975,13 @@ private fun StackHistoryTab(
                     )
                 }
                 items(entries, key = { it.log.id }) { entry ->
+                    val mgUnit = stringResource(R.string.unit_mg)
                     val itemName = entry.item?.let { if (isUk) it.nameUk else it.nameEn }
-                        ?: "${entry.log.caffeineMg ?: 0} mg"
+                        ?: "${entry.log.caffeineMg ?: 0} $mgUnit"
                     val unitStr = entry.item?.let { unitLabel(it.unit, isUk) } ?: ""
                     val timeStr = entry.log.takenAt.atZone(zone).toLocalTime()
                         .format(DateTimeFormatter.ofPattern("HH:mm"))
-                    val cafStr = entry.log.caffeineMg?.takeIf { it > 0 }?.let { " • $it mg" } ?: ""
+                    val cafStr = entry.log.caffeineMg?.takeIf { it > 0 }?.let { " • $it $mgUnit" } ?: ""
 
                     ObsidianCard(
                         onClick = { onEditLogTime(entry) },

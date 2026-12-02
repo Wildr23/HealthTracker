@@ -992,6 +992,7 @@ object HolisticHealthSnapshotBuilder {
             !d.isBefore(startDate) && !d.isAfter(endDate)
         }
         val logsBySuppId = logsInPeriod.groupBy { it.supplementId }
+        val allLogsBySuppId = cleanLogs.groupBy { it.supplementId }
         val stackById = cleanStack.associateBy { it.item.id }
 
         val adherenceItems = cleanStack.map { sw ->
@@ -1000,7 +1001,21 @@ object HolisticHealthSnapshotBuilder {
             val suppLogs = logsBySuppId[item.id].orEmpty()
             val logsByDay = suppLogs.groupBy { it.takenAt.atZone(zoneId).toLocalDate() }
 
-            val scheduledDates = periodDates.filter { date ->
+            // Fair tracking window: in 30D/90D windows, clamp denominator to max(startDate, earliest known existence/log date)
+            // so recently added supplements are not penalized for days before they existed, while 7D windows keep full 7-day accountability.
+            val firstLogDate = allLogsBySuppId[item.id]
+                ?.minOfOrNull { it.takenAt.atZone(zoneId).toLocalDate() }
+            val updatedDate = item.updatedAt.atZone(zoneId).toLocalDate()
+                .takeIf { !it.isAfter(endDate) }
+            val itemStartDate = listOfNotNull(item.cycleStartDate, firstLogDate, updatedDate).minOrNull()
+            val effectiveStartDate = if (periodDates.size > 7 && itemStartDate != null && itemStartDate.isAfter(startDate)) {
+                itemStartDate
+            } else {
+                startDate
+            }
+            val effectivePeriodDates = periodDates.filter { !it.isBefore(effectiveStartDate) }
+
+            val scheduledDates = effectivePeriodDates.filter { date ->
                 SupplementScheduleEngine.isCycleActiveOnDate(item, date) &&
                     SupplementScheduleEngine.isScheduledForDate(sw.schedules, date)
             }
@@ -1023,7 +1038,7 @@ object HolisticHealthSnapshotBuilder {
             }
 
             val totalTakenDoseRaw = suppLogs.sumOf { it.dose.coerceAtLeast(0.0) }
-            val divisorDays = scheduledDays.coerceAtLeast(periodDates.size).coerceAtLeast(1)
+            val divisorDays = scheduledDays.coerceAtLeast(effectivePeriodDates.size).coerceAtLeast(1)
             val avgDailyRaw = (totalTakenDoseRaw / divisorDays).round2()
             val (normDose, normUnit) = normalizeDailyDose(avgDailyRaw, item.unit, tag)
 
