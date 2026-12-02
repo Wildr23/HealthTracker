@@ -31,6 +31,7 @@ import com.gymtracker.app.domain.CaffeineSleepStatus
 import com.gymtracker.app.domain.DailyReadinessSnapshot
 import com.gymtracker.app.domain.LiveDaytimeHrSample
 import com.gymtracker.app.domain.ReadinessEngine
+import com.gymtracker.app.domain.StackDayClock
 import com.gymtracker.app.domain.SupplementScheduleEngine
 import com.gymtracker.app.work.WorkoutTimerService
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -196,18 +197,22 @@ class TodayViewModel @Inject constructor(
         }
 
         val (allActiveStack, recentLogs, recentPreLog) = extra.stackTriple
-        val todayLogs = recentLogs.filter { it.deletedAt == null && !it.takenAt.isBefore(todayStart) }
+        val stackLogicalToday = StackDayClock.logicalDateFor(now, zone)
+        val (stackDayStart, stackDayEnd) = StackDayClock.windowForLogicalDate(stackLogicalToday, zone)
+        val todayLogs = recentLogs.filter {
+            it.deletedAt == null && !it.takenAt.isBefore(stackDayStart) && it.takenAt.isBefore(stackDayEnd)
+        }
         val activeTodayDoses = allActiveStack
             .filter {
                 it.item.notes != SupplementRepository.QUICK_CAFFEINE_TAG &&
-                    SupplementScheduleEngine.isCycleActiveOnDate(it.item, today)
+                    SupplementScheduleEngine.isCycleActiveOnDate(it.item, stackLogicalToday)
             }
             .flatMap { sw ->
                 SupplementScheduleEngine.matchTodayDoses(
                     sw = sw,
                     todayLogs = todayLogs,
                     logScheduleMap = extra.prefs.stackLogScheduleMap,
-                    today = today,
+                    today = stackLogicalToday,
                     bedtimeMinutesOfDay = extra.prefs.bedtimeMinutesOfDay,
                     zoneId = zone
                 )

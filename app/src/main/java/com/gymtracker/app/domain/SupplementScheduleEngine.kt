@@ -277,7 +277,7 @@ object SupplementScheduleEngine {
         if (items.isEmpty()) return 0 to 0
         val logsByDate = logs
             .filter { it.deletedAt == null }
-            .groupBy { Instant.ofEpochSecond(it.takenAt.epochSecond).atZone(zoneId).toLocalDate() }
+            .groupBy { StackDayClock.logicalDateFor(it.takenAt, zoneId) }
 
         var expectedTotal = 0
         var takenTotal = 0

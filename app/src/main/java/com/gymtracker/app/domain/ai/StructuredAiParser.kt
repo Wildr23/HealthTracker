@@ -154,11 +154,15 @@ object AiClinicalPromptPolicy {
         isUk: Boolean
     ): AiPromptSpec {
         val lang = if (isUk) "Ukrainian (українською мовою)" else "English"
+        val ukPurityRule = if (isUk) {
+            " UKRAINIAN LANGUAGE PURITY: Strictly forbid raw internal enum keys (RED_RECOVERY, GREEN_PUSH, AMBER_AUTOREGULATE), untranslated English words (e.g. baseline — use «базовий рівень»), and Russianisms (e.g. возобновлення, восстановлення — use «відновлення»)."
+        } else ""
         val sysPrompt = "You are an evidence-based sports physiologist and clinical wellness analyst. " +
             "Write concisely, objectively, and neutrally in $lang. " +
             "CRITICAL CLINICAL BOUNDARY: Maintain a 100% objective, clinical tone across all training, sleep, recovery, supplement, and blood lab sections. " +
-            "Never use slang, profanity, or hype. Do NOT diagnose diseases or prescribe drugs. " +
-            "Return ONLY valid JSON matching schemaVersion=2:\n" +
+            "Never use slang, profanity, or hype. Do NOT diagnose diseases or prescribe drugs." +
+            ukPurityRule +
+            " Return ONLY valid JSON matching schemaVersion=2:\n" +
             """{"schemaVersion":2,"periodLabel":"...","overallScoreLabel":"...","executiveVerdict":"Max 2 concise sentences.","sections":[{"pillar":"TRAINING","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"SLEEP_RECOVERY","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"STACK_ADHERENCE","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"LABS_OPTIMIZATION","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]}],"actionPlan":[{"title":"<=12 words","detail":"<=20 words","targetRoute":"GYM_GOALS|STACK|LABS|SLEEP|RECOVERY"}]}"""
         val userPrompt = "Analyze this anonymized ${periodType.name} holistic health snapshot JSON ($cycleNote) and return the strict 4-pillar StructuredPeriodicReport v2 JSON covering TRAINING, SLEEP_RECOVERY, STACK_ADHERENCE (protein, creatine, vitamins, caffeine), and LABS_OPTIMIZATION (flagged markers + safety-verified stack adjustments).\n\nJSON:\n$metricsJson"
 

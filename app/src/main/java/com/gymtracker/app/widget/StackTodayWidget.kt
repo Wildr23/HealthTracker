@@ -35,6 +35,7 @@ import com.gymtracker.app.MainActivity
 import com.gymtracker.app.R
 import com.gymtracker.app.data.prefs.AppLanguage
 import com.gymtracker.app.data.repo.SupplementRepository
+import com.gymtracker.app.domain.StackDayClock
 import com.gymtracker.app.domain.SupplementScheduleEngine
 import com.gymtracker.app.ui.navigation.Routes
 import com.gymtracker.app.ui.widget.WidgetColors
@@ -175,22 +176,23 @@ class StackTodayWidget : GlanceAppWidget() {
             AppLanguage.SYSTEM -> Locale.getDefault().language.equals("uk", ignoreCase = true)
         }
         val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
-        val todayStart = today.atStartOfDay(zone).toInstant()
+        val logicalToday = StackDayClock.logicalToday(zoneId = zone)
+        val (todayStart, todayEnd) = StackDayClock.windowForLogicalDate(logicalToday, zone)
 
         val stack = db.supplementDao().getActiveWithSchedulesOnce()
             .filter {
                 it.item.notes != SupplementRepository.QUICK_CAFFEINE_TAG &&
-                    SupplementScheduleEngine.isCycleActiveOnDate(it.item, today)
+                    SupplementScheduleEngine.isCycleActiveOnDate(it.item, logicalToday)
             }
         val todayLogs = db.supplementDao().observeLogsSince(todayStart).first()
+            .filter { it.deletedAt == null && it.takenAt.isBefore(todayEnd) }
 
         val matched = stack.flatMap { sw ->
             SupplementScheduleEngine.matchTodayDoses(
                 sw = sw,
                 todayLogs = todayLogs,
                 logScheduleMap = prefs.stackLogScheduleMap,
-                today = today,
+                today = logicalToday,
                 bedtimeMinutesOfDay = prefs.bedtimeMinutesOfDay,
                 zoneId = zone
             ).map { dose ->

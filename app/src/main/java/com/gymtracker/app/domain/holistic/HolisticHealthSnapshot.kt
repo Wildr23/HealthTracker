@@ -40,6 +40,7 @@ import com.gymtracker.app.domain.ProgressionStatus
 import com.gymtracker.app.domain.ReadinessEngine
 import com.gymtracker.app.domain.ReadinessStatus
 import com.gymtracker.app.domain.RecoveryMuscleGroup
+import com.gymtracker.app.domain.StackDayClock
 import com.gymtracker.app.domain.SupplementInteractionEngine
 import com.gymtracker.app.domain.SupplementScheduleEngine
 import com.gymtracker.app.domain.TrainingPeriodizationEngine
@@ -988,7 +989,7 @@ object HolisticHealthSnapshotBuilder {
         }.toList()
 
         val logsInPeriod = cleanLogs.filter { log ->
-            val d = log.takenAt.atZone(zoneId).toLocalDate()
+            val d = StackDayClock.logicalDateFor(log.takenAt, zoneId)
             !d.isBefore(startDate) && !d.isAfter(endDate)
         }
         val logsBySuppId = logsInPeriod.groupBy { it.supplementId }
@@ -999,12 +1000,12 @@ object HolisticHealthSnapshotBuilder {
             val item = sw.item
             val tag = SupplementInteractionEngine.classify(item)
             val suppLogs = logsBySuppId[item.id].orEmpty()
-            val logsByDay = suppLogs.groupBy { it.takenAt.atZone(zoneId).toLocalDate() }
+            val logsByDay = suppLogs.groupBy { StackDayClock.logicalDateFor(it.takenAt, zoneId) }
 
             // Fair tracking window: in 30D/90D windows, clamp denominator to max(startDate, earliest known existence/log date)
             // so recently added supplements are not penalized for days before they existed, while 7D windows keep full 7-day accountability.
             val firstLogDate = allLogsBySuppId[item.id]
-                ?.minOfOrNull { it.takenAt.atZone(zoneId).toLocalDate() }
+                ?.minOfOrNull { StackDayClock.logicalDateFor(it.takenAt, zoneId) }
             val updatedDate = item.updatedAt.atZone(zoneId).toLocalDate()
                 .takeIf { !it.isAfter(endDate) }
             val itemStartDate = listOfNotNull(item.cycleStartDate, firstLogDate, updatedDate).minOrNull()

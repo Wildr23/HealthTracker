@@ -45,6 +45,15 @@ class AiCoachMoodClinicalBoundaryTest {
         assertTrue("Periodic report must enforce JSON mode", periodicEn.jsonMode)
         assertTrue("Periodic report must enforce 4 pillars", periodicEn.userPrompt.contains("STACK_ADHERENCE"))
         assertTrue("Periodic report must enforce labs pillar", periodicEn.userPrompt.contains("LABS_OPTIMIZATION"))
+
+        // Ukrainian report prompt language purity rule
+        assertTrue(periodicUk.systemPrompt.contains("RED_RECOVERY"))
+        assertTrue(periodicUk.systemPrompt.contains("GREEN_PUSH"))
+        assertTrue(periodicUk.systemPrompt.contains("AMBER_AUTOREGULATE"))
+        assertTrue(periodicUk.systemPrompt.contains("baseline"))
+        assertTrue(periodicUk.systemPrompt.contains("возобновлення"))
+        assertTrue(periodicUk.systemPrompt.contains("восстановлення"))
+        assertFalse(periodicEn.systemPrompt.contains("возобновлення"))
     }
 
     @Test

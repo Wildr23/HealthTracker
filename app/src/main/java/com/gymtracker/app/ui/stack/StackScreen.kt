@@ -45,6 +45,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.filled.Delete
@@ -184,6 +186,7 @@ fun StackScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedDayOffset by rememberSaveable { mutableIntStateOf(0) }
     var editingItemId by rememberSaveable { mutableStateOf<Long?>(null) }
     var prefillEntry by remember { mutableStateOf<SupplementReferenceEntry?>(null) }
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
@@ -199,6 +202,10 @@ fun StackScreen(
     val editingWithSchedules = remember(state.shelfItems, editingItemId) {
         val id = editingItemId ?: return@remember null
         state.shelfItems.firstOrNull { it.withSchedules.item.id == id }?.withSchedules
+    }
+
+    LaunchedEffect(selectedDayOffset) {
+        viewModel.setSelectedDayOffset(selectedDayOffset)
     }
 
     LaunchedEffect(prefillOptimization) {
@@ -582,6 +589,10 @@ fun StackScreen(
                 0 -> StackTodayTab(
                     state = state,
                     isUk = isUk,
+                    selectedDayOffset = selectedDayOffset,
+                    onSelectDayOffset = { offset ->
+                        selectedDayOffset = offset.coerceIn(StackViewModel.MIN_DAY_OFFSET, 0)
+                    },
                     hasNotifPerm = hasNotifPerm,
                     canExactAlarm = canExactAlarm,
                     onRequestNotifPerm = openNotifPermission,
@@ -788,8 +799,10 @@ fun StackScreen(
     timeTargetDose?.let { dose ->
         val zone = ZoneId.systemDefault()
         val existingLogId = dose.takenTodayLogId
-        val baseDate = dose.takenAt?.atZone(zone)?.toLocalDate() ?: LocalDate.now(zone)
-        val initTime = dose.takenAt?.atZone(zone)?.toLocalTime() ?: LocalTime.now(zone)
+        val baseDate = dose.takenAt?.atZone(zone)?.toLocalDate() ?: state.selectedDate
+        val initTime = dose.takenAt?.atZone(zone)?.toLocalTime()
+            ?: dose.schedule?.timeOfDay
+            ?: LocalTime.now(zone)
         val schedTime = dose.schedule?.timeOfDay
         val name = if (isUk) dose.item.nameUk else dose.item.nameEn
         IntakeTimePickerDialog(
@@ -1067,6 +1080,8 @@ private fun CaffeineLogTimeDialog(
 private fun StackTodayTab(
     state: StackUiState,
     isUk: Boolean,
+    selectedDayOffset: Int,
+    onSelectDayOffset: (Int) -> Unit,
     hasNotifPerm: Boolean,
     canExactAlarm: Boolean,
     onRequestNotifPerm: () -> Unit,
@@ -1133,6 +1148,104 @@ private fun StackTodayTab(
                 }
             }
         } else {
+            // 0. Compact Date Switcher (< Yesterday | Today >) clamped to [-7..0]
+            item(key = "stack_date_switcher") {
+                val isToday = selectedDayOffset == 0
+                val canStepBack = selectedDayOffset > StackViewModel.MIN_DAY_OFFSET
+                val canStepForward = selectedDayOffset < 0
+                val locale = if (isUk) Locale("uk", "UA") else Locale.ENGLISH
+                val shortDateStr = remember(state.selectedDate, isUk) {
+                    state.selectedDate.format(DateTimeFormatter.ofPattern("d MMM", locale))
+                }
+                val primaryDayLabel = when (selectedDayOffset) {
+                    0 -> stringResource(R.string.stack_history_today)
+                    -1 -> stringResource(R.string.stack_history_yesterday)
+                    else -> state.selectedDate.format(DateTimeFormatter.ofPattern("EEE, d MMM", locale))
+                }
+                val centerLabel = if (selectedDayOffset >= -1) {
+                    "$primaryDayLabel • $shortDateStr"
+                } else {
+                    primaryDayLabel
+                }
+
+                ObsidianCard(
+                    highlightedBorder = if (!isToday) ElectricBlue else null,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        IconButton(
+                            onClick = { onSelectDayOffset(selectedDayOffset - 1) },
+                            enabled = canStepBack,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronLeft,
+                                contentDescription = if (isUk) "Попередній день" else "Previous day",
+                                tint = if (canStepBack) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                }
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = !isToday) { onSelectDayOffset(0) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = centerLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isToday) MaterialTheme.colorScheme.onSurface else ElectricBlue,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!isToday) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = ElectricBlue.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.stack_history_today),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ElectricBlue,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { onSelectDayOffset(selectedDayOffset + 1) },
+                            enabled = canStepForward,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = if (isUk) "Наступний день" else "Next day",
+                                tint = if (canStepForward) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             // 1. Slim Daily Checklist Header Card (Apple Health / SuppCo ring + streak + compat shortcut)
             item {
                 val total = state.totalDueTodayCount.coerceAtLeast(1)

@@ -34,6 +34,7 @@ import com.gymtracker.app.domain.LiveDaytimeHrSample
 import com.gymtracker.app.domain.PersonalizedDosingEngine
 import com.gymtracker.app.domain.PersonalizedStackAdvice
 import com.gymtracker.app.domain.ReadinessEngine
+import com.gymtracker.app.domain.StackDayClock
 import com.gymtracker.app.domain.StackInteraction
 import com.gymtracker.app.domain.StackTimeSlot
 import com.gymtracker.app.domain.SupplementInteractionEngine
@@ -109,6 +110,9 @@ data class StackUiState(
     val caffeineAnalysis: CaffeineAnalysis? = null,
     val takenTodayCount: Int = 0,
     val totalDueTodayCount: Int = 0,
+    val logicalToday: LocalDate = StackDayClock.logicalToday(),
+    val selectedDate: LocalDate = logicalToday,
+    val selectedDayOffset: Int = 0,
     val streakDays: Int = 0,
     val adherence14dPercent: Int = 0,
     val bedtimeMinutesOfDay: Int = 0,
@@ -152,6 +156,8 @@ class StackViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val clockTick = MutableStateFlow(0L)
+    private val selectedDayOffsetFlow = MutableStateFlow(0)
+    private val viewTriggerFlow = combine(clockTick, selectedDayOffsetFlow) { tick, offset -> tick to offset }
     private val nextReminderFlow = MutableStateFlow<NextReminderInfo?>(null)
     private val aiStackFlow = MutableStateFlow(StackAiState())
     private val _events = MutableSharedFlow<StackSnackbarEvent>(extraBufferCapacity = 4)
@@ -193,7 +199,7 @@ class StackViewModel @Inject constructor(
     private val coreStackFlow = combine(
         supplementRepository.observeAllActiveStack(),
         supplementRepository.observeLogsSince(
-            LocalDate.now().minusDays(14).atStartOfDay(ZoneId.systemDefault()).toInstant()
+            LocalDate.now().minusDays(15).atStartOfDay(ZoneId.systemDefault()).toInstant()
         ),
         prefsRepo.preferences
     ) { allActive, logs14d, prefs ->
@@ -204,22 +210,31 @@ class StackViewModel @Inject constructor(
         coreStackFlow,
         contextHealthFlow,
         nextReminderFlow,
-        clockTick,
+        viewTriggerFlow,
         aiStackFlow
-    ) { (allActive, logs14d, prefs), ctx, nextRem, _, aiSt ->
+    ) { (allActive, logs14d, prefs), ctx, nextRem, (_, rawDayOffset), aiSt ->
         val zone = ZoneId.systemDefault()
         val now = Instant.now()
-        val today = LocalDate.now(zone)
-        val todayStart = today.atStartOfDay(zone).toInstant()
+        val calendarToday = LocalDate.now(zone)
+        val logicalToday = StackDayClock.logicalDateFor(now, zone)
+        val clampedOffset = rawDayOffset.coerceIn(MIN_DAY_OFFSET, 0)
+        val selectedDate = logicalToday.plusDays(clampedOffset.toLong())
+        val (selectedDayStart, selectedDayEnd) = StackDayClock.windowForLogicalDate(selectedDate, zone)
+        val (logicalTodayStart, logicalTodayEnd) = StackDayClock.windowForLogicalDate(logicalToday, zone)
 
         val visibleStack = allActive.filter { it.item.notes != SupplementRepository.QUICK_CAFFEINE_TAG }
         val itemsById = allActive.associateBy { it.item.id }
 
-        val todayLogs = logs14d.filter { it.deletedAt == null && !it.takenAt.isBefore(todayStart) }
+        val selectedDayLogs = logs14d.filter {
+            it.deletedAt == null && !it.takenAt.isBefore(selectedDayStart) && it.takenAt.isBefore(selectedDayEnd)
+        }
+        val logicalTodayLogs = logs14d.filter {
+            it.deletedAt == null && !it.takenAt.isBefore(logicalTodayStart) && it.takenAt.isBefore(logicalTodayEnd)
+        }
 
         val interactions = SupplementInteractionEngine.analyzeStack(
             items = visibleStack,
-            todayLogs = todayLogs,
+            todayLogs = selectedDayLogs,
             now = now,
             bedtimeMinutesOfDay = prefs.bedtimeMinutesOfDay,
             zoneId = zone
@@ -238,16 +253,16 @@ class StackViewModel @Inject constructor(
             val thresh = sw.item.lowStockThreshold ?: 5.0
             val lowStock = rem != null && rem <= thresh
             val liveWarn = conflictWarningsByItemId[sw.item.id]?.firstOrNull()
-            val cyclePhase = SupplementScheduleEngine.computeCycleStatus(sw.item, today)
+            val cyclePhase = SupplementScheduleEngine.computeCycleStatus(sw.item, selectedDate)
             val rec = SupplementInteractionEngine.recommendationFor(sw.item)
             val daysRem = SupplementScheduleEngine.estimateDaysRemaining(sw.item, sw.schedules)
 
             val matched = if (cyclePhase !is CyclePhase.Off && cyclePhase !is CyclePhase.Completed) {
                 SupplementScheduleEngine.matchTodayDoses(
                     sw = sw,
-                    todayLogs = todayLogs,
+                    todayLogs = selectedDayLogs,
                     logScheduleMap = prefs.stackLogScheduleMap,
-                    today = today,
+                    today = selectedDate,
                     bedtimeMinutesOfDay = prefs.bedtimeMinutesOfDay,
                     zoneId = zone
                 )
@@ -305,11 +320,12 @@ class StackViewModel @Inject constructor(
         val (streak, adherence) = SupplementScheduleEngine.computeStreakAndAdherence(
             items = visibleStack,
             logs = logs14d,
-            today = today,
+            today = logicalToday,
             zoneId = zone,
             days = 14
         )
 
+        // IMPORTANT: Caffeine Guard decay stays strictly on real wall-clock Instant timestamps (`now`).
         val cafWindowStart = now.minusSeconds(36 * 3600L)
         val caffeineDoses = logs14d.mapNotNull { log ->
             if (log.deletedAt != null || log.takenAt.isBefore(cafWindowStart)) return@mapNotNull null
@@ -337,7 +353,7 @@ class StackViewModel @Inject constructor(
             .take(50)
             .map { log -> StackLogEntryUi(log = log, item = itemsById[log.supplementId]?.item) }
 
-        val todayCafEntries = todayLogs
+        val todayCafEntries = logicalTodayLogs
             .filter { log ->
                 val item = itemsById[log.supplementId]?.item
                 val mg = log.caffeineMg ?: item?.caffeineMgPerServing ?: 0
@@ -358,7 +374,7 @@ class StackViewModel @Inject constructor(
             todayHrSamples = ctx.todayHrSamples.map { LiveDaytimeHrSample(it.time, it.bpm) },
             dailyHrAvgByDate = ctx.dailyHrByDate.mapValues { it.value.avgBpm },
             hcWorkoutWindowsToday = ctx.hcWorkoutWindowsToday,
-            today = today,
+            today = calendarToday,
             zoneId = zone,
             now = now
         )
@@ -393,6 +409,9 @@ class StackViewModel @Inject constructor(
             caffeineAnalysis = cafAnalysis,
             takenTodayCount = allDoses.count { it.takenTodayLogId != null },
             totalDueTodayCount = allDoses.size,
+            logicalToday = logicalToday,
+            selectedDate = selectedDate,
+            selectedDayOffset = clampedOffset,
             streakDays = streak,
             adherence14dPercent = adherence,
             bedtimeMinutesOfDay = prefs.bedtimeMinutesOfDay,
@@ -417,6 +436,13 @@ class StackViewModel @Inject constructor(
         viewModelScope.launch {
             nextReminderFlow.value = runCatching { reminderScheduler.getNextScheduledReminder() }.getOrNull()
             clockTick.value++
+        }
+    }
+
+    fun setSelectedDayOffset(offset: Int) {
+        val clamped = offset.coerceIn(MIN_DAY_OFFSET, 0)
+        if (selectedDayOffsetFlow.value != clamped) {
+            selectedDayOffsetFlow.value = clamped
         }
     }
 
@@ -456,8 +482,16 @@ class StackViewModel @Inject constructor(
             if (existingLogId != null) {
                 supplementRepository.undoLog(existingLogId)
             } else {
+                val zone = ZoneId.systemDefault()
+                val takenAt = StackDayClock.defaultTakenAtForLogicalDate(
+                    selectedLogicalDate = uiState.value.selectedDate,
+                    scheduledTime = doseUi.schedule?.timeOfDay,
+                    now = Instant.now(),
+                    zoneId = zone
+                )
                 val logId = supplementRepository.logIntake(
                     itemId = doseUi.item.id,
+                    takenAt = takenAt,
                     scheduleId = doseUi.schedule?.id
                 )
                 if (logId > 0L) {
@@ -498,8 +532,15 @@ class StackViewModel @Inject constructor(
         viewModelScope.launch {
             val pending = group.doses.filter { it.takenTodayLogId == null }
             if (pending.isEmpty()) return@launch
+            val zone = ZoneId.systemDefault()
+            val takenAt = StackDayClock.defaultTakenAtForLogicalDate(
+                selectedLogicalDate = uiState.value.selectedDate,
+                scheduledTime = pending.firstOrNull()?.schedule?.timeOfDay,
+                now = Instant.now(),
+                zoneId = zone
+            )
             val targets = pending.map { it.item.id to it.schedule?.id }
-            val createdIds = supplementRepository.logBatch(targets)
+            val createdIds = supplementRepository.logBatch(targets, takenAt = takenAt)
             if (createdIds.isNotEmpty()) {
                 _events.tryEmit(
                     StackSnackbarEvent.LoggedWithUndo(
@@ -698,4 +739,8 @@ class StackViewModel @Inject constructor(
         val scaleMap: Map<LocalDate, com.gymtracker.app.data.scale.ScaleReadingSnapshot>,
         val workouts: List<com.gymtracker.app.data.db.WorkoutFull>
     )
+
+    companion object {
+        const val MIN_DAY_OFFSET: Int = -7
+    }
 }
