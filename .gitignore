@@ -16,10 +16,15 @@ app/build/
 *.apk
 *.aab
 .idea/
+.idea/workspace.xml
 *.iml
 *.hprof
 .cxx/
 captures/
+
+# OS metadata
+.DS_Store
+Thumbs.db
 
 # Keystores & secrets
 *.jks
