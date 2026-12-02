@@ -99,6 +99,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,12 +132,15 @@ import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.domain.AdvicePriority
 import com.gymtracker.app.domain.CaffeineSleepStatus
 import com.gymtracker.app.domain.CyclePhase
+import com.gymtracker.app.domain.IngredientTag
 import com.gymtracker.app.domain.InteractionKind
 import com.gymtracker.app.domain.PersonalizedStackAdvice
 import com.gymtracker.app.domain.StackInteraction
 import com.gymtracker.app.domain.StackTimeSlot
 import com.gymtracker.app.domain.SupplementInteractionEngine
+import com.gymtracker.app.domain.SupplementRecommendation
 import com.gymtracker.app.domain.SupplementReferenceEntry
+import com.gymtracker.app.domain.holistic.StackOptimizationItem
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.components.CaffeineDecayChart
@@ -169,6 +173,8 @@ private data class ScheduleDraft(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StackScreen(
+    prefillOptimization: StackOptimizationItem? = null,
+    onPrefillConsumed: () -> Unit = {},
     viewModel: StackViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -177,17 +183,59 @@ fun StackScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var editingWithSchedules by remember { mutableStateOf<SupplementWithSchedules?>(null) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var editingItemId by rememberSaveable { mutableStateOf<Long?>(null) }
     var prefillEntry by remember { mutableStateOf<SupplementReferenceEntry?>(null) }
-    var showAddSheet by remember { mutableStateOf(false) }
-    var showCompatGuide by remember { mutableStateOf(false) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var showCompatGuide by rememberSaveable { mutableStateOf(false) }
     var restockTarget by remember { mutableStateOf<StackShelfItemUi?>(null) }
-    var showBedtimeDialog by remember { mutableStateOf(false) }
+    var showBedtimeDialog by rememberSaveable { mutableStateOf(false) }
     var timeTargetDose by remember { mutableStateOf<StackDoseItemUi?>(null) }
     var timeTargetLog by remember { mutableStateOf<StackLogEntryUi?>(null) }
     var caffeineDialogTarget by remember { mutableStateOf<StackLogEntryUi?>(null) }
-    var showCustomCaffeineDialog by remember { mutableStateOf(false) }
+    var showCustomCaffeineDialog by rememberSaveable { mutableStateOf(false) }
+    var showWebSearchDialog by rememberSaveable { mutableStateOf(false) }
+
+    val editingWithSchedules = remember(state.shelfItems, editingItemId) {
+        val id = editingItemId ?: return@remember null
+        state.shelfItems.firstOrNull { it.withSchedules.item.id == id }?.withSchedules
+    }
+
+    LaunchedEffect(prefillOptimization) {
+        if (prefillOptimization != null) {
+            val catalogEntry = prefillOptimization.targetTag?.let { tag ->
+                SupplementInteractionEngine.referenceCatalog().firstOrNull { it.tag == tag }
+            }
+            prefillEntry = if (catalogEntry != null) {
+                catalogEntry.copy(
+                    defaultDose = prefillOptimization.suggestedDose ?: catalogEntry.defaultDose,
+                    unit = prefillOptimization.suggestedUnit ?: catalogEntry.unit
+                )
+            } else {
+                SupplementReferenceEntry(
+                    tag = prefillOptimization.targetTag ?: IngredientTag.OTHER,
+                    nameUk = prefillOptimization.titleUk,
+                    nameEn = prefillOptimization.titleEn,
+                    category = SupplementCategory.OTHER,
+                    defaultDose = prefillOptimization.suggestedDose ?: 1.0,
+                    unit = prefillOptimization.suggestedUnit ?: SupplementUnit.CAPSULE,
+                    caffeineMg = 0,
+                    defaultTrigger = SupplementTrigger.WITH_MEAL,
+                    defaultTime = "09:00",
+                    recommendation = SupplementRecommendation(
+                        timingUk = prefillOptimization.reasonUk,
+                        timingEn = prefillOptimization.reasonEn,
+                        tipUk = prefillOptimization.reasonUk,
+                        tipEn = prefillOptimization.reasonEn,
+                        withFood = true
+                    )
+                )
+            }
+            editingItemId = null
+            showAddSheet = true
+            onPrefillConsumed()
+        }
+    }
 
     var hasNotifPerm by remember { mutableStateOf(checkNotifPerm(context)) }
     var canExactAlarm by remember { mutableStateOf(checkExactAlarmPerm(context)) }
@@ -280,7 +328,7 @@ fun StackScreen(
             if (!state.isStackEmpty && selectedTab != 2) {
                 FloatingActionButton(
                     onClick = {
-                        editingWithSchedules = null
+                        editingItemId = null
                         prefillEntry = null
                         showAddSheet = true
                     },
@@ -317,6 +365,233 @@ fun StackScreen(
                 )
             }
 
+            // Unified single header action bar (+ Add, Scan Bottle, Web Search, Guide)
+            if (selectedTab != 2) {
+                val bottlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) viewModel.scanSupplementBottleUri(uri, isUk)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AssistChip(
+                        onClick = {
+                            editingItemId = null
+                            prefillEntry = null
+                            showAddSheet = true
+                        },
+                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = ElectricBlue) },
+                        label = { Text(stringResource(R.string.stack_action_add_short), maxLines = 1) }
+                    )
+                    if (state.hasGeminiKey) {
+                        AssistChip(
+                            onClick = { bottlePicker.launch(arrayOf("image/*")) },
+                            enabled = !state.isScanningBottle,
+                            leadingIcon = {
+                                if (state.isScanningBottle) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = GoldPr)
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(
+                                        if (state.isScanningBottle) R.string.stack_action_scanning
+                                        else R.string.stack_action_scan_bottle
+                                    ),
+                                    maxLines = 1
+                                )
+                            }
+                        )
+                        AssistChip(
+                            onClick = { showWebSearchDialog = true },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp), tint = ElectricBlue) },
+                            label = { Text(stringResource(R.string.stack_action_web_search), maxLines = 1) }
+                        )
+                    }
+                    AssistChip(
+                        onClick = { showCompatGuide = true },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.MenuBook,
+                                contentDescription = stringResource(R.string.stack_compat_guide_btn),
+                                modifier = Modifier.size(16.dp),
+                                tint = if (state.activeConflictCount > 0) CoralEnergy else ElectricBlue
+                            )
+                        },
+                        label = {
+                            val badge = if (state.activeConflictCount > 0) " (${state.activeConflictCount})" else ""
+                            Text("${stringResource(R.string.stack_action_guide_short)}$badge", maxLines = 1)
+                        }
+                    )
+                }
+
+                if (state.hasGeminiKey) {
+
+                state.bottleScanError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CoralEnergy,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                    )
+                }
+
+                state.scannedBottleDraft?.let { draft ->
+                    var nameEn by remember(draft) { mutableStateOf(draft.nameEn) }
+                    var nameUk by remember(draft) { mutableStateOf(draft.nameUk) }
+                    var doseStr by remember(draft) { mutableStateOf(draft.defaultDose.toString()) }
+                    var servingsStr by remember(draft) { mutableStateOf(draft.servingsRemaining?.toInt()?.toString().orEmpty()) }
+                    AlertDialog(
+                        onDismissRequest = { viewModel.dismissScannedBottle() },
+                        title = { Text(if (isUk) "Розпізнана баночка (${draft.modelUsed})" else "Scanned Bottle (${draft.modelUsed})") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = if (isUk) nameUk else nameEn,
+                                    onValueChange = { if (isUk) nameUk = it else nameEn = it },
+                                    label = { Text(if (isUk) "Назва" else "Name") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = doseStr,
+                                        onValueChange = { doseStr = it },
+                                        label = { Text("${if (isUk) "Доза" else "Dose"} (${draft.unit.name})") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = servingsStr,
+                                        onValueChange = { servingsStr = it },
+                                        label = { Text(if (isUk) "Порцій" else "Servings") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                draft.notes?.let { n ->
+                                    Text(n, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(onClick = {
+                                val item = SupplementItemEntity(
+                                    nameEn = nameEn.trim().ifBlank { draft.nameEn },
+                                    nameUk = nameUk.trim().ifBlank { draft.nameUk },
+                                    category = draft.category,
+                                    defaultDose = doseStr.replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 } ?: draft.defaultDose,
+                                    unit = draft.unit,
+                                    caffeineMgPerServing = draft.caffeineMg,
+                                    servingsRemaining = servingsStr.toDoubleOrNull()?.takeIf { it > 0.0 },
+                                    notes = draft.notes
+                                )
+                                val defaultSched = listOf(
+                                    SupplementScheduleEntity(
+                                        supplementId = 0L,
+                                        triggerType = SupplementTrigger.WITH_MEAL,
+                                        timeOfDay = LocalTime.of(9, 0)
+                                    )
+                                )
+                                viewModel.saveSupplement(item, defaultSched)
+                                viewModel.dismissScannedBottle()
+                            }) {
+                                Text(if (isUk) "Додати в стек" else "Add to Stack")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { viewModel.dismissScannedBottle() }) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                        }
+                    )
+                }
+
+                if (showWebSearchDialog) {
+                    var query by remember { mutableStateOf("") }
+                    AlertDialog(
+                        onDismissRequest = {
+                            showWebSearchDialog = false
+                            viewModel.dismissWebSearchResult()
+                        },
+                        title = { Text(if (isUk) "Перевірка БАДів і взаємодій (Search)" else "Supplement Web Search") },
+                        text = {
+                            Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = query,
+                                    onValueChange = { query = it },
+                                    label = { Text(if (isUk) "Назва БАДу або питання" else "Supplement or interaction question") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { viewModel.searchSupplementWeb(query.ifBlank { if (isUk) "Перевір взаємодії всього мого поточного стеку" else "Check interactions across my current stack" }, isUk) },
+                                        enabled = !state.isSearchingWeb
+                                    ) {
+                                        if (state.isSearchingWeb) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+                                        Text(if (isUk) "Шукати" else "Search")
+                                    }
+                                }
+                                state.webSearchError?.let { err ->
+                                    Text(err, style = MaterialTheme.typography.bodySmall, color = CoralEnergy)
+                                }
+                                state.webSearchResult?.let { res ->
+                                    Text(
+                                        text = res.modelUsed,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ElectricBlue
+                                    )
+                                    Text(res.markdown.replace("**", ""), style = MaterialTheme.typography.bodySmall)
+                                    if (res.sources.isNotEmpty()) {
+                                        HorizontalDivider()
+                                        Text(
+                                            text = if (isUk) "Джерела:" else "Sources:",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        res.sources.take(4).forEach { src ->
+                                            Text(
+                                                text = "• ${src.title}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ElectricBlue,
+                                                modifier = Modifier.clickable {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(src.url)))
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showWebSearchDialog = false
+                                viewModel.dismissWebSearchResult()
+                            }) {
+                                Text(stringResource(R.string.action_close))
+                            }
+                        }
+                    )
+                }
+                }
+            }
+
             when (selectedTab) {
                 0 -> StackTodayTab(
                     state = state,
@@ -328,7 +603,7 @@ fun StackScreen(
                     onOpenCompatGuide = { showCompatGuide = true },
                     onSeedStarterStack = { viewModel.seedDefaultStack() },
                     onOpenAddManual = {
-                        editingWithSchedules = null
+                        editingItemId = null
                         prefillEntry = null
                         showAddSheet = true
                     },
@@ -336,7 +611,7 @@ fun StackScreen(
                     onOpenDoseTimePicker = { timeTargetDose = it },
                     onTakeAllSlot = { grp, en, uk -> viewModel.takeAllInSlot(grp, en, uk) },
                     onEditItem = { sw ->
-                        editingWithSchedules = sw
+                        editingItemId = sw.item.id
                         prefillEntry = null
                         showAddSheet = true
                     },
@@ -350,10 +625,6 @@ fun StackScreen(
                 1 -> StackInventoryTab(
                     state = state,
                     isUk = isUk,
-                    hasNotifPerm = hasNotifPerm,
-                    canExactAlarm = canExactAlarm,
-                    onRequestNotifPerm = openNotifPermission,
-                    onOpenExactAlarmSettings = openExactAlarmSettings,
                     onToggleReminders = { enabled ->
                         if (enabled && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -368,10 +639,8 @@ fun StackScreen(
                             viewModel.scheduleTestReminder()
                         }
                     },
-                    onOpenBedtimePicker = { showBedtimeDialog = true },
-                    onOpenCompatGuide = { showCompatGuide = true },
                     onEditItem = { shelf ->
-                        editingWithSchedules = shelf.withSchedules
+                        editingItemId = shelf.withSchedules.item.id
                         prefillEntry = null
                         showAddSheet = true
                     },
@@ -398,7 +667,7 @@ fun StackScreen(
             onDismiss = { showCompatGuide = false },
             onAddPreset = { entry ->
                 showCompatGuide = false
-                editingWithSchedules = null
+                editingItemId = null
                 prefillEntry = entry
                 showAddSheet = true
             }
@@ -414,20 +683,20 @@ fun StackScreen(
             isUk = isUk,
             onDismiss = {
                 showAddSheet = false
-                editingWithSchedules = null
+                editingItemId = null
                 prefillEntry = null
             },
             onSave = { item, schedules ->
                 viewModel.saveSupplement(item, schedules)
                 showAddSheet = false
-                editingWithSchedules = null
+                editingItemId = null
                 prefillEntry = null
             },
             onDelete = editingWithSchedules?.let { target ->
                 {
                     viewModel.deleteSupplement(target.item.id)
                     showAddSheet = false
-                    editingWithSchedules = null
+                    editingItemId = null
                     prefillEntry = null
                 }
             }
@@ -925,29 +1194,6 @@ private fun StackTodayTab(
                                 ),
                                 color = if (allDone) EmeraldRest else ElectricBlue
                             )
-                        }
-                        Box {
-                            Surface(
-                                shape = CircleShape,
-                                color = CardElevated,
-                                onClick = onOpenCompatGuide
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.MenuBook,
-                                    contentDescription = stringResource(R.string.stack_compat_guide_btn),
-                                    tint = if (state.activeConflictCount > 0) CoralEnergy else ElectricBlue,
-                                    modifier = Modifier.padding(10.dp).size(20.dp)
-                                )
-                            }
-                            if (state.activeConflictCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(CoralEnergy)
-                                        .align(Alignment.TopEnd)
-                                )
-                            }
                         }
                     }
                 }
@@ -1489,32 +1735,21 @@ private fun StackDoseRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StackInventoryTab(
     state: StackUiState,
     isUk: Boolean,
-    hasNotifPerm: Boolean,
-    canExactAlarm: Boolean,
-    onRequestNotifPerm: () -> Unit,
-    onOpenExactAlarmSettings: () -> Unit,
     onToggleReminders: (Boolean) -> Unit,
     onTestPush: () -> Unit,
-    onOpenBedtimePicker: () -> Unit,
-    onOpenCompatGuide: () -> Unit,
     onEditItem: (StackShelfItemUi) -> Unit,
     onRestockItem: (StackShelfItemUi) -> Unit
 ) {
-    val bedH = state.bedtimeMinutesOfDay / 60
-    val bedM = state.bedtimeMinutesOfDay % 60
-    val bedLabel = if (bedH == 0 && bedM == 0) "24:00" else "%02d:%02d".format(bedH, bedM)
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Reminders, Permissions Diagnostic, Next Reminder, Test Push & Bedtime Card
+        // Reminders, Next Reminder & Test Push Card (Permission banner in StackTodayTab, Bedtime in Caffeine Guard, Guide in header bar)
         item {
             ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -1548,41 +1783,6 @@ private fun StackInventoryTab(
                         Switch(checked = state.remindersEnabled, onCheckedChange = onToggleReminders)
                     }
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = (if (hasNotifPerm) EmeraldRest else GoldPr).copy(alpha = 0.16f),
-                            onClick = { if (!hasNotifPerm) onRequestNotifPerm() }
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (hasNotifPerm) R.string.stack_perm_notif_ok else R.string.stack_perm_notif_missing
-                                ),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (hasNotifPerm) EmeraldRest else GoldPr,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = (if (canExactAlarm) EmeraldRest else GoldPr).copy(alpha = 0.16f),
-                            onClick = { if (!canExactAlarm) onOpenExactAlarmSettings() }
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (canExactAlarm) R.string.stack_perm_exact_ok else R.string.stack_perm_exact_missing
-                                ),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (canExactAlarm) EmeraldRest else GoldPr,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
                     val nextText = formatNextReminder(state.nextReminder, isUk)
                     Text(
                         text = nextText,
@@ -1590,45 +1790,14 @@ private fun StackInventoryTab(
                         color = if (state.nextReminder != null) ElectricBlue else MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    OutlinedButton(
+                        onClick = onTestPush,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        OutlinedButton(
-                            onClick = onTestPush,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.stack_test_push_btn), maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = onOpenBedtimePicker,
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Icon(Icons.Default.Bedtime, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(bedLabel, maxLines = 1)
-                        }
-                    }
-
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenCompatGuide)
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.MenuBook, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = stringResource(R.string.stack_compat_guide_btn),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = ElectricBlue,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.stack_test_push_btn), maxLines = 1)
                     }
                 }
             }
@@ -2746,7 +2915,7 @@ private fun SmartAdvicesCollapsibleCard(
     isUk: Boolean,
     onApplyCreatineSplit: () -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     val highCount = advices.count { it.priority == AdvicePriority.HIGH }
     val accent = when {
         highCount > 0 -> CoralEnergy

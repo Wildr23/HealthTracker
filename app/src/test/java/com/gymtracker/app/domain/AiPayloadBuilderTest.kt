@@ -3,17 +3,28 @@ package com.gymtracker.app.domain
 import com.gymtracker.app.data.db.BodyPainLogEntity
 import com.gymtracker.app.data.db.BodyZone
 import com.gymtracker.app.data.db.DailyVitalsEntity
+import com.gymtracker.app.data.db.LabMarkerEntity
+import com.gymtracker.app.data.db.LabReportEntity
+import com.gymtracker.app.data.db.LabReportWithMarkers
 import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.ReportPeriodType
 import com.gymtracker.app.data.db.SupplementCategory
 import com.gymtracker.app.data.db.SupplementItemEntity
+import com.gymtracker.app.data.db.SupplementLogEntity
+import com.gymtracker.app.data.db.SupplementScheduleEntity
+import com.gymtracker.app.data.db.SupplementTrigger
 import com.gymtracker.app.data.db.SupplementUnit
 import com.gymtracker.app.data.db.SupplementWithSchedules
+import com.gymtracker.app.domain.holistic.HolisticHealthSnapshotBuilder
+import com.gymtracker.app.domain.holistic.SupplementLabGapEngine
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneOffset
 
 class AiPayloadBuilderTest {
 
@@ -80,7 +91,17 @@ class AiPayloadBuilderTest {
                 sleepMinutes = 450,
                 restingHr = 57,
                 spo2Avg = 98.0,
-                steps = 9200
+                spo2MinNight = 94.0,
+                respiratoryRateAvg = 15.6,
+                steps = 9200,
+                sleepDeepMinutes = 90,
+                sleepLightMinutes = 270,
+                sleepRemMinutes = 90,
+                sleepAwakeMinutes = 25,
+                sleepEfficiencyPct = 94.7,
+                sleepStagesSource = "ESTIMATED_HR_RR",
+                sleepFragmentCount = 1,
+                spo2Odi3 = 1.4
             )
         )
         val stack = listOf(
@@ -118,7 +139,28 @@ class AiPayloadBuilderTest {
         assertTrue(json.contains("\"periodType\":\"WEEKLY\""))
         assertTrue(json.contains("\"totalTonnageKg\":18500.0"))
         assertTrue(json.contains("\"avgRestingHrBpm\":57"))
+        assertTrue(json.contains("\"avgRespRate\":15.6"))
+        assertTrue(json.contains("\"spo2MinNight\":94.0"))
+        assertTrue(json.contains("\"deepPct\":20.0"))
+        assertTrue(json.contains("\"remPct\":20.0"))
+        assertTrue(json.contains("\"efficiencyPct\":94.7"))
+        assertTrue(json.contains("\"odi3\":1.4"))
+        assertTrue(json.contains("\"sleepStagesSource\":\"ESTIMATED_HR_RR\""))
+        assertTrue(json.contains("\"fragmentCount\":1.0"))
         assertTrue(json.contains("\"bodyZone\":\"RIGHT_KNEE\""))
+
+        val preJson = AiPayloadBuilder.buildPreWorkoutPayloadJson(
+            day = null,
+            recovery = recovery,
+            latestVitals = vitals.first(),
+            activePainLogs = emptyList(),
+            exerciseBestE1rms = emptyMap()
+        )
+        assertFalse(preJson.contains(canaryPainNote))
+        assertFalse(preJson.contains("hrv", ignoreCase = true))
+        assertTrue(preJson.contains("\"deepPct\":20.0"))
+        assertTrue(preJson.contains("\"odi3\":1.4"))
+        assertTrue(preJson.contains("\"sleepStagesSource\":\"ESTIMATED_HR_RR\""))
 
         val offlineReport = AiPayloadBuilder.buildOfflineFallbackReport(
             snapshot = snapshot,
@@ -130,5 +172,145 @@ class AiPayloadBuilderTest {
         )
         assertTrue(offlineReport.actionItems.isNotEmpty())
         assertFalse(offlineReport.summaryMarkdown.contains(canaryPainNote))
+    }
+
+    @Test
+    fun `holistic periodic and pre-workout payloads include actual adherence labs sleep nadir debt with zero PII`() {
+        val zone = ZoneOffset.UTC
+        val today = LocalDate.of(2026, 11, 30)
+        val now = LocalDateTime.of(today, LocalTime.of(12, 0)).toInstant(zone)
+        val canaryLabName = "CANARY_SYNEVO_CLINIC_DR_SMITH"
+        val canaryLabNotes = "CANARY_PATIENT_ROMAN_SECRET_NOTE"
+        val canaryAttachment = "/storage/emulated/0/private_lab_report.pdf"
+        val canarySuppNote = "CANARY_SUPP_PERSONAL_NOTE"
+
+        val d3 = SupplementItemEntity(
+            id = 1L,
+            nameEn = "Vitamin D3",
+            nameUk = "Вітамін D3",
+            category = SupplementCategory.VITAMIN,
+            defaultDose = 4000.0,
+            unit = SupplementUnit.IU,
+            notes = canarySuppNote
+        )
+        val pre = SupplementItemEntity(
+            id = 2L,
+            nameEn = "Pre-Workout",
+            nameUk = "Передтрен",
+            category = SupplementCategory.PRE_WORKOUT,
+            defaultDose = 1.0,
+            unit = SupplementUnit.SCOOP,
+            caffeineMgPerServing = 250
+        )
+        val stack = listOf(
+            SupplementWithSchedules(d3, listOf(SupplementScheduleEntity(id = 1L, supplementId = 1L, triggerType = SupplementTrigger.WITH_MEAL, timeOfDay = LocalTime.of(9, 0)))),
+            SupplementWithSchedules(pre, listOf(SupplementScheduleEntity(id = 2L, supplementId = 2L, triggerType = SupplementTrigger.BEFORE_WORKOUT)))
+        )
+        val logs = listOf(
+            SupplementLogEntity(id = 1L, supplementId = 1L, takenAt = LocalDateTime.of(today, LocalTime.of(9, 0)).toInstant(zone), dose = 4000.0),
+            SupplementLogEntity(id = 2L, supplementId = 2L, takenAt = LocalDateTime.of(today.minusDays(1), LocalTime.of(20, 30)).toInstant(zone), dose = 1.0, caffeineMg = 250)
+        )
+        val vitals = listOf(
+            DailyVitalsEntity(
+                date = today,
+                sleepMinutes = 390,
+                restingHr = 60,
+                spo2Avg = 97.5,
+                spo2MinNight = 93.0,
+                respiratoryRateAvg = 15.8,
+                sleepEfficiencyPct = 86.0,
+                sleepHrNadirPct = 0.76,
+                sleepHrMinNight = 53.0,
+                sleepDebt3dMinutes = 135
+            )
+        )
+        val labs = listOf(
+            LabReportWithMarkers(
+                report = LabReportEntity(
+                    id = 1L,
+                    reportDate = today.minusDays(10),
+                    labName = canaryLabName,
+                    notes = canaryLabNotes,
+                    attachmentPath = canaryAttachment
+                ),
+                markers = listOf(
+                    LabMarkerEntity(id = 1L, labReportId = 1L, markerCode = "VITAMIN_D", markerName = "Vitamin D", value = 29.0, unit = "ng/mL")
+                )
+            )
+        )
+
+        val holistic = HolisticHealthSnapshotBuilder.build(
+            vitals = vitals,
+            supplementStack = stack,
+            supplementLogs = logs,
+            labReports = labs,
+            periodDays = 7,
+            now = now,
+            zoneId = zone
+        )
+        val gaps = SupplementLabGapEngine.evaluate(holistic)
+        val insights = TrainingInsightsEngine.analyzeFromHolistic(
+            holistic = holistic,
+            vitals = vitals,
+            supplementLogs = logs,
+            supplementStack = stack,
+            now = now,
+            zoneId = zone
+        )
+        val recovery = MuscleRecoverySnapshot(
+            items = emptyList(),
+            muscleFreshnessMap = mapOf(Muscle.CHEST to 0.9f),
+            muscleFatigueMap = mapOf(Muscle.CHEST to 0.1f),
+            injuredMuscleSet = emptySet(),
+            overallReadinessPercent = 82,
+            sleepImpact = RecoverySleepImpact.GOOD_SLEEP
+        )
+
+        val periodicJson = AiPayloadBuilder.buildPeriodicMetricsJson(
+            snapshot = insights,
+            periodType = ReportPeriodType.WEEKLY,
+            vitals = vitals,
+            recovery = recovery,
+            labs = labs,
+            stack = stack,
+            ageYears = 33,
+            isMale = true,
+            heightCm = 182,
+            weightKg = 101.0,
+            fatPercent = 19.5,
+            lbmKg = 81.3,
+            holisticSnapshot = holistic,
+            stackOptimizations = gaps
+        )
+
+        assertTrue(periodicJson.contains("\"stackAdherence\""))
+        assertTrue(periodicJson.contains("\"adherencePercent\""))
+        assertTrue(periodicJson.contains("\"lateCaffeineNightsCount\":1"))
+        assertTrue(periodicJson.contains("\"sleepDebt3dMinutes\":135"))
+        assertTrue(periodicJson.contains("\"sleepHrNadirPct\":0.76"))
+        assertTrue(periodicJson.contains("\"VITAMIN_D\""))
+        assertTrue(periodicJson.contains("\"stackOptimizations\""))
+        assertTrue(periodicJson.contains("\"leanBodyMassKg\":81.3"))
+
+        assertFalse("Clinic/lab name PII leaked", periodicJson.contains(canaryLabName))
+        assertFalse("Lab notes PII leaked", periodicJson.contains(canaryLabNotes))
+        assertFalse("Attachment path PII leaked", periodicJson.contains(canaryAttachment))
+        assertFalse("Supplement notes PII leaked", periodicJson.contains(canarySuppNote))
+        assertFalse("HRV must never appear", periodicJson.contains("hrv", ignoreCase = true))
+
+        val preJson = AiPayloadBuilder.buildPreWorkoutPayloadJson(
+            day = null,
+            recovery = recovery,
+            latestVitals = vitals.first(),
+            activePainLogs = emptyList(),
+            exerciseBestE1rms = emptyMap(),
+            holisticSnapshot = holistic
+        )
+        assertTrue(preJson.contains("\"sleepDebt3dMinutes\":135"))
+        assertTrue(preJson.contains("\"sleepHrNadirPct\":0.76"))
+        assertTrue(preJson.contains("\"lateCaffeineNightsCount\":1"))
+        assertTrue(preJson.contains("VITAMIN_D:BELOW_OPT"))
+        assertFalse(preJson.contains(canaryLabName))
+        assertFalse(preJson.contains("hrv", ignoreCase = true))
     }
 }

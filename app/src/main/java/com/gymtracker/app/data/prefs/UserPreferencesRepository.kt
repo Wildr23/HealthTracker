@@ -16,6 +16,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -35,6 +36,40 @@ enum class AppThemeMode {
     LIGHT,
     SYSTEM
 }
+
+enum class AiCoachMood {
+    RANDOM,
+    SUPPORTIVE,
+    BRO_FRIEND,
+    BRATISHKA_HARDCORE,
+    METICULOUS,
+    DRILL_SERGEANT
+}
+
+enum class TrainingCycleFocus {
+    STRENGTH_PEAK,
+    HYPERTROPHY,
+    RECOMP_CUT,
+    GENERAL_FITNESS
+}
+
+@Serializable
+data class TrainingCycleConfig(
+    val enabled: Boolean = false,
+    val focus: TrainingCycleFocus = TrainingCycleFocus.STRENGTH_PEAK,
+    val priorityExerciseId: Long? = null,
+    val cycleStartDateIso: String? = null,
+    val cycleWeeks: Int = 6
+)
+
+@Serializable
+data class ExerciseGoalConfig(
+    val exerciseSlug: String,
+    val targetWeightKg: Double,
+    val baselineWeightKg: Double? = null,
+    val targetDateEpochDay: Long? = null,
+    val isPriorityLift: Boolean = false
+)
 
 data class UserPreferences(
     val language: AppLanguage = AppLanguage.SYSTEM,
@@ -74,11 +109,18 @@ data class UserPreferences(
     val supabaseLastSyncEpochSec: Long = 0L,
     val supabaseAutoSyncEnabled: Boolean = true,
     val exerciseGoalsKg: Map<Long, Double> = emptyMap(),
+    val exerciseGoalConfigs: Map<String, ExerciseGoalConfig> = emptyMap(),
     val injuredMuscles: Map<String, String> = emptyMap(),
     val stackLogScheduleMap: Map<Long, Long> = emptyMap(),
     val emrBiometricLockEnabled: Boolean = false,
     val geminiApiKey: String? = null,
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
+    val aiCoachMood: AiCoachMood = AiCoachMood.RANDOM,
+    val aiAllowProfanityInRandom: Boolean = true,
+    val aiDiscoveredModelsJson: String? = null,
+    val aiUsageDateIso: String? = null,
+    val aiUsageCounts: Map<String, Int> = emptyMap(),
+    val trainingCycleConfig: TrainingCycleConfig = TrainingCycleConfig(),
     val bwMetricsBackfillDone: Boolean = false
 ) {
     companion object {
@@ -128,18 +170,47 @@ class UserPreferencesRepository @Inject constructor(
         val SUPABASE_LAST_SYNC_SEC = longPreferencesKey("supabase_last_sync_sec")
         val SUPABASE_AUTO_SYNC = booleanPreferencesKey("supabase_auto_sync")
         val EXERCISE_GOALS_JSON = stringPreferencesKey("exercise_goals_json")
+        val EXERCISE_GOAL_CONFIGS_JSON = stringPreferencesKey("exercise_goal_configs_json")
         val INJURED_MUSCLES_JSON = stringPreferencesKey("injured_muscles_json")
         val STACK_LOG_SCHEDULE_MAP_JSON = stringPreferencesKey("stack_log_schedule_map_json")
         val EMR_BIOMETRIC_LOCK = booleanPreferencesKey("emr_biometric_lock_enabled")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key_enc")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val AI_COACH_MOOD = stringPreferencesKey("ai_coach_mood")
+        val AI_ALLOW_PROFANITY_RANDOM = booleanPreferencesKey("ai_allow_profanity_random")
+        val AI_DISCOVERED_MODELS_JSON = stringPreferencesKey("ai_discovered_models_json")
+        val AI_USAGE_DATE_ISO = stringPreferencesKey("ai_usage_date_iso")
+        val AI_USAGE_COUNTS_JSON = stringPreferencesKey("ai_usage_counts_json")
+        val TRAINING_CYCLE_JSON = stringPreferencesKey("training_cycle_config_json")
         val BW_METRICS_BACKFILL_DONE = booleanPreferencesKey("bw_metrics_backfill_done")
     }
 
+    private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
-        val goalsMap = prefs[Keys.EXERCISE_GOALS_JSON]?.let { raw ->
-            runCatching { Json.decodeFromString<Map<String, Double>>(raw) }.getOrNull()
-        }?.mapNotNull { (k, v) -> k.toLongOrNull()?.let { it to v } }?.toMap() ?: emptyMap()
+        val rawLegacyGoalsMap = prefs[Keys.EXERCISE_GOALS_JSON]?.let { raw ->
+            runCatching { lenientJson.decodeFromString<Map<String, Double>>(raw) }.getOrNull()
+        } ?: emptyMap()
+        val goalsMap = rawLegacyGoalsMap.mapNotNull { (k, v) -> k.toLongOrNull()?.let { it to v } }.toMap()
+
+        val rawGoalConfigs = prefs[Keys.EXERCISE_GOAL_CONFIGS_JSON]?.let { raw ->
+            runCatching { lenientJson.decodeFromString<Map<String, ExerciseGoalConfig>>(raw) }.getOrNull()
+                ?: runCatching {
+                    lenientJson.decodeFromString<List<ExerciseGoalConfig>>(raw).associateBy { it.exerciseSlug }
+                }.getOrNull()
+        } ?: emptyMap()
+
+        val cycleCfg = prefs[Keys.TRAINING_CYCLE_JSON]?.let { raw ->
+            runCatching {
+                lenientJson.decodeFromString<TrainingCycleConfig>(raw)
+            }.getOrNull()
+        } ?: TrainingCycleConfig()
+
+        val migratedGoalConfigs = com.gymtracker.app.domain.ExerciseGoalEngine.migrateRawLegacyMap(
+            rawLegacyMap = rawLegacyGoalsMap,
+            existingConfigs = rawGoalConfigs,
+            priorityExerciseId = cycleCfg.priorityExerciseId
+        )
 
         val injuredMap = prefs[Keys.INJURED_MUSCLES_JSON]?.let { raw ->
             runCatching { Json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
@@ -148,6 +219,16 @@ class UserPreferencesRepository @Inject constructor(
         val logScheduleMap = prefs[Keys.STACK_LOG_SCHEDULE_MAP_JSON]?.let { raw ->
             runCatching { Json.decodeFromString<Map<String, Long>>(raw) }.getOrNull()
         }?.mapNotNull { (k, v) -> k.toLongOrNull()?.let { it to v } }?.toMap() ?: emptyMap()
+
+        val todayIso = java.time.LocalDate.now().toString()
+        val storedUsageDate = prefs[Keys.AI_USAGE_DATE_ISO]
+        val usageCountsMap = if (storedUsageDate == todayIso) {
+            prefs[Keys.AI_USAGE_COUNTS_JSON]?.let { raw ->
+                runCatching { Json.decodeFromString<Map<String, Int>>(raw) }.getOrNull()
+            } ?: emptyMap()
+        } else {
+            emptyMap()
+        }
 
         UserPreferences(
             language = prefs[Keys.LANGUAGE]?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
@@ -191,12 +272,20 @@ class UserPreferencesRepository @Inject constructor(
             supabaseLastSyncEpochSec = prefs[Keys.SUPABASE_LAST_SYNC_SEC] ?: 0L,
             supabaseAutoSyncEnabled = prefs[Keys.SUPABASE_AUTO_SYNC] ?: true,
             exerciseGoalsKg = goalsMap,
+            exerciseGoalConfigs = migratedGoalConfigs,
             injuredMuscles = injuredMap,
             stackLogScheduleMap = logScheduleMap,
             emrBiometricLockEnabled = prefs[Keys.EMR_BIOMETRIC_LOCK] ?: false,
             geminiApiKey = SecureTokenCipher.decrypt(prefs[Keys.GEMINI_API_KEY])?.takeIf { it.isNotBlank() },
             geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() }
                 ?: UserPreferences.DEFAULT_GEMINI_MODEL,
+            aiCoachMood = prefs[Keys.AI_COACH_MOOD]?.let { runCatching { AiCoachMood.valueOf(it) }.getOrNull() }
+                ?: AiCoachMood.RANDOM,
+            aiAllowProfanityInRandom = prefs[Keys.AI_ALLOW_PROFANITY_RANDOM] ?: true,
+            aiDiscoveredModelsJson = prefs[Keys.AI_DISCOVERED_MODELS_JSON]?.takeIf { it.isNotBlank() },
+            aiUsageDateIso = storedUsageDate,
+            aiUsageCounts = usageCountsMap,
+            trainingCycleConfig = cycleCfg,
             bwMetricsBackfillDone = prefs[Keys.BW_METRICS_BACKFILL_DONE] ?: false
         )
     }
@@ -428,19 +517,154 @@ class UserPreferencesRepository @Inject constructor(
         }
     }
 
-    suspend fun setExerciseGoal(exerciseId: Long, goalKg: Double?) {
-        context.dataStore.edit { prefs ->
-            val current = prefs[Keys.EXERCISE_GOALS_JSON]?.let { raw ->
-                runCatching { Json.decodeFromString<Map<String, Double>>(raw) }.getOrNull()
-            }?.toMutableMap() ?: mutableMapOf()
+    suspend fun setAiCoachMood(mood: AiCoachMood) {
+        context.dataStore.edit { it[Keys.AI_COACH_MOOD] = mood.name }
+    }
 
-            if (goalKg == null || goalKg <= 0.0) {
-                current.remove(exerciseId.toString())
-            } else {
-                current[exerciseId.toString()] = goalKg
-            }
-            prefs[Keys.EXERCISE_GOALS_JSON] = Json.encodeToString(current)
+    suspend fun setAiAllowProfanityInRandom(allow: Boolean) {
+        context.dataStore.edit { it[Keys.AI_ALLOW_PROFANITY_RANDOM] = allow }
+    }
+
+    suspend fun setAiDiscoveredModelsJson(rawJson: String?) {
+        context.dataStore.edit { prefs ->
+            if (rawJson.isNullOrBlank()) prefs.remove(Keys.AI_DISCOVERED_MODELS_JSON)
+            else prefs[Keys.AI_DISCOVERED_MODELS_JSON] = rawJson
         }
+    }
+
+    suspend fun incrementAiUsage(modelId: String, todayIso: String) {
+        context.dataStore.edit { prefs ->
+            val prevDate = prefs[Keys.AI_USAGE_DATE_ISO]
+            val current = if (prevDate == todayIso) {
+                prefs[Keys.AI_USAGE_COUNTS_JSON]?.let { raw ->
+                    runCatching { Json.decodeFromString<Map<String, Int>>(raw) }.getOrNull()
+                }?.toMutableMap() ?: mutableMapOf()
+            } else {
+                mutableMapOf()
+            }
+            current[modelId] = (current[modelId] ?: 0) + 1
+            prefs[Keys.AI_USAGE_DATE_ISO] = todayIso
+            prefs[Keys.AI_USAGE_COUNTS_JSON] = Json.encodeToString(current)
+        }
+    }
+
+    suspend fun setTrainingCycleConfig(config: TrainingCycleConfig, priorityExerciseSlug: String? = null) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.TRAINING_CYCLE_JSON] = Json.encodeToString(config)
+            // Keep ExerciseGoalConfig priority flag in sync when changed from mesocycle config
+            val existingConfigs = prefs[Keys.EXERCISE_GOAL_CONFIGS_JSON]?.let { raw ->
+                runCatching { lenientJson.decodeFromString<Map<String, ExerciseGoalConfig>>(raw) }.getOrNull()
+            }
+            if (existingConfigs != null && existingConfigs.isNotEmpty()) {
+                val priorityLegacyKey = config.priorityExerciseId?.let {
+                    com.gymtracker.app.domain.ExerciseGoalEngine.legacyKeyForId(it)
+                }
+                val updatedConfigs = existingConfigs.mapValues { (k, cfg) ->
+                    val isPrio = when {
+                        config.priorityExerciseId == null -> false
+                        priorityExerciseSlug != null -> cfg.exerciseSlug == priorityExerciseSlug || k == priorityExerciseSlug
+                        else -> k == priorityLegacyKey || cfg.exerciseSlug == priorityLegacyKey
+                    }
+                    cfg.copy(isPriorityLift = isPrio)
+                }
+                prefs[Keys.EXERCISE_GOAL_CONFIGS_JSON] = Json.encodeToString(updatedConfigs)
+            }
+        }
+    }
+
+    suspend fun saveExerciseGoalConfig(
+        exerciseId: Long,
+        config: ExerciseGoalConfig
+    ) {
+        if (config.targetWeightKg <= 0.0 || !config.targetWeightKg.isFinite()) return
+        context.dataStore.edit { prefs ->
+            val rawLegacy = prefs[Keys.EXERCISE_GOALS_JSON]?.let { raw ->
+                runCatching { lenientJson.decodeFromString<Map<String, Double>>(raw) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            val rawConfigs = prefs[Keys.EXERCISE_GOAL_CONFIGS_JSON]?.let { raw ->
+                runCatching { lenientJson.decodeFromString<Map<String, ExerciseGoalConfig>>(raw) }.getOrNull()
+            } ?: emptyMap()
+            val curCycle = prefs[Keys.TRAINING_CYCLE_JSON]?.let { raw ->
+                runCatching { lenientJson.decodeFromString<TrainingCycleConfig>(raw) }.getOrNull()
+            } ?: TrainingCycleConfig()
+
+            val mergedBase = com.gymtracker.app.domain.ExerciseGoalEngine.migrateRawLegacyMap(
+                rawLegacyMap = rawLegacy,
+                existingConfigs = rawConfigs,
+                priorityExerciseId = curCycle.priorityExerciseId
+            )
+            val updatedMap = com.gymtracker.app.domain.ExerciseGoalEngine.applyGoalSave(
+                existing = mergedBase,
+                updated = config,
+                legacyExerciseId = exerciseId
+            )
+            prefs[Keys.EXERCISE_GOAL_CONFIGS_JSON] = Json.encodeToString(updatedMap)
+
+            // Keep legacy map in sync for HolisticHealthSnapshot, AiCoachRepository & CloudSyncManager
+            rawLegacy[exerciseId.toString()] = config.targetWeightKg
+            prefs[Keys.EXERCISE_GOALS_JSON] = Json.encodeToString(rawLegacy)
+
+            // Sync priority lift with TrainingCycleConfig (CNS budget in TrainingPeriodizationEngine)
+            val nextCycle = when {
+                config.isPriorityLift -> curCycle.copy(
+                    priorityExerciseId = exerciseId,
+                    cycleStartDateIso = curCycle.cycleStartDateIso ?: java.time.LocalDate.now().toString()
+                )
+                curCycle.priorityExerciseId == exerciseId -> curCycle.copy(priorityExerciseId = null)
+                else -> curCycle
+            }
+            if (nextCycle != curCycle) {
+                prefs[Keys.TRAINING_CYCLE_JSON] = Json.encodeToString(nextCycle)
+            }
+        }
+    }
+
+    suspend fun removeExerciseGoalConfig(exerciseId: Long, exerciseSlug: String) {
+        context.dataStore.edit { prefs ->
+            val rawLegacy = prefs[Keys.EXERCISE_GOALS_JSON]?.let { raw ->
+                runCatching { lenientJson.decodeFromString<Map<String, Double>>(raw) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            rawLegacy.remove(exerciseId.toString())
+            rawLegacy.remove(exerciseSlug)
+            prefs[Keys.EXERCISE_GOALS_JSON] = Json.encodeToString(rawLegacy)
+
+            val rawConfigs = prefs[Keys.EXERCISE_GOAL_CONFIGS_JSON]?.let { raw ->
+                runCatching { lenientJson.decodeFromString<Map<String, ExerciseGoalConfig>>(raw) }.getOrNull()
+            } ?: emptyMap()
+            val updatedMap = com.gymtracker.app.domain.ExerciseGoalEngine.removeGoal(
+                existing = rawConfigs,
+                exerciseSlug = exerciseSlug,
+                legacyExerciseId = exerciseId
+            )
+            prefs[Keys.EXERCISE_GOAL_CONFIGS_JSON] = Json.encodeToString(updatedMap)
+
+            val curCycle = prefs[Keys.TRAINING_CYCLE_JSON]?.let { raw ->
+                runCatching { lenientJson.decodeFromString<TrainingCycleConfig>(raw) }.getOrNull()
+            }
+            if (curCycle != null && curCycle.priorityExerciseId == exerciseId) {
+                prefs[Keys.TRAINING_CYCLE_JSON] = Json.encodeToString(curCycle.copy(priorityExerciseId = null))
+            }
+        }
+    }
+
+    suspend fun setExerciseGoal(exerciseId: Long, goalKg: Double?, exerciseSlug: String? = null) {
+        if (goalKg == null || goalKg <= 0.0) {
+            removeExerciseGoalConfig(
+                exerciseId = exerciseId,
+                exerciseSlug = exerciseSlug ?: com.gymtracker.app.domain.ExerciseGoalEngine.legacyKeyForId(exerciseId)
+            )
+            return
+        }
+        val slug = exerciseSlug ?: com.gymtracker.app.domain.ExerciseGoalEngine.legacyKeyForId(exerciseId)
+        val existing = getOnce().let { p ->
+            p.exerciseGoalConfigs[slug]
+                ?: p.exerciseGoalConfigs[com.gymtracker.app.domain.ExerciseGoalEngine.legacyKeyForId(exerciseId)]
+        }
+        saveExerciseGoalConfig(
+            exerciseId = exerciseId,
+            config = (existing ?: ExerciseGoalConfig(exerciseSlug = slug, targetWeightKg = goalKg))
+                .copy(exerciseSlug = slug, targetWeightKg = goalKg)
+        )
     }
 
     suspend fun toggleInjuredMuscle(groupKey: String, dateIso: String) {

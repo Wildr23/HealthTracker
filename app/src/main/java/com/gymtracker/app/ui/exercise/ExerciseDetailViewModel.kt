@@ -13,9 +13,14 @@ import com.gymtracker.app.data.db.OneRmFormula
 import com.gymtracker.app.data.db.PrType
 import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.WorkoutDao
+import com.gymtracker.app.data.prefs.ExerciseGoalConfig
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.data.repo.AiCoachRepository
+import com.gymtracker.app.data.repo.ExerciseTechniqueGuide
 import com.gymtracker.app.domain.EffectiveLoadCalculator
+import com.gymtracker.app.domain.ExerciseGoalEngine
+import com.gymtracker.app.domain.ExerciseGoalProgress
 import com.gymtracker.app.domain.ExercisePrAnalysis
 import com.gymtracker.app.domain.ExerciseSessionInput
 import com.gymtracker.app.domain.MuscleRecoveryEngine
@@ -77,9 +82,14 @@ data class ExerciseDetailUiState(
     val relativeStrengthRatios: List<Pair<String, Double>> = emptyList(),
     val historySessions: List<ExerciseHistorySessionUi> = emptyList(),
     val goalKg: Double? = null,
+    val goalConfig: ExerciseGoalConfig? = null,
+    val goalProgress: ExerciseGoalProgress? = null,
     val userBodyWeightKg: Double = 105.0,
     val muscleShares: List<Pair<Muscle, Int>> = emptyList(),
-    val sessionCount: Int = 0
+    val sessionCount: Int = 0,
+    val techniqueGuide: ExerciseTechniqueGuide? = null,
+    val isLoadingTechnique: Boolean = false,
+    val techniqueError: String? = null
 )
 
 @HiltViewModel
@@ -89,6 +99,7 @@ class ExerciseDetailViewModel @Inject constructor(
     workoutDao: WorkoutDao,
     metricsDao: MetricsDao,
     bodyWeightDao: BodyWeightDao,
+    private val aiCoachRepository: AiCoachRepository,
     private val prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
 
@@ -98,6 +109,10 @@ class ExerciseDetailViewModel @Inject constructor(
     private val compactBreaks = MutableStateFlow(true)
     private val timeRange = MutableStateFlow(ChartTimeRange.ALL)
     private val selectedPointId = MutableStateFlow<Long?>(null)
+    private val loadedTechnique = MutableStateFlow<ExerciseTechniqueGuide?>(null)
+    private val loadingTechnique = MutableStateFlow(false)
+    private val techniqueErrorFlow = MutableStateFlow<String?>(null)
+    private val techJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
 
     private val controlsFlow = combine(
         prefsRepo.preferences,
@@ -109,8 +124,12 @@ class ExerciseDetailViewModel @Inject constructor(
         DetailControls(prefs, r10, cb, tr, sel)
     }
 
-    private val metaFlow = combine(bodyWeightDao.observeAll(), controlsFlow) { bws, ctrl ->
-        bws to ctrl
+    private val metaFlow = combine(
+        bodyWeightDao.observeAll(),
+        controlsFlow,
+        combine(loadedTechnique, loadingTechnique, techniqueErrorFlow) { g, l, e -> Triple(g, l, e) }
+    ) { bws, ctrl, tech ->
+        Triple(bws, ctrl, tech)
     }
 
     val uiState: StateFlow<ExerciseDetailUiState> = combine(
@@ -119,7 +138,7 @@ class ExerciseDetailViewModel @Inject constructor(
         workoutDao.observeSetsForExercise(exerciseId),
         metricsDao.observeSetMetricsForExercise(exerciseId),
         metaFlow
-    ) { exercise, sessionRows, allSets, setMetrics, (bodyWeights, ctrl) ->
+    ) { exercise, sessionRows, allSets, setMetrics, (bodyWeights, ctrl, techTriple) ->
         if (exercise == null) return@combine ExerciseDetailUiState()
 
         val formula = ctrl.prefs.preferredFormula
@@ -238,6 +257,31 @@ class ExerciseDetailViewModel @Inject constructor(
             OneRmEngine.percentageTable(currentOrBestE1rm)
         } else emptyList()
 
+        val isUk = java.util.Locale.getDefault().language.equals("uk", ignoreCase = true)
+        val rawTech = if (isUk) {
+            exercise.techniqueJsonUk ?: exercise.techniqueJsonEn
+        } else {
+            exercise.techniqueJsonEn ?: exercise.techniqueJsonUk
+        }
+        val cachedTech = rawTech?.let { raw ->
+            runCatching { techJson.decodeFromString<ExerciseTechniqueGuide>(raw) }.getOrNull()
+        }
+
+        val resolvedGoalConfig = ExerciseGoalEngine.resolveGoalForExercise(
+            exercise = exercise,
+            configs = ctrl.prefs.exerciseGoalConfigs,
+            legacyGoalsKg = ctrl.prefs.exerciseGoalsKg,
+            priorityExerciseId = ctrl.prefs.trainingCycleConfig.priorityExerciseId
+        )
+        val resolvedGoalProgress = resolvedGoalConfig?.let { cfg ->
+            ExerciseGoalEngine.computeProgress(
+                config = cfg,
+                currentWeightKg = analysis.records.bestE1rmKg ?: analysis.currentE1rmKg,
+                exerciseId = exercise.id,
+                today = today
+            )
+        }
+
         ExerciseDetailUiState(
             exercise = exercise,
             formula = formula,
@@ -250,12 +294,29 @@ class ExerciseDetailViewModel @Inject constructor(
             repMaxRows = repMaxRows,
             relativeStrengthRatios = relRatios,
             historySessions = historySessions,
-            goalKg = ctrl.prefs.exerciseGoalsKg[exerciseId],
+            goalKg = resolvedGoalConfig?.targetWeightKg ?: ctrl.prefs.exerciseGoalsKg[exerciseId],
+            goalConfig = resolvedGoalConfig,
+            goalProgress = resolvedGoalProgress,
             userBodyWeightKg = bwResolver(today),
             muscleShares = MuscleRecoveryEngine.exerciseMuscleSharePercents(exercise),
-            sessionCount = historySessions.size
+            sessionCount = historySessions.size,
+            techniqueGuide = techTriple.first ?: cachedTech,
+            isLoadingTechnique = techTriple.second,
+            techniqueError = techTriple.third
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ExerciseDetailUiState())
+
+    fun loadOrGenerateTechnique(isUk: Boolean, forceRefresh: Boolean = false) {
+        if (loadingTechnique.value) return
+        viewModelScope.launch {
+            loadingTechnique.value = true
+            techniqueErrorFlow.value = null
+            aiCoachRepository.getOrGenerateExerciseTechnique(exerciseId, isUk, forceRefresh)
+                .onSuccess { guide -> loadedTechnique.value = guide }
+                .onFailure { err -> techniqueErrorFlow.value = err.message ?: "Error" }
+            loadingTechnique.value = false
+        }
+    }
 
     fun setFormula(formula: OneRmFormula) {
         viewModelScope.launch { prefsRepo.setPreferredFormula(formula) }
@@ -278,7 +339,16 @@ class ExerciseDetailViewModel @Inject constructor(
     }
 
     fun setGoalKg(goalKg: Double?) {
-        viewModelScope.launch { prefsRepo.setExerciseGoal(exerciseId, goalKg) }
+        val ex = uiState.value.exercise
+        viewModelScope.launch { prefsRepo.setExerciseGoal(exerciseId, goalKg, ex?.slug) }
+    }
+
+    fun saveGoalConfig(exercise: ExerciseEntity, config: ExerciseGoalConfig) {
+        viewModelScope.launch { prefsRepo.saveExerciseGoalConfig(exercise.id, config) }
+    }
+
+    fun removeGoalConfig(exercise: ExerciseEntity) {
+        viewModelScope.launch { prefsRepo.removeExerciseGoalConfig(exercise.id, exercise.slug) }
     }
 
     private data class DetailControls(

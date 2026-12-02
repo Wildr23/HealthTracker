@@ -1,0 +1,909 @@
+package com.gymtracker.app.domain.ai
+
+import com.gymtracker.app.data.ai.AiModelRouter
+import com.gymtracker.app.data.db.ReportPeriodType
+import com.gymtracker.app.data.prefs.AiCoachMood
+import com.gymtracker.app.domain.GymReadinessDecision
+import com.gymtracker.app.domain.IngredientTag
+import com.gymtracker.app.domain.PrEngine
+import com.gymtracker.app.domain.holistic.HolisticHealthSnapshot
+import com.gymtracker.app.domain.holistic.HolisticLabStatus
+import com.gymtracker.app.domain.holistic.PlainVolumeStatus
+import com.gymtracker.app.domain.holistic.StackOptimizationActionType
+import com.gymtracker.app.domain.holistic.StackOptimizationItem
+import com.gymtracker.app.domain.holistic.StackOptimizationType
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+
+// =============================================================================
+// Phase 5.1 — Strict StructuredWorkoutRecap (schemaVersion = 2)
+// =============================================================================
+
+@Serializable
+enum class WorkoutRecapCardCategory {
+    PERFORMANCE,
+    CARDIO_SAFETY,
+    NEXT_SESSION
+}
+
+@Serializable
+data class WorkoutRecapGoalImpact(
+    val exerciseName: String,
+    val summary: String,
+    val currentE1rmKg: Double? = null,
+    val targetWeightKg: Double? = null,
+    val progressPercent: Int? = null
+)
+
+@Serializable
+data class WorkoutRecapCard(
+    val category: WorkoutRecapCardCategory,
+    val title: String,
+    val bullets: List<String> = emptyList()
+)
+
+@Serializable
+data class WorkoutRecapNextTarget(
+    val exerciseSlug: String,
+    val exerciseName: String? = null,
+    val targetWeightKg: Double? = null,
+    val targetReps: String = "",
+    val note: String? = null
+)
+
+@Serializable
+data class StructuredWorkoutRecap(
+    val schemaVersion: Int = 2,
+    val workoutId: Long = 0L,
+    val verdict: String = "",
+    val moodUsed: String = AiCoachMood.SUPPORTIVE.name,
+    val goalImpact: WorkoutRecapGoalImpact? = null,
+    val cards: List<WorkoutRecapCard> = emptyList(),
+    val nextTargets: List<WorkoutRecapNextTarget> = emptyList(),
+    val usedAi: Boolean = false,
+    val modelUsed: String? = null
+)
+
+// =============================================================================
+// Phase 5.2 — Strict StructuredPeriodicReport (schemaVersion = 2)
+// =============================================================================
+
+@Serializable
+enum class ReportPillar {
+    TRAINING,
+    SLEEP_RECOVERY,
+    STACK_ADHERENCE,
+    LABS_OPTIMIZATION
+}
+
+@Serializable
+enum class ReportSectionStatus {
+    GOOD,
+    CAUTION,
+    ATTENTION
+}
+
+@Serializable
+data class StructuredReportSection(
+    val pillar: ReportPillar,
+    val status: ReportSectionStatus,
+    val headline: String,
+    val bullets: List<String> = emptyList()
+)
+
+@Serializable
+data class StructuredReportActionItem(
+    val title: String,
+    val detail: String = "",
+    val targetRoute: String = "RECOVERY" // GYM_GOALS | STACK | LABS | SLEEP | RECOVERY
+)
+
+@Serializable
+data class StructuredPeriodicReport(
+    val schemaVersion: Int = 2,
+    val periodLabel: String = "",
+    val overallScoreLabel: String = "",
+    val executiveVerdict: String = "",
+    val sections: List<StructuredReportSection> = emptyList(),
+    val actionPlan: List<StructuredReportActionItem> = emptyList(),
+    val disclaimer: String? = null,
+    val usedAi: Boolean = false,
+    val modelUsed: String? = null
+)
+
+// =============================================================================
+// P0 Hard Clinical Boundary Policy for AiCoachMood
+// =============================================================================
+
+data class AiPromptSpec(
+    val systemPrompt: String,
+    val userPrompt: String,
+    val jsonMode: Boolean,
+    val relaxedSafety: Boolean,
+    val effectiveMood: AiCoachMood?
+)
+
+/**
+ * Enforces the hard clinical boundary for `AiCoachMood`:
+ * - Periodic Reports (Training + Sleep + Stack + Blood Labs) -> ALWAYS 100% objective/clinical, mood NEVER injected, `relaxedSafety = false`.
+ * - Pre-Workout Safety Briefings (Readiness + Sleep/HR Nadir + Pain + Load) -> ALWAYS 100% objective/clinical, mood NEVER injected, `relaxedSafety = false`.
+ * - Post-Workout Recaps -> `AiCoachMood` strictly scoped to gym motivation (`verdict` & `PERFORMANCE` tone only); `CARDIO_SAFETY` and `NEXT_SESSION` / `nextTargets` stay strictly clinical & numeric.
+ */
+object AiClinicalPromptPolicy {
+
+    fun buildPeriodicReportPrompt(
+        periodType: ReportPeriodType,
+        metricsJson: String,
+        cycleNote: String,
+        isUk: Boolean
+    ): AiPromptSpec {
+        val lang = if (isUk) "Ukrainian (українською мовою)" else "English"
+        val sysPrompt = "You are an evidence-based sports physiologist and clinical wellness analyst. " +
+            "Write concisely, objectively, and neutrally in $lang. " +
+            "CRITICAL CLINICAL BOUNDARY: Maintain a 100% objective, clinical tone across all training, sleep, recovery, supplement, and blood lab sections. " +
+            "Never use slang, profanity, or hype. Do NOT diagnose diseases or prescribe drugs. " +
+            "Return ONLY valid JSON matching schemaVersion=2:\n" +
+            """{"schemaVersion":2,"periodLabel":"...","overallScoreLabel":"...","executiveVerdict":"Max 2 concise sentences.","sections":[{"pillar":"TRAINING","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"SLEEP_RECOVERY","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"STACK_ADHERENCE","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"LABS_OPTIMIZATION","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]}],"actionPlan":[{"title":"<=12 words","detail":"<=20 words","targetRoute":"GYM_GOALS|STACK|LABS|SLEEP|RECOVERY"}]}"""
+        val userPrompt = "Analyze this anonymized ${periodType.name} holistic health snapshot JSON ($cycleNote) and return the strict 4-pillar StructuredPeriodicReport v2 JSON covering TRAINING, SLEEP_RECOVERY, STACK_ADHERENCE (protein, creatine, vitamins, caffeine), and LABS_OPTIMIZATION (flagged markers + safety-verified stack adjustments).\n\nJSON:\n$metricsJson"
+
+        return AiPromptSpec(
+            systemPrompt = sysPrompt,
+            userPrompt = userPrompt,
+            jsonMode = true,
+            relaxedSafety = false,
+            effectiveMood = null
+        )
+    }
+
+    fun buildPreWorkoutBriefingPrompt(
+        payloadJson: String,
+        isUk: Boolean
+    ): AiPromptSpec {
+        val lang = if (isUk) "Ukrainian (українською мовою)" else "English"
+        val sysPrompt = "You are an objective, evidence-based strength & recovery specialist writing a clinical pre-workout readiness & safety briefing in $lang. " +
+            "CRITICAL CLINICAL BOUNDARY: Keep all readiness assessments, sleep/HR nadir warnings, pain modifications, and weight/rep/deload numbers 100% objective and clinical. " +
+            "Never use profanity, slang, or persona banter. Do NOT diagnose medical conditions."
+        val userPrompt = "Generate a crisp, objective pre-workout briefing from this anonymized JSON:\n" +
+            "1) 2-sentence readiness, sleep/HR nadir & load safety recommendation.\n" +
+            "2) Heading `ACTION_ITEMS:` followed by 3–5 concrete exercise/load/safety bullets starting with `- `.\n\nJSON:\n$payloadJson"
+
+        return AiPromptSpec(
+            systemPrompt = sysPrompt,
+            userPrompt = userPrompt,
+            jsonMode = false,
+            relaxedSafety = false,
+            effectiveMood = null
+        )
+    }
+
+    fun buildPostWorkoutRecapPrompt(
+        payloadJson: String,
+        effectiveMood: AiCoachMood,
+        isUk: Boolean
+    ): AiPromptSpec {
+        val lang = if (isUk) "Ukrainian (українською мовою)" else "English"
+        val persona = AiModelRouter.personaInstruction(effectiveMood, isUk)
+        val sysPrompt = "You are a strength coach generating a strict v2 JSON post-workout recap in $lang. " +
+            "Apply the coach tone ONLY to `verdict` (single punchy sentence, max 22 words) and `PERFORMANCE` card motivation. " +
+            "CRITICAL CLINICAL BOUNDARY: Keep `CARDIO_SAFETY` (HR, SpO2, sleep, pain, recovery) and `NEXT_SESSION` / `nextTargets` (exact weights, reps, RIR) 100% objective, clinical, and unaltered by mood. " +
+            "Return ONLY valid JSON:\n" +
+            """{"schemaVersion":2,"verdict":"<=22 words","moodUsed":"${effectiveMood.name}","goalImpact":{"exerciseName":"...","summary":"..."},"cards":[{"category":"PERFORMANCE","title":"...","bullets":["max 3 bullets, <=16 words each"]},{"category":"CARDIO_SAFETY","title":"...","bullets":["..."]},{"category":"NEXT_SESSION","title":"...","bullets":["..."]}],"nextTargets":[{"exerciseSlug":"...","targetWeightKg":100.0,"targetReps":"5x5","note":"..."}]}""" +
+            " $persona"
+        val userPrompt = "Summarize this completed workout JSON into StructuredWorkoutRecap v2:\n$payloadJson"
+
+        return AiPromptSpec(
+            systemPrompt = sysPrompt,
+            userPrompt = userPrompt,
+            jsonMode = true,
+            relaxedSafety = effectiveMood == AiCoachMood.BRATISHKA_HARDCORE,
+            effectiveMood = effectiveMood
+        )
+    }
+}
+
+// =============================================================================
+// Parser + Legacy v1 Fallbacks + Deterministic Offline Builders
+// =============================================================================
+
+object StructuredAiParser {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        encodeDefaults = true
+    }
+
+    private val allowedRoutes = setOf("GYM_GOALS", "STACK", "LABS", "SLEEP", "RECOVERY")
+
+    fun encodeWorkoutRecap(recap: StructuredWorkoutRecap): String = json.encodeToString(recap)
+
+    fun encodePeriodicReport(report: StructuredPeriodicReport): String = json.encodeToString(report)
+
+    /**
+     * Parses v2 [StructuredWorkoutRecap], legacy v1 `PostWorkoutAiRecap`, or plain/malformed text safely.
+     */
+    fun parseWorkoutRecap(
+        raw: String?,
+        workoutId: Long = 0L,
+        isUk: Boolean = false,
+        usedAi: Boolean? = null,
+        modelUsed: String? = null,
+        fallbackMood: String = AiCoachMood.SUPPORTIVE.name
+    ): StructuredWorkoutRecap? {
+        val text = raw?.trim().orEmpty()
+        if (text.isBlank()) return null
+
+        val extracted = AiModelRouter.extractJsonObject(text)
+        val obj = runCatching { json.parseToJsonElement(extracted) as? JsonObject }.getOrNull()
+        if (obj != null) {
+            val schemaVer = obj["schemaVersion"]?.jsonPrimitive?.intOrNull
+            val hasV2Cards = obj["cards"] != null
+            if (schemaVer == 2 || hasV2Cards) {
+                val verdict = obj["verdict"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val moodUsed = obj["moodUsed"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["effectiveMood"]?.jsonPrimitive?.contentOrNull
+                    ?: fallbackMood
+                val goalObj = obj["goalImpact"] as? JsonObject
+                val goalImpact = goalObj?.let { g ->
+                    val exName = g["exerciseName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val summary = g["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (exName.isNotBlank() || summary.isNotBlank()) {
+                        WorkoutRecapGoalImpact(
+                            exerciseName = exName,
+                            summary = summary,
+                            currentE1rmKg = g["currentE1rmKg"]?.jsonPrimitive?.doubleOrNull,
+                            targetWeightKg = g["targetWeightKg"]?.jsonPrimitive?.doubleOrNull,
+                            progressPercent = g["progressPercent"]?.jsonPrimitive?.intOrNull
+                        )
+                    } else null
+                }
+                val cards = runCatching {
+                    obj["cards"]?.jsonArray?.mapNotNull { el ->
+                        val cObj = el.jsonObject
+                        val cat = cObj["category"]?.jsonPrimitive?.contentOrNull?.let {
+                            runCatching { WorkoutRecapCardCategory.valueOf(it.uppercase(Locale.US)) }.getOrNull()
+                        } ?: return@mapNotNull null
+                        val title = cObj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            .ifBlank { defaultCardTitle(cat, isUk) }
+                        val bullets = cObj["bullets"]?.jsonArray
+                            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotBlank() } }
+                            ?.take(3)
+                            .orEmpty()
+                        if (bullets.isEmpty()) return@mapNotNull null
+                        WorkoutRecapCard(category = cat, title = title, bullets = bullets)
+                    }.orEmpty()
+                }.getOrDefault(emptyList())
+
+                val nextTargets = runCatching {
+                    obj["nextTargets"]?.jsonArray?.mapNotNull { el ->
+                        val tObj = el.jsonObject
+                        val slug = tObj["exerciseSlug"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val name = tObj["exerciseName"]?.jsonPrimitive?.contentOrNull?.trim()
+                        val w = tObj["targetWeightKg"]?.jsonPrimitive?.doubleOrNull
+                        val reps = tObj["targetReps"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val note = tObj["note"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                        if (slug.isBlank() && name.isNullOrBlank()) return@mapNotNull null
+                        WorkoutRecapNextTarget(
+                            exerciseSlug = slug.ifBlank { name.orEmpty().lowercase(Locale.US).replace(" ", "_") },
+                            exerciseName = name,
+                            targetWeightKg = w,
+                            targetReps = reps,
+                            note = note
+                        )
+                    }.orEmpty()
+                }.getOrDefault(emptyList())
+
+                if (verdict.isNotBlank() || cards.isNotEmpty()) {
+                    return StructuredWorkoutRecap(
+                        schemaVersion = 2,
+                        workoutId = obj["workoutId"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: workoutId,
+                        verdict = clampWords(verdict.ifBlank { cards.first().bullets.firstOrNull().orEmpty() }, 28),
+                        moodUsed = moodUsed,
+                        goalImpact = goalImpact,
+                        cards = cards,
+                        nextTargets = nextTargets,
+                        usedAi = usedAi ?: (obj["usedAi"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false),
+                        modelUsed = modelUsed ?: obj["modelUsed"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+                    )
+                }
+            }
+
+            // Legacy v1 PostWorkoutAiRecap JSON fallback
+            val v1Verdict = obj["verdict"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val v1Cns = obj["cnsAndHealth"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val v1Bullets = runCatching {
+                obj["nextSessionBullets"]?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotBlank() } }
+                    ?.take(3)
+                    .orEmpty()
+            }.getOrDefault(emptyList())
+            if (v1Verdict.isNotBlank() || v1Cns.isNotBlank() || v1Bullets.isNotEmpty()) {
+                val cards = buildList {
+                    if (v1Cns.isNotBlank()) {
+                        add(
+                            WorkoutRecapCard(
+                                category = WorkoutRecapCardCategory.CARDIO_SAFETY,
+                                title = defaultCardTitle(WorkoutRecapCardCategory.CARDIO_SAFETY, isUk),
+                                bullets = listOf(v1Cns)
+                            )
+                        )
+                    }
+                    if (v1Bullets.isNotEmpty()) {
+                        add(
+                            WorkoutRecapCard(
+                                category = WorkoutRecapCardCategory.NEXT_SESSION,
+                                title = defaultCardTitle(WorkoutRecapCardCategory.NEXT_SESSION, isUk),
+                                bullets = v1Bullets
+                            )
+                        )
+                    }
+                }
+                return StructuredWorkoutRecap(
+                    schemaVersion = 1,
+                    workoutId = obj["workoutId"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: workoutId,
+                    verdict = v1Verdict.ifBlank { v1Cns },
+                    moodUsed = obj["effectiveMood"]?.jsonPrimitive?.contentOrNull ?: fallbackMood,
+                    goalImpact = null,
+                    cards = cards,
+                    nextTargets = emptyList(),
+                    usedAi = usedAi ?: (obj["usedAi"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false),
+                    modelUsed = modelUsed ?: obj["modelUsed"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+                )
+            }
+        }
+
+        // Malformed / plain-text / Markdown fallback
+        val lines = text.lines().map { it.trim().removePrefix("- ").removePrefix("* ").removePrefix("• ").trim() }
+            .filter { it.isNotBlank() && !it.startsWith("{") && !it.startsWith("}") }
+        if (lines.isEmpty()) return null
+        val verdictLine = lines.first()
+        val extraBullets = lines.drop(1).take(3)
+        return StructuredWorkoutRecap(
+            schemaVersion = 1,
+            workoutId = workoutId,
+            verdict = verdictLine,
+            moodUsed = fallbackMood,
+            cards = if (extraBullets.isNotEmpty()) {
+                listOf(
+                    WorkoutRecapCard(
+                        category = WorkoutRecapCardCategory.PERFORMANCE,
+                        title = defaultCardTitle(WorkoutRecapCardCategory.PERFORMANCE, isUk),
+                        bullets = extraBullets
+                    )
+                )
+            } else emptyList(),
+            usedAi = usedAi ?: false,
+            modelUsed = modelUsed
+        )
+    }
+
+    /**
+     * Parses v2 [StructuredPeriodicReport] JSON, or gracefully converts legacy v1 Markdown + action items JSON.
+     * When [offlineFallback] is supplied, any missing mandatory 4-pillar section is automatically backfilled.
+     */
+    fun parsePeriodicReport(
+        rawSummary: String?,
+        actionItemsJson: String? = null,
+        startDate: LocalDate? = null,
+        endDate: LocalDate? = null,
+        periodType: ReportPeriodType = ReportPeriodType.WEEKLY,
+        isUk: Boolean = false,
+        usedAi: Boolean? = null,
+        modelUsed: String? = null,
+        offlineFallback: StructuredPeriodicReport? = null
+    ): StructuredPeriodicReport {
+        val text = rawSummary?.trim().orEmpty()
+        val extracted = AiModelRouter.extractJsonObject(text)
+        val obj = if (extracted.startsWith("{")) {
+            runCatching { json.parseToJsonElement(extracted) as? JsonObject }.getOrNull()
+        } else null
+
+        if (obj != null && (obj["schemaVersion"]?.jsonPrimitive?.intOrNull == 2 || obj["sections"] != null)) {
+            val parsedSections = runCatching {
+                obj["sections"]?.jsonArray?.mapNotNull { el ->
+                    val sObj = el.jsonObject
+                    val pillar = sObj["pillar"]?.jsonPrimitive?.contentOrNull?.let {
+                        runCatching { ReportPillar.valueOf(it.uppercase(Locale.US)) }.getOrNull()
+                    } ?: return@mapNotNull null
+                    val status = sObj["status"]?.jsonPrimitive?.contentOrNull?.let {
+                        runCatching { ReportSectionStatus.valueOf(it.uppercase(Locale.US)) }.getOrNull()
+                    } ?: ReportSectionStatus.GOOD
+                    val headline = sObj["headline"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        .ifBlank { defaultPillarTitle(pillar, isUk) }
+                    val bullets = sObj["bullets"]?.jsonArray
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotBlank() } }
+                        ?.take(4)
+                        .orEmpty()
+                    StructuredReportSection(pillar = pillar, status = status, headline = headline, bullets = bullets)
+                }.orEmpty()
+            }.getOrDefault(emptyList())
+
+            val parsedActions = runCatching {
+                obj["actionPlan"]?.jsonArray?.mapNotNull { el ->
+                    val aObj = el.jsonObject
+                    val title = aObj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (title.isBlank()) return@mapNotNull null
+                    val detail = aObj["detail"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val rawRoute = aObj["targetRoute"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
+                    val route = if (rawRoute in allowedRoutes) rawRoute else "RECOVERY"
+                    StructuredReportActionItem(title = title, detail = detail, targetRoute = route)
+                }.orEmpty()
+            }.getOrDefault(emptyList())
+
+            val byPillar = parsedSections.associateBy { it.pillar }
+            val fallbackByPillar = offlineFallback?.sections?.associateBy { it.pillar }.orEmpty()
+            val completeSections = ReportPillar.entries.mapNotNull { pillar ->
+                byPillar[pillar]?.takeIf { it.bullets.isNotEmpty() }
+                    ?: fallbackByPillar[pillar]
+                    ?: byPillar[pillar]
+            }
+
+            if (completeSections.isNotEmpty()) {
+                val periodLabel = obj["periodLabel"]?.jsonPrimitive?.contentOrNull?.trim().takeIf { !it.isNullOrBlank() }
+                    ?: offlineFallback?.periodLabel
+                    ?: formatPeriodLabel(startDate, endDate, periodType, isUk)
+                val overallScore = obj["overallScoreLabel"]?.jsonPrimitive?.contentOrNull?.trim().takeIf { !it.isNullOrBlank() }
+                    ?: offlineFallback?.overallScoreLabel
+                    ?: (if (isUk) "Огляд періоду" else "Period Summary")
+                val execVerdict = obj["executiveVerdict"]?.jsonPrimitive?.contentOrNull?.trim().takeIf { !it.isNullOrBlank() }
+                    ?: offlineFallback?.executiveVerdict
+                    ?: completeSections.first().headline
+
+                return StructuredPeriodicReport(
+                    schemaVersion = 2,
+                    periodLabel = periodLabel,
+                    overallScoreLabel = overallScore,
+                    executiveVerdict = execVerdict,
+                    sections = completeSections,
+                    actionPlan = parsedActions.ifEmpty { offlineFallback?.actionPlan.orEmpty() },
+                    disclaimer = obj["disclaimer"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: clinicalDisclaimer(isUk),
+                    usedAi = usedAi ?: (obj["usedAi"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false),
+                    modelUsed = modelUsed ?: obj["modelUsed"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+                )
+            }
+        }
+
+        // If offline fallback is provided and Gemini returned malformed / unusable output, return clean v2 offline report
+        if (offlineFallback != null && (text.isBlank() || text.startsWith("{"))) {
+            return offlineFallback
+        }
+
+        // Legacy v1 Markdown + actionItemsJson conversion
+        val legacyActions = parseLegacyActionItems(actionItemsJson)
+        val cleanedLines = text
+            .replace("### ", "")
+            .replace("**", "")
+            .lines()
+            .map { it.trim().removePrefix("- ").removePrefix("* ").removePrefix("• ").trim() }
+            .filter { it.isNotBlank() && !it.startsWith("{") && !it.startsWith("}") }
+
+        val periodLabel = formatPeriodLabel(startDate, endDate, periodType, isUk)
+        val exec = cleanedLines.firstOrNull()
+            ?: (if (isUk) "Збережений звіт періоду." else "Saved period report.")
+        val bullets = cleanedLines.drop(1).ifEmpty { listOf(exec) }.take(6)
+
+        return StructuredPeriodicReport(
+            schemaVersion = 1,
+            periodLabel = periodLabel,
+            overallScoreLabel = if (isUk) "Архівний звіт (v1)" else "Legacy Report (v1)",
+            executiveVerdict = exec,
+            sections = listOf(
+                StructuredReportSection(
+                    pillar = ReportPillar.TRAINING,
+                    status = ReportSectionStatus.GOOD,
+                    headline = if (isUk) "Зведення періоду" else "Period Summary",
+                    bullets = bullets
+                )
+            ),
+            actionPlan = legacyActions.map { act ->
+                StructuredReportActionItem(title = act, detail = "", targetRoute = "RECOVERY")
+            },
+            disclaimer = clinicalDisclaimer(isUk),
+            usedAi = usedAi ?: false,
+            modelUsed = modelUsed
+        )
+    }
+
+    /**
+     * Deterministic offline builder producing a complete 4-pillar [StructuredPeriodicReport] v2
+     * directly from [HolisticHealthSnapshot] + [SupplementLabGapEngine] items.
+     */
+    fun buildOfflineStructuredPeriodicReport(
+        snapshot: HolisticHealthSnapshot,
+        gapItems: List<StackOptimizationItem>,
+        periodType: ReportPeriodType,
+        isUk: Boolean
+    ): StructuredPeriodicReport {
+        val periodLabel = formatPeriodLabel(snapshot.startDate, snapshot.endDate, periodType, isUk)
+
+        // 1. TRAINING pillar
+        val overreached = snapshot.training.muscleVolumes.filter { it.plainStatus == PlainVolumeStatus.OVERREACHED }
+        val underTarget = snapshot.training.muscleVolumes.filter { it.plainStatus == PlainVolumeStatus.UNDER_TARGET && it.mev > 0 }
+        val trainingStatus = when {
+            overreached.isNotEmpty() || snapshot.training.regressing.isNotEmpty() -> ReportSectionStatus.ATTENTION
+            snapshot.training.workoutCount == 0 || snapshot.training.plateaus.isNotEmpty() -> ReportSectionStatus.CAUTION
+            else -> ReportSectionStatus.GOOD
+        }
+        val tonsStr = String.format(Locale.US, "%.1f", snapshot.training.totalTonnageKg / 1000.0)
+        val trainingBullets = buildList {
+            add(
+                if (isUk) "Тренувань: ${snapshot.training.workoutCount} • Робочих сетів: ${snapshot.training.totalWorkSets} • Тоннаж: $tonsStr т."
+                else "Workouts: ${snapshot.training.workoutCount} • Work sets: ${snapshot.training.totalWorkSets} • Tonnage: $tonsStr t."
+            )
+            snapshot.training.progressing.firstOrNull()?.let { p ->
+                val name = if (isUk) p.nameUk else p.nameEn
+                add(
+                    if (isUk) "Прогрес: $name +${String.format(Locale.US, "%.1f", p.deltaPercent)}% (${PrEngine.formatKg(p.latestE1rmKg)} кг e1RM)."
+                    else "Progressing: $name +${String.format(Locale.US, "%.1f", p.deltaPercent)}% (${PrEngine.formatKg(p.latestE1rmKg)} kg e1RM)."
+                )
+            }
+            if (overreached.isNotEmpty()) {
+                val names = overreached.take(2).joinToString(", ") { it.group.name }
+                add(
+                    if (isUk) "Перевищений обсяг: $names — контролюй відновлення або зменш на 2–3 сети."
+                    else "High volume load: $names — watch recovery or trim 2–3 working sets."
+                )
+            } else if (snapshot.training.plateaus.isNotEmpty()) {
+                val p = snapshot.training.plateaus.first()
+                val name = if (isUk) p.nameUk else p.nameEn
+                add(
+                    if (isUk) "Плато: $name (${p.sessionsCount} сесій) — додай мікрокрок або паузні повторення."
+                    else "Plateau: $name (${p.sessionsCount} sessions) — try micro-loading or tempo pauses."
+                )
+            }
+            snapshot.training.exerciseGoals.firstOrNull()?.let { g ->
+                val gName = if (isUk) g.nameUk else g.nameEn
+                val pctPart = g.progressPercent?.let { "$it%" } ?: "—"
+                add(
+                    if (isUk) "Ціль: $gName → ${PrEngine.formatKg(g.targetWeightKg)} кг ($pctPart)."
+                    else "Goal: $gName -> ${PrEngine.formatKg(g.targetWeightKg)} kg ($pctPart)."
+                )
+            }
+        }.take(4)
+
+        // 2. SLEEP_RECOVERY pillar
+        val sv = snapshot.sleepVitals
+        val lateNadir = (sv.avgSleepHrNadirPct ?: sv.latestSleepHrNadirPct ?: 0.0) > 0.72
+        val heavyDebt = (sv.sleepDebt3dMinutes ?: 0) >= 180
+        val sleepStatus = when {
+            sv.gymDecision == GymReadinessDecision.RED_RECOVERY || heavyDebt || (sv.spo2MinNight != null && sv.spo2MinNight < 90.0) -> ReportSectionStatus.ATTENTION
+            sv.gymDecision == GymReadinessDecision.AMBER_AUTOREGULATE || lateNadir || (sv.sleepDebt3dMinutes ?: 0) >= 90 -> ReportSectionStatus.CAUTION
+            else -> ReportSectionStatus.GOOD
+        }
+        val sleepBullets = buildList {
+            if (sv.avgSleepMinutes != null) {
+                val h = sv.avgSleepMinutes / 60
+                val m = sv.avgSleepMinutes % 60
+                val debtPart = sv.sleepDebt3dMinutes?.takeIf { it > 0 }?.let {
+                    if (isUk) " • 3-дн. борг сну: ${it} хв" else " • 3-day sleep debt: ${it} min"
+                }.orEmpty()
+                add(
+                    if (isUk) "Середній сон: ${h} год ${m} хв$debtPart."
+                    else "Average sleep: ${h}h ${m}m$debtPart."
+                )
+            } else {
+                add(
+                    if (isUk) "Немає синхронізованих даних сну за період — підключи Health Connect."
+                    else "No synced sleep sessions in this period — sync Health Connect."
+                )
+            }
+            sv.avgSleepHrNadirPct?.let { nadir ->
+                val pct = (nadir * 100.0).roundToInt()
+                val minPart = sv.avgSleepHrMinNight?.let { " (${it.roundToInt()} bpm)" }.orEmpty()
+                add(
+                    if (isUk) "Мінімум нічного ЧСС: $pct% ночі$minPart."
+                    else "Overnight HR nadir: $pct% of night$minPart."
+                )
+            }
+            val vitalsParts = buildList {
+                sv.avgRhr?.let { r ->
+                    val d = sv.rhrDeltaVsBaseline?.let { String.format(Locale.US, " (%+.1f)", it) }.orEmpty()
+                    add("RHR $r bpm$d")
+                }
+                sv.avgRespRate?.let { rr ->
+                    add(String.format(Locale.US, "RR %.1f/min", rr))
+                }
+                sv.spo2MinNight?.let { sp ->
+                    add(String.format(Locale.US, "SpO₂ min %.1f%%", sp))
+                }
+            }
+            if (vitalsParts.isNotEmpty()) {
+                add(vitalsParts.joinToString(" • "))
+            }
+            snapshot.bodyComp.latestWeightKg?.let { w ->
+                val lbmPart = snapshot.bodyComp.latestLbmKg?.let {
+                    String.format(Locale.US, " • LBM %.1f kg", it)
+                }.orEmpty()
+                val dPart = snapshot.bodyComp.weightDelta30dKg?.let {
+                    String.format(Locale.US, " (30d %+.1f kg)", it)
+                }.orEmpty()
+                add(
+                    if (isUk) "Вага: ${String.format(Locale.US, "%.1f", w)} кг$lbmPart$dPart."
+                    else "Weight: ${String.format(Locale.US, "%.1f", w)} kg$lbmPart$dPart."
+                )
+            }
+        }.take(4)
+
+        // 3. STACK_ADHERENCE pillar (Protein, Creatine, Vitamins, Caffeine)
+        val stackAdh = snapshot.stack.overallAdherencePercent
+        val lowAdhItems = snapshot.stack.items.filter { it.scheduledDays > 0 && it.adherencePercent < 70 }
+        val stackStatus = when {
+            snapshot.stack.lateCaffeineNightsCount >= 3 || (stackAdh != null && stackAdh < 60) -> ReportSectionStatus.ATTENTION
+            lowAdhItems.isNotEmpty() || snapshot.stack.lateCaffeineNightsCount > 0 -> ReportSectionStatus.CAUTION
+            else -> ReportSectionStatus.GOOD
+        }
+        val stackBullets = buildList {
+            if (snapshot.stack.items.isEmpty()) {
+                add(
+                    if (isUk) "Активний стек добавок не налаштовано (протеїн, креатин, базові вітаміни)."
+                    else "No active supplements configured (protein, creatine, core vitamins)."
+                )
+            } else {
+                val stapleSummary = listOf(
+                    IngredientTag.CREATINE to (if (isUk) "Креатин" else "Creatine"),
+                    IngredientTag.PROTEIN to (if (isUk) "Протеїн" else "Protein"),
+                    IngredientTag.VITAMIN_D3 to "D3",
+                    IngredientTag.OMEGA_3 to (if (isUk) "Омега-3" else "Omega-3"),
+                    IngredientTag.MAGNESIUM to (if (isUk) "Магній" else "Magnesium")
+                ).mapNotNull { (tag, label) ->
+                    snapshot.stack.stapleByTag[tag]?.let { st ->
+                        "$label ${st.adherencePercent}% (${String.format(Locale.US, "%.1f", st.avgDailyDoseNormalized)} ${st.normalizedUnit.name.lowercase(Locale.US)}/d)"
+                    }
+                }
+                if (stapleSummary.isNotEmpty()) {
+                    add(stapleSummary.joinToString(" • "))
+                } else {
+                    add(
+                        if (isUk) "Загальна дисципліна стеку: ${stackAdh ?: 0}% (${snapshot.stack.items.size} позицій)."
+                        else "Overall stack adherence: ${stackAdh ?: 0}% (${snapshot.stack.items.size} items)."
+                    )
+                }
+            }
+            if (lowAdhItems.isNotEmpty()) {
+                val names = lowAdhItems.take(2).joinToString(", ") {
+                    "${if (isUk) it.nameUk else it.nameEn} (${it.adherencePercent}%)"
+                }
+                add(
+                    if (isUk) "Пропуски прийому: $names — спочатку стабілізуй регулярність."
+                    else "Consistency gaps: $names — stabilize daily adherence first."
+                )
+            }
+            if (snapshot.stack.lateCaffeineNightsCount > 0) {
+                add(
+                    if (isUk) "Пізній кофеїн (>50 мг на ніч): ${snapshot.stack.lateCaffeineNightsCount} вечор. — перенеси прийом раніше."
+                    else "Late caffeine (>50 mg at bedtime): ${snapshot.stack.lateCaffeineNightsCount} night(s) — move intake earlier."
+                )
+            }
+            val lowStock = snapshot.stack.items.filter { it.isLowStock }
+            if (lowStock.isNotEmpty()) {
+                val names = lowStock.take(2).joinToString(", ") { if (isUk) it.nameUk else it.nameEn }
+                add(
+                    if (isUk) "Закінчується запас: $names."
+                    else "Running low on stock: $names."
+                )
+            }
+        }.take(4)
+
+        // 4. LABS_OPTIMIZATION pillar (Blood Labs + Safety-Verified Stack Gaps)
+        val outOfOpt = snapshot.labsMedical.markers.filter { it.status != HolisticLabStatus.OPTIMAL }
+        val labsStatus = when {
+            outOfOpt.size >= 3 || gapItems.any { it.type == StackOptimizationType.SAFETY_CAUTION } -> ReportSectionStatus.ATTENTION
+            outOfOpt.isNotEmpty() || snapshot.labsMedical.isStale12m || gapItems.isNotEmpty() -> ReportSectionStatus.CAUTION
+            else -> ReportSectionStatus.GOOD
+        }
+        val labsBullets = buildList {
+            if (snapshot.labsMedical.markers.isEmpty()) {
+                add(
+                    if (isUk) "Аналізи крові ще не додані — завантаж чекап (Вітамін D, Феритин, B12, Ліпіди) для персоналізації."
+                    else "No blood labs logged yet — add a checkup (Vitamin D, Ferritin, B12, Lipids) to personalize optimization."
+                )
+            } else {
+                val dateStr = snapshot.labsMedical.latestReportDate?.toString().orEmpty()
+                if (outOfOpt.isEmpty()) {
+                    add(
+                        if (isUk) "Усі ${snapshot.labsMedical.markers.size} маркерів крові ($dateStr) у межах оптимуму."
+                        else "All ${snapshot.labsMedical.markers.size} blood markers ($dateStr) are within athlete optimum."
+                    )
+                } else {
+                    val topMarkers = outOfOpt.take(3).joinToString(", ") { m ->
+                        val mName = if (isUk) m.nameUk else m.nameEn
+                        val dir = if (m.status == HolisticLabStatus.BELOW_OPT) "↓" else "↑"
+                        "$mName $dir (${String.format(Locale.US, "%.1f", m.value)} ${m.canonicalUnit})"
+                    }
+                    add(
+                        if (isUk) "Поза оптимумом (${outOfOpt.size}): $topMarkers."
+                        else "Out of optimum (${outOfOpt.size}): $topMarkers."
+                    )
+                }
+                if (snapshot.labsMedical.isStale6m) {
+                    add(
+                        if (isUk) "Останній аналіз був ${snapshot.labsMedical.reportAgeMonths} міс. тому — час запланувати контрольний чекап."
+                        else "Latest lab panel is ${snapshot.labsMedical.reportAgeMonths} months old — consider a follow-up checkup."
+                    )
+                }
+            }
+            gapItems.take(2).forEach { gap ->
+                add(if (isUk) "${gap.titleUk}: ${gap.reasonUk}" else "${gap.titleEn}: ${gap.reasonEn}")
+            }
+        }.take(4)
+
+        val sections = listOf(
+            StructuredReportSection(
+                pillar = ReportPillar.TRAINING,
+                status = trainingStatus,
+                headline = if (isUk) "Тренування та Прогресія" else "Training & Progression",
+                bullets = trainingBullets
+            ),
+            StructuredReportSection(
+                pillar = ReportPillar.SLEEP_RECOVERY,
+                status = sleepStatus,
+                headline = if (isUk) "Сон, Нічний ЧСС та Відновлення" else "Sleep, HR Nadir & Recovery",
+                bullets = sleepBullets
+            ),
+            StructuredReportSection(
+                pillar = ReportPillar.STACK_ADHERENCE,
+                status = stackStatus,
+                headline = if (isUk) "Стек, Протеїн, Креатин та Кофеїн" else "Supplements, Protein & Creatine",
+                bullets = stackBullets
+            ),
+            StructuredReportSection(
+                pillar = ReportPillar.LABS_OPTIMIZATION,
+                status = labsStatus,
+                headline = if (isUk) "Аналізи Крові та Безпечні Корекції" else "Blood Labs & Safe Stack Adjustments",
+                bullets = labsBullets
+            )
+        )
+
+        val actionPlan = buildList {
+            gapItems.take(3).forEach { gap ->
+                val route = when (gap.actionType) {
+                    StackOptimizationActionType.ADD_TO_STACK,
+                    StackOptimizationActionType.ADJUST_DOSE,
+                    StackOptimizationActionType.OPEN_STACK -> "STACK"
+                    StackOptimizationActionType.OPEN_LABS -> "LABS"
+                }
+                add(
+                    StructuredReportActionItem(
+                        title = if (isUk) gap.titleUk else gap.titleEn,
+                        detail = if (isUk) gap.reasonUk.take(120) else gap.reasonEn.take(120),
+                        targetRoute = route
+                    )
+                )
+            }
+            if (overreached.isNotEmpty()) {
+                val grp = overreached.first().group.name
+                add(
+                    StructuredReportActionItem(
+                        title = if (isUk) "Скороти обсяг $grp на 2–3 сети" else "Trim $grp volume by 2–3 sets",
+                        detail = if (isUk) "Навантаження біля/вище MRV — бережи відновлення ЦНС." else "Volume near/above MRV — protect CNS recovery.",
+                        targetRoute = "RECOVERY"
+                    )
+                )
+            } else if (underTarget.isNotEmpty() && snapshot.training.workoutCount > 0) {
+                val grp = underTarget.first().group.name
+                add(
+                    StructuredReportActionItem(
+                        title = if (isUk) "Додай 2–3 робочих сети на $grp" else "Add 2–3 direct sets for $grp",
+                        detail = if (isUk) "Поточний обсяг нижче мінімального порогу росту." else "Current sets are below minimum effective target.",
+                        targetRoute = "GYM_GOALS"
+                    )
+                )
+            }
+            if (heavyDebt || lateNadir) {
+                add(
+                    StructuredReportActionItem(
+                        title = if (isUk) "Вирівняй сон і відсікання кофеїну" else "Prioritize sleep debt & caffeine cutoff",
+                        detail = if (isUk) "Ранній відбій і 0 кофеїну ввечері прискорюють нічний спад ЧСС." else "Earlier bedtime and no evening caffeine restore early HR nadir.",
+                        targetRoute = "SLEEP"
+                    )
+                )
+            }
+            if (isEmpty()) {
+                add(
+                    StructuredReportActionItem(
+                        title = if (isUk) "Тримай планову прогресію та сон ≥7.5 год" else "Maintain progression and >=7.5h sleep",
+                        detail = if (isUk) "Усі 4 опори стабільні — додавай +1 повторення у базових вправах." else "All 4 pillars look stable — push +1 rep on key compounds.",
+                        targetRoute = "GYM_GOALS"
+                    )
+                )
+            }
+        }.take(5)
+
+        val attentionCount = sections.count { it.status == ReportSectionStatus.ATTENTION }
+        val cautionCount = sections.count { it.status == ReportSectionStatus.CAUTION }
+        val overallScoreLabel = when {
+            attentionCount >= 2 -> if (isUk) "Потребує уваги • Перевір відновлення та аналізи" else "Needs Attention • Review Recovery & Labs"
+            attentionCount == 1 -> if (isUk) "Робочий період • Є 1 зона уваги" else "Solid Period • 1 Area Needs Attention"
+            cautionCount >= 2 -> if (isUk) "Стабільно • Є точки оптимізації" else "Steady • Optimization Opportunities"
+            else -> if (isUk) "Сильний збалансований період" else "Strong Balanced Period"
+        }
+
+        val executiveVerdict = if (isUk) {
+            "Виконано ${snapshot.training.workoutCount} тренувань ($tonsStr т), готовність ${sv.readinessScore?.let { "$it%" } ?: "—"}, дисципліна стеку ${stackAdh?.let { "$it%" } ?: "—"}. " +
+                if (outOfOpt.isNotEmpty()) "Зверни увагу на ${outOfOpt.size} маркер(ів) крові поза оптимумом та план дій нижче."
+                else "Ключові біометричні та тренувальні показники під контролем."
+        } else {
+            "Logged ${snapshot.training.workoutCount} workouts ($tonsStr t), readiness ${sv.readinessScore?.let { "$it%" } ?: "—"}, stack adherence ${stackAdh?.let { "$it%" } ?: "—"}. " +
+                if (outOfOpt.isNotEmpty()) "Focus on ${outOfOpt.size} out-of-optimum blood marker(s) and the action plan below."
+                else "Core training, recovery, and stack metrics are on track."
+        }
+
+        return StructuredPeriodicReport(
+            schemaVersion = 2,
+            periodLabel = periodLabel,
+            overallScoreLabel = overallScoreLabel,
+            executiveVerdict = executiveVerdict,
+            sections = sections,
+            actionPlan = actionPlan,
+            disclaimer = clinicalDisclaimer(isUk),
+            usedAi = false,
+            modelUsed = null
+        )
+    }
+
+    fun clinicalDisclaimer(isUk: Boolean): String = if (isUk) {
+        "Інформаційна спортивна аналітика на базі твоїх даних — не є медичним діагнозом чи призначенням лікаря."
+    } else {
+        "Informational wellness & sports analytics from your logged data — not medical advice or a clinical diagnosis."
+    }
+
+    private fun parseLegacyActionItems(actionItemsJson: String?): List<String> {
+        if (actionItemsJson.isNullOrBlank()) return emptyList()
+        runCatching { json.decodeFromString<List<String>>(actionItemsJson) }.getOrNull()?.let { return it }
+        return runCatching {
+            json.decodeFromString<List<StructuredReportActionItem>>(actionItemsJson)
+                .map { if (it.detail.isBlank()) it.title else "${it.title} — ${it.detail}" }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun formatPeriodLabel(
+        startDate: LocalDate?,
+        endDate: LocalDate?,
+        periodType: ReportPeriodType,
+        isUk: Boolean
+    ): String {
+        if (startDate != null && endDate != null) {
+            val fmt = DateTimeFormatter.ofPattern("MMM d", if (isUk) Locale.forLanguageTag("uk-UA") else Locale.US)
+            return "${fmt.format(startDate)} – ${fmt.format(endDate)}"
+        }
+        return when {
+            isUk && periodType == ReportPeriodType.WEEKLY -> "Тижневий звіт"
+            isUk -> "Місячний звіт"
+            periodType == ReportPeriodType.WEEKLY -> "Weekly Report"
+            else -> "Monthly Report"
+        }
+    }
+
+    private fun defaultCardTitle(cat: WorkoutRecapCardCategory, isUk: Boolean): String = when (cat) {
+        WorkoutRecapCardCategory.PERFORMANCE -> if (isUk) "Результати та Прогресія" else "Top Wins & Progression"
+        WorkoutRecapCardCategory.CARDIO_SAFETY -> if (isUk) "Серце, ЦНС та Відновлення" else "Heart, CNS & Recovery"
+        WorkoutRecapCardCategory.NEXT_SESSION -> if (isUk) "План на Наступну Сесію" else "Next Time Plan"
+    }
+
+    private fun defaultPillarTitle(pillar: ReportPillar, isUk: Boolean): String = when (pillar) {
+        ReportPillar.TRAINING -> if (isUk) "Тренування" else "Training"
+        ReportPillar.SLEEP_RECOVERY -> if (isUk) "Сон та Відновлення" else "Sleep & Recovery"
+        ReportPillar.STACK_ADHERENCE -> if (isUk) "Стек, Протеїн та Креатин" else "Supplements, Protein & Creatine"
+        ReportPillar.LABS_OPTIMIZATION -> if (isUk) "Аналізи та Корекції" else "Blood Labs & Safe Adjustments"
+    }
+
+    private fun clampWords(text: String, maxWords: Int): String {
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        return if (words.size <= maxWords) words.joinToString(" ")
+        else words.take(maxWords).joinToString(" ") + "…"
+    }
+}

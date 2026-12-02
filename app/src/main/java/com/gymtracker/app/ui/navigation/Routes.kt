@@ -15,8 +15,11 @@ object Routes {
     const val XIAOMI_SCALE = "xiaomi_scale"
     const val WATCH_ACTIVITY = "watch_activity"
     const val CONNECTED_DEVICES = "connected_devices"
+    const val SLEEP_DETAIL = "sleep_detail?date={date}"
 
     fun activeWorkout(workoutId: Long) = "active_workout/$workoutId"
     fun workoutSummary(workoutId: Long) = "workout_summary/$workoutId"
     fun exerciseDetail(exerciseId: Long) = "exercise_detail/$exerciseId"
+    fun sleepDetail(dateIso: String? = null) =
+        if (dateIso != null) "sleep_detail?date=$dateIso" else "sleep_detail"
 }

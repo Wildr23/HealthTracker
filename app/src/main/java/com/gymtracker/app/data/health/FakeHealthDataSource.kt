@@ -1,6 +1,8 @@
 package com.gymtracker.app.data.health
 
 import com.gymtracker.app.data.db.CalorieKind
+import com.gymtracker.app.domain.sleep.OvernightSleepRawData
+import com.gymtracker.app.domain.sleep.SleepStageSegment
 import java.time.Instant
 import java.time.LocalDate
 
@@ -33,7 +35,9 @@ class FakeHealthDataSource(
         latestRestingHr = 58,
         latestWeightKg = 105.0
     ),
-    val writtenScalePayloads: MutableList<HcScaleWritePayload> = mutableListOf()
+    val writtenScalePayloads: MutableList<HcScaleWritePayload> = mutableListOf(),
+    val overnightSleepByDate: MutableMap<LocalDate, OvernightSleepRawData> = mutableMapOf(),
+    val writtenSleepSessions: MutableList<Triple<Long, Long, List<SleepStageSegment>>> = mutableListOf()
 ) : HealthDataSource {
 
     override suspend fun getPermissionState(): HcPermissionState = permissionState
@@ -43,6 +47,20 @@ class FakeHealthDataSource(
     override fun optionalHistoryAndBgPermissions(state: HcPermissionState): Set<String> = emptySet()
 
     override fun scaleWritePermissions(): Set<String> = emptySet()
+
+    override fun sleepWritePermissions(): Set<String> = emptySet()
+
+    override suspend fun readOvernightSleepTelemetry(targetWakeDate: LocalDate): OvernightSleepRawData? =
+        overnightSleepByDate[targetWakeDate]
+
+    override suspend fun writeEstimatedSleepSession(
+        sleepStartEpochMs: Long,
+        sleepEndEpochMs: Long,
+        segments: List<SleepStageSegment>
+    ): Boolean {
+        writtenSleepSessions += Triple(sleepStartEpochMs, sleepEndEpochMs, segments)
+        return true
+    }
 
     override suspend fun writeScaleReading(payload: HcScaleWritePayload): Int {
         writtenScalePayloads += payload

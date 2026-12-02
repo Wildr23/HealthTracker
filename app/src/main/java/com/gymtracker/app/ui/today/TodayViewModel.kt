@@ -3,7 +3,11 @@ package com.gymtracker.app.ui.today
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gymtracker.app.data.db.HealthEventEntity
+import com.gymtracker.app.data.db.HealthEventType
+import com.gymtracker.app.data.db.HealthJournalDao
 import com.gymtracker.app.data.db.RoutineDao
+import com.gymtracker.app.data.db.RoutineDayWithExercises
 import com.gymtracker.app.data.db.RoutineWithDays
 import com.gymtracker.app.data.db.WorkoutFull
 import com.gymtracker.app.data.health.HcPermissionState
@@ -13,6 +17,8 @@ import com.gymtracker.app.data.health.HealthSyncRepository
 import com.gymtracker.app.data.health.WatchActivityRepository
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.data.repo.AiCoachRepository
+import com.gymtracker.app.data.repo.PreWorkoutBriefing
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.VitalsRepository
 import com.gymtracker.app.data.repo.WorkoutMetricsRecomputer
@@ -20,9 +26,8 @@ import com.gymtracker.app.data.repo.WorkoutRepository
 import com.gymtracker.app.domain.CaffeineDose
 import com.gymtracker.app.domain.CaffeineHalfLifeEngine
 import com.gymtracker.app.domain.CaffeineSleepStatus
-import com.gymtracker.app.domain.MuscleRecoveryEngine
-import com.gymtracker.app.domain.MuscleRecoverySnapshot
-import com.gymtracker.app.domain.RecoveryMuscleGroup
+import com.gymtracker.app.domain.DailyReadinessSnapshot
+import com.gymtracker.app.domain.ReadinessEngine
 import com.gymtracker.app.domain.SupplementScheduleEngine
 import com.gymtracker.app.work.WorkoutTimerService
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -40,6 +45,13 @@ import java.time.ZoneId
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
+data class TodaySleepPillState(
+    val dateIso: String,
+    val actualSleepMinutes: Int,
+    val efficiencyPct: Int?,
+    val deepPct: Int?
+)
+
 data class TodayUiState(
     val activeWorkout: WorkoutFull? = null,
     val lastWorkout: WorkoutFull? = null,
@@ -48,7 +60,6 @@ data class TodayUiState(
     val pendingHcCount: Int = 0,
     val permissionState: HcPermissionState? = null,
     val todaySummary: HcTodaySummary? = null,
-    val watchSourcePackage: String? = null,
     val dailyStepGoal: Int = 10000,
     val tookPreWorkout: Boolean = false,
     val recentPreWorkoutMinAgo: Long? = null,
@@ -59,7 +70,11 @@ data class TodayUiState(
     val caffeineSleepStatus: CaffeineSleepStatus = CaffeineSleepStatus.SAFE,
     val bedtimeMinutesOfDay: Int = 0,
     val isRefreshingHc: Boolean = false,
-    val recovery: MuscleRecoverySnapshot? = null
+    val latestSleepPill: TodaySleepPillState? = null,
+    val readiness: DailyReadinessSnapshot? = null,
+    val briefing: PreWorkoutBriefing? = null,
+    val isGeneratingBriefing: Boolean = false,
+    val briefingError: String? = null
 )
 
 @HiltViewModel
@@ -72,7 +87,9 @@ class TodayViewModel @Inject constructor(
     private val watchActivityRepository: WatchActivityRepository,
     private val supplementRepository: SupplementRepository,
     private val vitalsRepository: VitalsRepository,
+    private val healthJournalDao: HealthJournalDao,
     private val metricsRecomputer: WorkoutMetricsRecomputer,
+    private val aiCoachRepository: AiCoachRepository,
     private val prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
 
@@ -80,6 +97,9 @@ class TodayViewModel @Inject constructor(
     private val todaySummary = MutableStateFlow<HcTodaySummary?>(null)
     private val preWorkoutOverride = MutableStateFlow<Boolean?>(null)
     private val refreshing = MutableStateFlow(false)
+    private val briefingFlow = MutableStateFlow<PreWorkoutBriefing?>(null)
+    private val generatingBriefingFlow = MutableStateFlow(false)
+    private val briefingErrorFlow = MutableStateFlow<String?>(null)
     private var lastHcSyncFinishedMs: Long = 0L
 
     private val stackSummaryFlow = combine(
@@ -89,6 +109,12 @@ class TodayViewModel @Inject constructor(
     ) { stack, logs, recentPre ->
         Triple(stack, logs, recentPre)
     }
+
+    private val briefingStateFlow = combine(
+        briefingFlow,
+        generatingBriefingFlow,
+        briefingErrorFlow
+    ) { br, loading, err -> Triple(br, loading, err) }
 
     val uiState: StateFlow<TodayUiState> = combine(
         workoutRepository.observeActiveWorkout(),
@@ -100,9 +126,17 @@ class TodayViewModel @Inject constructor(
             todaySummary,
             preWorkoutOverride,
             refreshing,
-            combine(prefsRepo.preferences, stackSummaryFlow) { prefs, stackTriple -> prefs to stackTriple }
-        ) { p, s, pw, r, pair ->
-            ExtraBundle(p, s, pw, r, pair.first, pair.second)
+            combine(
+                prefsRepo.preferences,
+                stackSummaryFlow,
+                vitalsRepository.observeVitals(16),
+                healthJournalDao.observeEvents(),
+                briefingStateFlow
+            ) { prefs, stackTriple, vitals16d, healthEvents, brTriple ->
+                VitalsAndPrefs(prefs, stackTriple, vitals16d, healthEvents, brTriple)
+            }
+        ) { p, s, pw, r, vp ->
+            ExtraBundle(p, s, pw, r, vp.prefs, vp.stackTriple, vp.vitals16d, vp.healthEvents, vp.briefingTriple)
         }
     ) { active, completed, routines, pending, extra ->
         val nonExcluded = completed.filter { !it.workout.excludedFromStats }
@@ -111,20 +145,42 @@ class TodayViewModel @Inject constructor(
         val today = LocalDate.now(zone)
         val todayStart = today.atStartOfDay(zone).toInstant()
 
-        val injuredMap = extra.prefs.injuredMuscles.mapNotNull { (k, iso) ->
-            val grp = runCatching { RecoveryMuscleGroup.valueOf(k) }.getOrNull() ?: return@mapNotNull null
-            val date = runCatching { LocalDate.parse(iso) }.getOrNull() ?: today
-            grp to date
-        }.toMap()
-
-        val recSnapshot = MuscleRecoveryEngine.computeRecoveryState(
-            completedWorkouts = nonExcluded,
-            now = now,
-            injuredMuscles = injuredMap,
-            sleepMinutesLastNight = extra.s?.sleepMinutes?.toInt(),
-            formula = extra.prefs.preferredFormula,
-            bodyweightKg = extra.prefs.defaultBodyWeightKg
+        val latestSleepVital = extra.vitals16d.lastOrNull {
+            it.deletedAt == null && (it.sleepMinutes != null || it.sleepStagesJson != null)
+        }
+        val hasActiveIllness = extra.healthEvents.any { ev ->
+            ev.deletedAt == null &&
+                ev.type == HealthEventType.ILLNESS &&
+                (ev.endDate == null || !ev.endDate.isBefore(today))
+        }
+        val readinessSnap = ReadinessEngine.computeReadiness(
+            vitalsAsc = extra.vitals16d,
+            hasActiveIllness = hasActiveIllness,
+            today = today
         )
+        val latestActSleep = latestSleepVital?.let {
+            (it.sleepDeepMinutes ?: 0) + (it.sleepLightMinutes ?: 0) + (it.sleepRemMinutes ?: 0)
+        } ?: 0
+
+        val latestSleepPill = latestSleepVital?.let { v ->
+            val mins = v.sleepMinutes ?: latestActSleep.takeIf { it > 0 } ?: return@let null
+            val deepPct = if (latestActSleep > 0 && v.sleepDeepMinutes != null) {
+                (v.sleepDeepMinutes * 100.0 / latestActSleep).roundToInt()
+            } else null
+            TodaySleepPillState(
+                dateIso = v.date.toString(),
+                actualSleepMinutes = mins,
+                efficiencyPct = v.sleepEfficiencyPct?.roundToInt(),
+                deepPct = deepPct
+            )
+        } ?: extra.s?.sleepMinutes?.takeIf { it > 0L }?.let { mins ->
+            TodaySleepPillState(
+                dateIso = today.toString(),
+                actualSleepMinutes = mins.toInt(),
+                efficiencyPct = null,
+                deepPct = null
+            )
+        }
 
         val (allActiveStack, recentLogs, recentPreLog) = extra.stackTriple
         val todayLogs = recentLogs.filter { it.deletedAt == null && !it.takenAt.isBefore(todayStart) }
@@ -184,7 +240,6 @@ class TodayViewModel @Inject constructor(
             pendingHcCount = pending,
             permissionState = extra.p,
             todaySummary = extra.s,
-            watchSourcePackage = extra.prefs.watchSourcePackage,
             dailyStepGoal = extra.prefs.dailyStepGoal,
             tookPreWorkout = effectivePre,
             recentPreWorkoutMinAgo = preMinAgo,
@@ -195,7 +250,11 @@ class TodayViewModel @Inject constructor(
             caffeineSleepStatus = cafAnalysis.status,
             bedtimeMinutesOfDay = extra.prefs.bedtimeMinutesOfDay,
             isRefreshingHc = extra.r,
-            recovery = recSnapshot
+            latestSleepPill = latestSleepPill,
+            readiness = readinessSnap,
+            briefing = extra.briefingTriple.first,
+            isGeneratingBriefing = extra.briefingTriple.second,
+            briefingError = extra.briefingTriple.third
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TodayUiState())
 
@@ -251,6 +310,23 @@ class TodayViewModel @Inject constructor(
         preWorkoutOverride.value = took
     }
 
+    fun generatePreWorkoutBriefing(day: RoutineDayWithExercises?, isUk: Boolean) {
+        if (generatingBriefingFlow.value) return
+        viewModelScope.launch {
+            generatingBriefingFlow.value = true
+            briefingErrorFlow.value = null
+            aiCoachRepository.generatePreWorkoutBriefing(day, isUk)
+                .onSuccess { briefingFlow.value = it }
+                .onFailure { err -> briefingErrorFlow.value = err.message ?: "Briefing failed" }
+            generatingBriefingFlow.value = false
+        }
+    }
+
+    fun dismissBriefing() {
+        briefingFlow.value = null
+        briefingErrorFlow.value = null
+    }
+
     fun requiredPermissionsToRequest(): Set<String> {
         val state = permState.value
         val core = healthDataSource.requiredCorePermissions() + healthDataSource.scaleWritePermissions()
@@ -267,12 +343,23 @@ class TodayViewModel @Inject constructor(
         }
     }
 
+    private data class VitalsAndPrefs(
+        val prefs: UserPreferences,
+        val stackTriple: Triple<List<com.gymtracker.app.data.db.SupplementWithSchedules>, List<com.gymtracker.app.data.db.SupplementLogEntity>, com.gymtracker.app.data.db.SupplementLogEntity?>,
+        val vitals16d: List<com.gymtracker.app.data.db.DailyVitalsEntity>,
+        val healthEvents: List<HealthEventEntity>,
+        val briefingTriple: Triple<PreWorkoutBriefing?, Boolean, String?>
+    )
+
     private data class ExtraBundle(
         val p: HcPermissionState?,
         val s: HcTodaySummary?,
         val pw: Boolean?,
         val r: Boolean,
         val prefs: UserPreferences,
-        val stackTriple: Triple<List<com.gymtracker.app.data.db.SupplementWithSchedules>, List<com.gymtracker.app.data.db.SupplementLogEntity>, com.gymtracker.app.data.db.SupplementLogEntity?>
+        val stackTriple: Triple<List<com.gymtracker.app.data.db.SupplementWithSchedules>, List<com.gymtracker.app.data.db.SupplementLogEntity>, com.gymtracker.app.data.db.SupplementLogEntity?>,
+        val vitals16d: List<com.gymtracker.app.data.db.DailyVitalsEntity>,
+        val healthEvents: List<HealthEventEntity>,
+        val briefingTriple: Triple<PreWorkoutBriefing?, Boolean, String?>
     )
 }

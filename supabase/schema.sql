@@ -15,6 +15,8 @@ create table if not exists public.exercises (
   jefit_eid int,
   jefit_name_match text,
   is_archived boolean not null default false,
+  technique_json_uk text,
+  technique_json_en text,
   updated_at timestamptz not null default now(),
   deleted_at timestamptz
 );
@@ -103,6 +105,8 @@ create table if not exists public.workouts (
   avg_hr int,
   max_hr int,
   volume_kg double precision,
+  ai_plan_json text,
+  ai_recap_json text,
   updated_at timestamptz not null default now(),
   deleted_at timestamptz
 );
@@ -370,12 +374,31 @@ create table if not exists public.daily_vitals (
   resting_hr int,
   hrv_ms double precision,
   spo2_avg double precision,
+  spo2_min_night double precision,
+  respiratory_rate_avg double precision,
   wrist_temp_delta_c double precision,
   vascular_age int,
   stress_score int,
   steps int,
   distance_km double precision,
   active_kcal double precision,
+  sleep_start_epoch_ms bigint,
+  sleep_end_epoch_ms bigint,
+  sleep_awake_minutes int,
+  sleep_light_minutes int,
+  sleep_deep_minutes int,
+  sleep_rem_minutes int,
+  sleep_efficiency_pct double precision,
+  sleep_stages_source text,
+  sleep_stages_json text,
+  sleep_fragment_count int,
+  spo2_odi3 double precision,
+  spo2_odi4 double precision,
+  spo2_desat_rem_count int,
+  spo2_median_night double precision,
+  sleep_hr_nadir_pct double precision,
+  sleep_hr_min_night double precision,
+  sleep_debt_3d_minutes int,
   updated_at timestamptz not null default now(),
   deleted_at timestamptz,
   constraint uq_daily_vitals_user_date unique (user_id, vital_date)
@@ -432,6 +455,35 @@ create index if not exists idx_periodic_reports_user_id
 
 -- 7b. v1.6.5 Personal Medical Card (EMR) Tables
 alter table public.supplement_items add column if not exists end_date date;
+
+-- 7c. v1.9.0 AI Cache & OHealth Telemetry Columns (idempotent for existing DBs)
+alter table public.exercises add column if not exists technique_json_uk text;
+alter table public.exercises add column if not exists technique_json_en text;
+alter table public.workouts add column if not exists ai_plan_json text;
+alter table public.workouts add column if not exists ai_recap_json text;
+alter table public.daily_vitals add column if not exists spo2_min_night double precision;
+alter table public.daily_vitals add column if not exists respiratory_rate_avg double precision;
+
+-- 7d. v1.10.0 Local Sleep Stage Architecture & Nocturnal SpO2/ODI Columns (idempotent)
+alter table public.daily_vitals add column if not exists sleep_start_epoch_ms bigint;
+alter table public.daily_vitals add column if not exists sleep_end_epoch_ms bigint;
+alter table public.daily_vitals add column if not exists sleep_awake_minutes int;
+alter table public.daily_vitals add column if not exists sleep_light_minutes int;
+alter table public.daily_vitals add column if not exists sleep_deep_minutes int;
+alter table public.daily_vitals add column if not exists sleep_rem_minutes int;
+alter table public.daily_vitals add column if not exists sleep_efficiency_pct double precision;
+alter table public.daily_vitals add column if not exists sleep_stages_source text;
+alter table public.daily_vitals add column if not exists sleep_stages_json text;
+alter table public.daily_vitals add column if not exists sleep_fragment_count int;
+alter table public.daily_vitals add column if not exists spo2_odi3 double precision;
+alter table public.daily_vitals add column if not exists spo2_odi4 double precision;
+alter table public.daily_vitals add column if not exists spo2_desat_rem_count int;
+alter table public.daily_vitals add column if not exists spo2_median_night double precision;
+
+-- 7e. v2.0.0 Nocturnal HR Nadir Curve & 3-Day Sleep Debt Columns (idempotent)
+alter table public.daily_vitals add column if not exists sleep_hr_nadir_pct double precision;
+alter table public.daily_vitals add column if not exists sleep_hr_min_night double precision;
+alter table public.daily_vitals add column if not exists sleep_debt_3d_minutes int;
 
 create table if not exists public.medical_cases (
   remote_id uuid primary key default gen_random_uuid(),

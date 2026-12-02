@@ -2,6 +2,7 @@ package com.gymtracker.app.domain
 
 import com.gymtracker.app.data.db.DailyVitalsEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -10,11 +11,26 @@ import java.time.LocalDate
 class ReadinessEngineTest {
 
     @Test
-    fun `empty vitals prompts watch or ring sync with good baseline default`() {
+    fun `empty vitals returns UNAVAILABLE with null score`() {
         val snap = ReadinessEngine.computeReadiness(emptyList(), hasActiveIllness = false)
-        assertEquals(82, snap.score0To100)
-        assertEquals(ReadinessStatus.GOOD, snap.status)
+        assertNull(snap.score0To100)
+        assertEquals(ReadinessStatus.UNAVAILABLE, snap.status)
+        assertNull(snap.gymDecision)
         assertTrue(snap.signals.any { it.id == "no_vitals_yet" })
+    }
+
+    @Test
+    fun `stale vitals older than 48h return UNAVAILABLE`() {
+        val today = LocalDate.of(2026, 12, 1)
+        val staleRow = DailyVitalsEntity(
+            date = today.minusDays(4),
+            sleepMinutes = 450,
+            restingHr = 54
+        )
+        val snap = ReadinessEngine.computeReadiness(listOf(staleRow), hasActiveIllness = false, today = today)
+        assertNull(snap.score0To100)
+        assertEquals(ReadinessStatus.UNAVAILABLE, snap.status)
+        assertTrue(snap.signals.any { it.id == "stale_vitals" })
     }
 
     @Test
@@ -29,9 +45,9 @@ class ReadinessEngineTest {
                 wristTempDeltaC = 0.0
             )
         }
-        val snap = ReadinessEngine.computeReadiness(rows, hasActiveIllness = false)
+        val snap = ReadinessEngine.computeReadiness(rows, hasActiveIllness = false, today = baseDate.plusDays(6))
         assertEquals(ReadinessStatus.PEAK, snap.status)
-        assertTrue(snap.score0To100 >= 85)
+        assertTrue(snap.score0To100!! >= 85)
         assertTrue(snap.signals.any { it.id == "sleep_good" && !it.isWarning })
     }
 
@@ -54,9 +70,9 @@ class ReadinessEngineTest {
             spo2Avg = 94.0,
             wristTempDeltaC = 0.7
         )
-        val snap = ReadinessEngine.computeReadiness(baseline + today, hasActiveIllness = false)
+        val snap = ReadinessEngine.computeReadiness(baseline + today, hasActiveIllness = false, today = baseDate.plusDays(5))
         assertEquals(ReadinessStatus.LOW, snap.status)
-        assertTrue(snap.score0To100 < 48)
+        assertTrue(snap.score0To100!! < 48)
         val ids = snap.signals.map { it.id }.toSet()
         assertTrue("sleep_low" in ids)
         assertTrue("rhr_elevated" in ids)
@@ -66,21 +82,23 @@ class ReadinessEngineTest {
 
     @Test
     fun `active illness in journal lowers readiness even with normal vitals`() {
+        val day = LocalDate.of(2026, 11, 20)
         val row = DailyVitalsEntity(
-            date = LocalDate.of(2026, 11, 20),
+            date = day,
             sleepMinutes = 430,
             restingHr = 56
         )
-        val snap = ReadinessEngine.computeReadiness(listOf(row), hasActiveIllness = true)
+        val snap = ReadinessEngine.computeReadiness(listOf(row), hasActiveIllness = true, today = day)
         assertTrue(snap.signals.any { it.id == "active_illness" && it.isWarning })
-        assertTrue(snap.score0To100 <= 60)
+        assertTrue(snap.score0To100!! <= 60)
     }
 
     @Test
     fun `elevated daytime non-workout HR drops readiness while workout HR spikes are excluded`() {
+        val day = LocalDate.of(2026, 11, 27)
         val now = Instant.parse("2026-11-27T16:00:00Z")
         val row = DailyVitalsEntity(
-            date = LocalDate.of(2026, 11, 27),
+            date = day,
             sleepMinutes = 450,
             restingHr = 56
         )
@@ -95,9 +113,9 @@ class ReadinessEngineTest {
             historicalDailyAvgBpms = listOf(70, 71, 69, 72),
             now = now
         )
-        val highSnap = ReadinessEngine.computeReadiness(listOf(row), liveHr = highCtx)
+        val highSnap = ReadinessEngine.computeReadiness(listOf(row), liveHr = highCtx, today = day)
         assertTrue(highSnap.signals.any { it.id == "live_hr_high" && it.isWarning })
-        assertTrue(highSnap.score0To100 < 80)
+        assertTrue(highSnap.score0To100!! < 80)
 
         // High HR inside workout window is excluded, leaving calm daytime HR (~68)
         val workoutFilteredCtx = LiveDaytimeHrContext(
@@ -110,8 +128,118 @@ class ReadinessEngineTest {
             workoutWindowsToday = listOf(now.minusSeconds(7200) to now.minusSeconds(3600)),
             now = now
         )
-        val calmSnap = ReadinessEngine.computeReadiness(listOf(row), liveHr = workoutFilteredCtx)
-        assertTrue(calmSnap.score0To100 > highSnap.score0To100)
+        val calmSnap = ReadinessEngine.computeReadiness(listOf(row), liveHr = workoutFilteredCtx, today = day)
+        assertTrue(calmSnap.score0To100!! > highSnap.score0To100!!)
         assertTrue(calmSnap.describeActiveInputs(isUk = false).contains("Daytime HR"))
+    }
+
+    @Test
+    fun `sleep architecture ODI-3 and elevated respiratory rate adjust readiness and surface signals`() {
+        val base = LocalDate.of(2026, 11, 15)
+        val prior = (0..3).map { i ->
+            DailyVitalsEntity(
+                date = base.plusDays(i.toLong()),
+                sleepMinutes = 440,
+                restingHr = 54,
+                respiratoryRateAvg = 15.0
+            )
+        }
+        val poorArchDay = DailyVitalsEntity(
+            date = base.plusDays(4),
+            sleepMinutes = 430,
+            restingHr = 55,
+            respiratoryRateAvg = 17.5, // +2.5 >= 1.8
+            spo2MinNight = 88.0,
+            sleepDeepMinutes = 40,
+            sleepLightMinutes = 340,
+            sleepRemMinutes = 50, // restorative = 90/430 = 20.9% (<30%)
+            sleepEfficiencyPct = 78.0, // <82%
+            spo2Odi3 = 6.2 // >=5.0
+        )
+        val poorSnap = ReadinessEngine.computeReadiness(prior + poorArchDay, today = base.plusDays(4))
+        val poorIds = poorSnap.signals.map { it.id }.toSet()
+        assertTrue("sleep_efficiency_low" in poorIds)
+        assertTrue("sleep_restorative_low" in poorIds)
+        assertTrue("spo2_odi3_elevated" in poorIds)
+        assertTrue("spo2_night_dip" in poorIds)
+        assertTrue("resp_rate_elevated" in poorIds)
+        assertTrue(poorSnap.score0To100!! < 50)
+
+        val strongArchDay = DailyVitalsEntity(
+            date = base.plusDays(4),
+            sleepMinutes = 460,
+            restingHr = 53,
+            respiratoryRateAvg = 15.1,
+            spo2MinNight = 95.0,
+            sleepDeepMinutes = 100,
+            sleepLightMinutes = 250,
+            sleepRemMinutes = 110, // restorative = 210/460 = 45.7% (>=40%)
+            sleepEfficiencyPct = 93.0,
+            spo2Odi3 = 0.5
+        )
+        val strongSnap = ReadinessEngine.computeReadiness(prior + strongArchDay, today = base.plusDays(4))
+        assertTrue(strongSnap.signals.any { it.id == "sleep_restorative_good" && !it.isWarning })
+        assertTrue(strongSnap.score0To100!! >= 90)
+        assertEquals(GymReadinessDecision.GREEN_PUSH, strongSnap.gymDecision)
+    }
+
+    @Test
+    fun `3-day sleep debt and late HR nadir trigger AMBER or RED gym decision with rationale`() {
+        val base = LocalDate.of(2026, 11, 28)
+        // 3 consecutive short nights: 380 + 370 + 380 = 1130 vs 1350 target -> 220m cumulative 3d debt
+        val rows = listOf(
+            DailyVitalsEntity(date = base, sleepMinutes = 380, restingHr = 54),
+            DailyVitalsEntity(date = base.plusDays(1), sleepMinutes = 370, restingHr = 55),
+            DailyVitalsEntity(
+                date = base.plusDays(2),
+                sleepMinutes = 380,
+                restingHr = 56,
+                sleepHrNadirPct = 0.85,
+                sleepHrMinNight = 53.0
+            )
+        )
+        val snap = ReadinessEngine.computeReadiness(rows, today = base.plusDays(2))
+        assertEquals(220, snap.latestSleepDebt3dMinutes)
+        assertEquals(0.85, snap.latestSleepHrNadirPct!!, 0.001)
+        val ids = snap.signals.map { it.id }.toSet()
+        assertTrue("sleep_debt_3d" in ids)
+        assertTrue("hr_nadir_late" in ids)
+        assertEquals(GymReadinessDecision.RED_RECOVERY, snap.gymDecision)
+        assertTrue(snap.gymDecisionRationaleEn!!.contains("nadir", ignoreCase = true))
+        assertTrue(snap.gymDecisionRationaleUk!!.contains("ЧСС"))
+    }
+
+    @Test
+    fun `low estimated Deep and REM stages never sabotage GREEN_PUSH when direct signals are strong`() {
+        val base = LocalDate.of(2026, 11, 20)
+        val prior = (0..3).map { i ->
+            DailyVitalsEntity(
+                date = base.plusDays(i.toLong()),
+                sleepMinutes = 460,
+                restingHr = 54,
+                respiratoryRateAvg = 15.0
+            )
+        }
+        val today = DailyVitalsEntity(
+            date = base.plusDays(4),
+            sleepMinutes = 465,
+            restingHr = 53,
+            respiratoryRateAvg = 15.0,
+            spo2Avg = 98.0,
+            spo2MinNight = 95.0,
+            spo2Odi3 = 0.2,
+            sleepHrNadirPct = 0.34, // early hammock recovery curve
+            sleepHrMinNight = 49.0,
+            sleepDebt3dMinutes = 0,
+            // Noisy low estimated stage shares (20% Deep+REM) must NOT flip a recovered day!
+            sleepDeepMinutes = 40,
+            sleepRemMinutes = 50,
+            sleepLightMinutes = 375,
+            sleepEfficiencyPct = 94.0
+        )
+        val snap = ReadinessEngine.computeReadiness(prior + today, today = base.plusDays(4))
+        assertEquals(GymReadinessDecision.GREEN_PUSH, snap.gymDecision)
+        assertTrue("Expected score >= 85 despite low estimated stages, got ${snap.score0To100}", snap.score0To100!! >= 85)
+        assertTrue(snap.signals.any { it.id == "hr_nadir_early" && !it.isWarning })
     }
 }

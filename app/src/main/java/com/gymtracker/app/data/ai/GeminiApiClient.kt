@@ -3,6 +3,7 @@ package com.gymtracker.app.data.ai
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -20,6 +21,25 @@ import java.nio.charset.StandardCharsets
 import javax.inject.Inject
 import javax.inject.Singleton
 
+class GeminiHttpException(
+    val httpCode: Int,
+    override val message: String
+) : IOException(message) {
+    val isFallbackEligible: Boolean
+        get() = httpCode == 429 || httpCode == 404 || httpCode == 503 || httpCode == 500 || httpCode == 400
+}
+
+@Serializable
+data class GroundingSource(
+    val title: String,
+    val url: String
+)
+
+data class GeminiGenerationResult(
+    val text: String,
+    val sources: List<GroundingSource> = emptyList()
+)
+
 /**
  * Lightweight HTTPS client for the Gemini Developer API (BYOK).
  * Strictly transmits over HTTPS with `x-goog-api-key` header and never logs the API key.
@@ -32,29 +52,99 @@ class GeminiApiClient @Inject constructor() {
         isLenient = true
     }
 
+    suspend fun listAvailableModels(apiKey: String): List<String> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) throw IllegalArgumentException("Gemini API key is empty")
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200"
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 25_000
+            setRequestProperty("x-goog-api-key", cleanKey)
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val raw = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw GeminiHttpException(code, parseErrorMessage(raw, code))
+            }
+            val root = json.parseToJsonElement(raw) as? JsonObject ?: return@withContext emptyList()
+            val models = root["models"] as? JsonArray ?: return@withContext emptyList()
+            models.mapNotNull { el ->
+                val obj = el.jsonObject
+                val methods = obj["supportedGenerationMethods"]?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    .orEmpty()
+                if ("generateContent" !in methods) return@mapNotNull null
+                obj["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/")?.takeIf { it.isNotBlank() }
+            }.distinct()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     suspend fun generateText(
         apiKey: String,
         model: String,
         systemPrompt: String,
         userPrompt: String
-    ): String = withContext(Dispatchers.IO) {
+    ): String = generateContent(
+        apiKey = apiKey,
+        model = model,
+        systemPrompt = systemPrompt,
+        userPrompt = userPrompt
+    ).text
+
+    suspend fun generateContent(
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userPrompt: String,
+        responseMimeType: String? = null,
+        useGoogleSearch: Boolean = false,
+        relaxedSafetySettings: Boolean = false,
+        temperature: Double = 0.4,
+        maxOutputTokens: Int = 2048
+    ): GeminiGenerationResult = withContext(Dispatchers.IO) {
+        val isGemma = model.lowercase().contains("gemma")
         val body = buildJsonObject {
-            put("systemInstruction", buildJsonObject {
-                put("parts", buildJsonArray {
-                    add(buildJsonObject { put("text", JsonPrimitive(systemPrompt)) })
+            if (!isGemma && systemPrompt.isNotBlank()) {
+                put("systemInstruction", buildJsonObject {
+                    put("parts", buildJsonArray {
+                        add(buildJsonObject { put("text", JsonPrimitive(systemPrompt)) })
+                    })
                 })
-            })
+            }
+            val effectiveUserPrompt = if (isGemma && systemPrompt.isNotBlank()) {
+                "$systemPrompt\n\n$userPrompt"
+            } else {
+                userPrompt
+            }
             put("contents", buildJsonArray {
                 add(buildJsonObject {
                     put("role", JsonPrimitive("user"))
                     put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", JsonPrimitive(userPrompt)) })
+                        add(buildJsonObject { put("text", JsonPrimitive(effectiveUserPrompt)) })
                     })
                 })
             })
+            if (useGoogleSearch) {
+                put("tools", buildJsonArray {
+                    add(buildJsonObject {
+                        put("google_search", buildJsonObject {})
+                    })
+                })
+            }
+            if (relaxedSafetySettings && !isGemma) {
+                put("safetySettings", buildRelaxedSafetySettings())
+            }
             put("generationConfig", buildJsonObject {
-                put("temperature", JsonPrimitive(0.4))
-                put("maxOutputTokens", JsonPrimitive(2048))
+                put("temperature", JsonPrimitive(temperature))
+                put("maxOutputTokens", JsonPrimitive(maxOutputTokens))
+                if (!responseMimeType.isNullOrBlank() && !isGemma && !useGoogleSearch) {
+                    put("responseMimeType", JsonPrimitive(responseMimeType))
+                }
             })
         }.toString()
 
@@ -65,7 +155,8 @@ class GeminiApiClient @Inject constructor() {
         apiKey: String,
         model: String,
         imageParts: List<Pair<String, ByteArray>>,
-        instruction: String
+        instruction: String,
+        responseMimeType: String? = null
     ): String = withContext(Dispatchers.IO) {
         val parts = buildJsonArray {
             add(buildJsonObject { put("text", JsonPrimitive(instruction)) })
@@ -90,17 +181,34 @@ class GeminiApiClient @Inject constructor() {
             put("generationConfig", buildJsonObject {
                 put("temperature", JsonPrimitive(0.1))
                 put("maxOutputTokens", JsonPrimitive(3072))
+                if (!responseMimeType.isNullOrBlank()) {
+                    put("responseMimeType", JsonPrimitive(responseMimeType))
+                }
             })
         }.toString()
 
-        executeGenerateContent(apiKey, model, body)
+        executeGenerateContent(apiKey, model, body).text
+    }
+
+    private fun buildRelaxedSafetySettings(): JsonArray = buildJsonArray {
+        listOf(
+            "HARM_CATEGORY_HARASSMENT",
+            "HARM_CATEGORY_HATE_SPEECH",
+            "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+            "HARM_CATEGORY_DANGEROUS_CONTENT"
+        ).forEach { cat ->
+            add(buildJsonObject {
+                put("category", JsonPrimitive(cat))
+                put("threshold", JsonPrimitive("BLOCK_NONE"))
+            })
+        }
     }
 
     private fun executeGenerateContent(
         apiKey: String,
         model: String,
         requestBody: String
-    ): String {
+    ): GeminiGenerationResult {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) throw IllegalArgumentException("Gemini API key is empty")
         val cleanModel = model.trim().ifBlank { "gemini-2.5-flash" }
@@ -110,7 +218,7 @@ class GeminiApiClient @Inject constructor() {
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20_000
-            readTimeout = 45_000
+            readTimeout = 50_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("x-goog-api-key", cleanKey)
@@ -124,19 +232,22 @@ class GeminiApiClient @Inject constructor() {
             val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
             val raw = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                val errMsg = runCatching {
-                    json.parseToJsonElement(raw).jsonObject["error"]
-                        ?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
-                }.getOrNull() ?: "Gemini API HTTP $code"
-                throw IOException(errMsg)
+                throw GeminiHttpException(code, parseErrorMessage(raw, code))
             }
-            extractTextFromResponse(raw)
+            extractResultFromResponse(raw)
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun extractTextFromResponse(rawJson: String): String {
+    private fun parseErrorMessage(raw: String, code: Int): String {
+        return runCatching {
+            json.parseToJsonElement(raw).jsonObject["error"]
+                ?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+        }.getOrNull() ?: "Gemini API HTTP $code"
+    }
+
+    private fun extractResultFromResponse(rawJson: String): GeminiGenerationResult {
         val root = json.parseToJsonElement(rawJson) as? JsonObject
             ?: throw IOException("Invalid Gemini response")
         val candidates = root["candidates"] as? JsonArray ?: throw IOException("No Gemini candidates returned")
@@ -145,6 +256,17 @@ class GeminiApiClient @Inject constructor() {
             ?: throw IOException("Missing Gemini content parts")
         val text = parts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }.joinToString("\n").trim()
         if (text.isBlank()) throw IOException("Empty text returned by Gemini")
-        return text
+
+        val sources = runCatching {
+            val chunks = first["groundingMetadata"]?.jsonObject?.get("groundingChunks")?.jsonArray
+            chunks?.mapNotNull { chunk ->
+                val web = chunk.jsonObject["web"]?.jsonObject ?: return@mapNotNull null
+                val url = web["uri"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val title = web["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: url
+                GroundingSource(title = title, url = url)
+            }?.distinctBy { it.url }.orEmpty()
+        }.getOrDefault(emptyList())
+
+        return GeminiGenerationResult(text = text, sources = sources)
     }
 }

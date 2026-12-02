@@ -37,6 +37,7 @@ import com.gymtracker.app.data.prefs.AppLanguage
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.domain.SupplementScheduleEngine
 import com.gymtracker.app.ui.navigation.Routes
+import com.gymtracker.app.ui.widget.WidgetColors
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -73,12 +74,12 @@ class StackTodayWidget : GlanceAppWidget() {
         }
 
         provideContent {
-            val bg = Color(0xFF16181D)
-            val rowBg = Color(0xFF20242D)
-            val blue = Color(0xFF2F7CF6)
-            val green = Color(0xFF33B870)
-            val textPrimary = Color(0xFFF3F5F8)
-            val textMuted = Color(0xFF9AA3B2)
+            val bg = WidgetColors.background
+            val rowBg = WidgetColors.tileSurface
+            val blue = WidgetColors.accentBlue
+            val green = WidgetColors.statusGood
+            val textPrimary = WidgetColors.textPrimary
+            val textMuted = WidgetColors.textMuted
 
             Column(
                 modifier = GlanceModifier

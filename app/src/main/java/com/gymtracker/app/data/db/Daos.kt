@@ -96,6 +96,12 @@ interface ExerciseDao {
     @Update
     suspend fun update(entity: ExerciseEntity)
 
+    @Query("UPDATE exercises SET techniqueJsonUk = :json, updatedAt = :updatedAt, syncState = 'PENDING_UPLOAD' WHERE id = :exerciseId")
+    suspend fun updateTechniqueJsonUk(exerciseId: Long, json: String?, updatedAt: Instant = Instant.now())
+
+    @Query("UPDATE exercises SET techniqueJsonEn = :json, updatedAt = :updatedAt, syncState = 'PENDING_UPLOAD' WHERE id = :exerciseId")
+    suspend fun updateTechniqueJsonEn(exerciseId: Long, json: String?, updatedAt: Instant = Instant.now())
+
     @Query(
         """
         SELECT exerciseId, COUNT(*) as cnt
@@ -144,8 +150,18 @@ interface RoutineDao {
     @Query("DELETE FROM routine_day_exercises WHERE routineDayId = :dayId")
     suspend fun deleteDayExercises(dayId: Long)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertDayExercises(items: List<RoutineDayExerciseEntity>)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertDayExerciseIgnore(item: RoutineDayExerciseEntity): Long
+
+    @Update
+    suspend fun updateDayExercise(item: RoutineDayExerciseEntity)
+
+    @Transaction
+    suspend fun insertDayExercises(items: List<RoutineDayExerciseEntity>) {
+        for (item in items) {
+            upsertDayExercise(item)
+        }
+    }
 
     @Query("SELECT * FROM routines WHERE deletedAt IS NULL")
     suspend fun getAllRoutinesOnce(): List<RoutineEntity>
@@ -165,8 +181,13 @@ interface RoutineDao {
     @Query("SELECT * FROM routine_day_exercises WHERE remoteId = :remoteId LIMIT 1")
     suspend fun findDayExerciseByRemoteId(remoteId: String): RoutineDayExerciseEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertDayExercise(item: RoutineDayExerciseEntity): Long
+    @Transaction
+    suspend fun upsertDayExercise(item: RoutineDayExerciseEntity): Long {
+        val insertedId = insertDayExerciseIgnore(item)
+        if (insertedId != -1L) return insertedId
+        updateDayExercise(item)
+        return item.id
+    }
 
     @Query("SELECT * FROM routines WHERE id = :id LIMIT 1")
     suspend fun getRoutineById(id: Long): RoutineEntity?
@@ -248,11 +269,25 @@ interface WorkoutDao {
     @Update
     suspend fun updateWorkout(workout: WorkoutEntity)
 
+    @Query("UPDATE workouts SET aiPlanJson = :json, updatedAt = :updatedAt, syncState = 'PENDING_UPLOAD' WHERE id = :workoutId")
+    suspend fun updateAiPlanJson(workoutId: Long, json: String?, updatedAt: Instant = Instant.now())
+
+    @Query("UPDATE workouts SET aiRecapJson = :json, updatedAt = :updatedAt, syncState = 'PENDING_UPLOAD' WHERE id = :workoutId")
+    suspend fun updateAiRecapJson(workoutId: Long, json: String?, updatedAt: Instant = Instant.now())
+
     @Query("DELETE FROM workout_exercises WHERE workoutId = :workoutId")
     suspend fun deleteWorkoutExercisesForWorkout(workoutId: Long)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertWorkoutExercise(item: WorkoutExerciseEntity): Long
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertWorkoutExerciseIgnore(item: WorkoutExerciseEntity): Long
+
+    @Transaction
+    suspend fun insertWorkoutExercise(item: WorkoutExerciseEntity): Long {
+        val insertedId = insertWorkoutExerciseIgnore(item)
+        if (insertedId != -1L) return insertedId
+        updateWorkoutExercise(item)
+        return item.id
+    }
 
     @Update
     suspend fun updateWorkoutExercise(item: WorkoutExerciseEntity)
@@ -260,11 +295,20 @@ interface WorkoutDao {
     @Query("DELETE FROM workout_exercises WHERE id = :workoutExerciseId")
     suspend fun deleteWorkoutExerciseById(workoutExerciseId: Long)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertWorkoutSet(item: WorkoutSetEntity): Long
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertWorkoutSetIgnore(item: WorkoutSetEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertWorkoutSets(items: List<WorkoutSetEntity>): List<Long>
+    @Transaction
+    suspend fun insertWorkoutSet(item: WorkoutSetEntity): Long {
+        val insertedId = insertWorkoutSetIgnore(item)
+        if (insertedId != -1L) return insertedId
+        updateWorkoutSet(item)
+        return item.id
+    }
+
+    @Transaction
+    suspend fun insertWorkoutSets(items: List<WorkoutSetEntity>): List<Long> =
+        items.map { insertWorkoutSet(it) }
 
     @Update
     suspend fun updateWorkoutSet(item: WorkoutSetEntity)
@@ -395,6 +439,16 @@ interface MetricsDao {
         SELECT sm.* FROM set_metrics sm
         INNER JOIN workout_sets ws ON ws.id = sm.setId
         INNER JOIN workout_exercises we ON we.id = ws.workoutExerciseId
+        WHERE we.workoutId = :workoutId
+        """
+    )
+    suspend fun getSetMetricsForWorkoutOnce(workoutId: Long): List<SetMetricsEntity>
+
+    @Query(
+        """
+        SELECT sm.* FROM set_metrics sm
+        INNER JOIN workout_sets ws ON ws.id = sm.setId
+        INNER JOIN workout_exercises we ON we.id = ws.workoutExerciseId
         WHERE we.exerciseId = :exerciseId
         """
     )
@@ -421,8 +475,24 @@ interface BodyWeightDao {
     @Query("SELECT * FROM body_weights WHERE remoteId = :remoteId LIMIT 1")
     suspend fun findByRemoteId(remoteId: String): BodyWeightEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(entry: BodyWeightEntity): Long
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entry: BodyWeightEntity): Long
+
+    @Update
+    suspend fun update(entry: BodyWeightEntity)
+
+    @Transaction
+    suspend fun upsert(entry: BodyWeightEntity): Long {
+        val insertedId = insertIgnore(entry)
+        if (insertedId != -1L) return insertedId
+        val targetId = if (entry.id > 0L) {
+            entry.id
+        } else {
+            findByDateAndSource(entry.date, entry.source)?.id ?: entry.id
+        }
+        update(entry.copy(id = targetId))
+        return targetId
+    }
 }
 
 @Dao
@@ -546,6 +616,12 @@ interface DailyVitalsDao {
     @Query("SELECT * FROM daily_vitals WHERE deletedAt IS NULL AND date >= :fromDate ORDER BY date ASC")
     fun observeSince(fromDate: LocalDate): Flow<List<DailyVitalsEntity>>
 
+    @Query("SELECT * FROM daily_vitals WHERE deletedAt IS NULL AND date = :date LIMIT 1")
+    fun observeByDate(date: LocalDate): Flow<DailyVitalsEntity?>
+
+    @Query("SELECT * FROM daily_vitals WHERE deletedAt IS NULL AND date <= :toDate ORDER BY date DESC LIMIT :limit")
+    suspend fun getRecentUpTo(toDate: LocalDate, limit: Int): List<DailyVitalsEntity>
+
     @Query("SELECT * FROM daily_vitals ORDER BY date ASC")
     suspend fun getAllOnce(): List<DailyVitalsEntity>
 
@@ -560,6 +636,51 @@ interface DailyVitalsDao {
 
     @Update
     suspend fun update(entity: DailyVitalsEntity)
+
+    @Transaction
+    suspend fun upsertMerged(incoming: DailyVitalsEntity): Long {
+        val existing = findByDate(incoming.date)
+        if (existing == null) {
+            return insert(incoming)
+        }
+        val merged = existing.copy(
+            sleepMinutes = incoming.sleepMinutes ?: existing.sleepMinutes,
+            restingHr = incoming.restingHr ?: existing.restingHr,
+            hrvMs = incoming.hrvMs ?: existing.hrvMs,
+            spo2Avg = incoming.spo2Avg ?: existing.spo2Avg,
+            spo2MinNight = incoming.spo2MinNight ?: existing.spo2MinNight,
+            respiratoryRateAvg = incoming.respiratoryRateAvg ?: existing.respiratoryRateAvg,
+            wristTempDeltaC = incoming.wristTempDeltaC ?: existing.wristTempDeltaC,
+            vascularAge = incoming.vascularAge ?: existing.vascularAge,
+            stressScore = incoming.stressScore ?: existing.stressScore,
+            steps = incoming.steps?.takeIf { it > 0 } ?: existing.steps,
+            activeKcal = incoming.activeKcal?.takeIf { it > 0.0 } ?: existing.activeKcal,
+            sleepStartEpochMs = incoming.sleepStartEpochMs ?: existing.sleepStartEpochMs,
+            sleepEndEpochMs = incoming.sleepEndEpochMs ?: existing.sleepEndEpochMs,
+            sleepAwakeMinutes = incoming.sleepAwakeMinutes ?: existing.sleepAwakeMinutes,
+            sleepLightMinutes = incoming.sleepLightMinutes ?: existing.sleepLightMinutes,
+            sleepDeepMinutes = incoming.sleepDeepMinutes ?: existing.sleepDeepMinutes,
+            sleepRemMinutes = incoming.sleepRemMinutes ?: existing.sleepRemMinutes,
+            sleepEfficiencyPct = incoming.sleepEfficiencyPct ?: existing.sleepEfficiencyPct,
+            sleepStagesSource = incoming.sleepStagesSource ?: existing.sleepStagesSource,
+            sleepStagesJson = incoming.sleepStagesJson ?: existing.sleepStagesJson,
+            sleepFragmentCount = incoming.sleepFragmentCount ?: existing.sleepFragmentCount,
+            spo2Odi3 = incoming.spo2Odi3 ?: existing.spo2Odi3,
+            spo2Odi4 = incoming.spo2Odi4 ?: existing.spo2Odi4,
+            spo2DesatRemCount = incoming.spo2DesatRemCount ?: existing.spo2DesatRemCount,
+            spo2MedianNight = incoming.spo2MedianNight ?: existing.spo2MedianNight,
+            sleepHrNadirPct = incoming.sleepHrNadirPct ?: existing.sleepHrNadirPct,
+            sleepHrMinNight = incoming.sleepHrMinNight ?: existing.sleepHrMinNight,
+            sleepDebt3dMinutes = incoming.sleepDebt3dMinutes ?: existing.sleepDebt3dMinutes,
+            deletedAt = null,
+            updatedAt = incoming.updatedAt,
+            syncState = SyncState.PENDING_UPLOAD
+        )
+        if (merged != existing) {
+            update(merged)
+        }
+        return existing.id
+    }
 }
 
 data class LabReportWithMarkers(

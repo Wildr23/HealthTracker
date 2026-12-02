@@ -72,6 +72,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -190,15 +191,17 @@ fun EmrMedicalCardContent(
     onEvaluateDraftAlerts: (String, String?) -> List<MedicalSafetyAlert>,
     onDismissOcrDraft: () -> Unit,
     onSwitchDraftToLab: () -> Unit = {},
-    onEnhanceOcrWithGemini: () -> Unit = {}
+    onEnhanceOcrWithGemini: () -> Unit = {},
+    onRunDeepMedicalAi: () -> Unit = {},
+    onDismissDeepMedicalAi: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    var showAddAllergyDialog by remember { mutableStateOf(false) }
-    var allergiesExpanded by remember { mutableStateOf(false) }
-    var showBriefDialog by remember { mutableStateOf(false) }
-    var showManualVisitSheet by remember { mutableStateOf(false) }
-    var pendingDeleteCaseId by remember { mutableStateOf<Long?>(null) }
-    var pendingDeleteVisitId by remember { mutableStateOf<Long?>(null) }
+    var showAddAllergyDialog by rememberSaveable { mutableStateOf(false) }
+    var allergiesExpanded by rememberSaveable { mutableStateOf(false) }
+    var showBriefDialog by rememberSaveable { mutableStateOf(false) }
+    var showManualVisitSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingDeleteCaseId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingDeleteVisitId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val scanPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onScanUri(uri)
@@ -248,6 +251,62 @@ fun EmrMedicalCardContent(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Text(stringResource(R.string.health_emr_add_visit_btn), maxLines = 1)
+                }
+                if (state.hasGeminiApiKey) {
+                    OutlinedButton(
+                        onClick = onRunDeepMedicalAi,
+                        enabled = !state.isRunningDeepMedicalAi,
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text(
+                            text = if (state.isRunningDeepMedicalAi) {
+                                if (isUk) "AI аналіз..." else "AI analyzing..."
+                            } else {
+                                if (isUk) "✨ AI-розбір для лікаря" else "✨ AI Doctor Analysis"
+                            },
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.deepMedicalAnalysisMarkdown != null || state.deepMedicalAnalysisError != null) {
+            item {
+                ObsidianCard(highlightedBorder = ElectricBlue, modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = (if (isUk) "Клінічний AI-розбір" else "Clinical AI Analysis") +
+                                    (state.deepMedicalAnalysisModel?.let { " • $it" }.orEmpty()),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = ElectricBlue,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = onDismissDeepMedicalAi) {
+                                Icon(Icons.Default.Close, contentDescription = null)
+                            }
+                        }
+                        state.deepMedicalAnalysisError?.let { err ->
+                            Text(err, style = MaterialTheme.typography.bodySmall, color = CoralEnergy)
+                        }
+                        state.deepMedicalAnalysisMarkdown?.let { md ->
+                            SelectionContainer {
+                                Text(
+                                    text = md.replace("**", ""),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -767,9 +826,9 @@ private fun VisitEditorDialog(
             if (initialDraft != null) addAll(initialDraft.prescriptions)
         }
     }
-    var showAddRxRow by remember { mutableStateOf(false) }
-    var rawTextExpanded by remember { mutableStateOf(false) }
-    var showDiscardConfirm by remember { mutableStateOf(false) }
+    var showAddRxRow by rememberSaveable { mutableStateOf(false) }
+    var rawTextExpanded by rememberSaveable { mutableStateOf(false) }
+    var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
 
     val canSave = specialty.isNotBlank() || diagnosis.isNotBlank() || clinic.isNotBlank() || rxDrafts.isNotEmpty()
     val hasChanges = clinic.isNotBlank() || doctor.isNotBlank() || specialty.isNotBlank() ||

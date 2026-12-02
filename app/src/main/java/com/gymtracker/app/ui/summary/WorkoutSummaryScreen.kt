@@ -23,10 +23,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -36,6 +40,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +79,8 @@ import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.PrEngine
 import com.gymtracker.app.domain.WorkoutSetFilter
+import com.gymtracker.app.domain.ai.StructuredWorkoutRecap
+import com.gymtracker.app.domain.ai.WorkoutRecapCardCategory
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.formatDurationMinSec
 import com.gymtracker.app.ui.common.formatInstantShort
@@ -93,6 +101,7 @@ import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.HrZoneColors
+import com.gymtracker.app.ui.theme.LocalAppSemanticColors
 import com.gymtracker.app.ui.theme.ObsidianCard
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -108,8 +117,8 @@ fun WorkoutSummaryScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val isUk = isUkrainianLocale()
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showBodyMapModal by remember { mutableStateOf(false) }
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showBodyMapModal by rememberSaveable { mutableStateOf(false) }
 
     val wf = state.workoutFull
     val dateTitle = remember(wf) {
@@ -528,6 +537,81 @@ fun WorkoutSummaryScreen(
                 }
             }
 
+            // AI Post-Workout Structured Recap v2 Card (cached in workouts.aiRecapJson, with v1 fallback)
+            item {
+                val semantic = LocalAppSemanticColors.current
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = semantic.statusCaution)
+                                Text(
+                                    text = stringResource(R.string.summary_ai_recap_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (state.aiRecap != null) {
+                                IconButton(
+                                    onClick = { viewModel.generateAiRecap(isUk, forceRefresh = true) },
+                                    enabled = !state.isGeneratingRecap
+                                ) {
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        contentDescription = stringResource(R.string.summary_ai_recap_refresh_cd)
+                                    )
+                                }
+                            }
+                        }
+
+                        when {
+                            state.isGeneratingRecap -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Text(
+                                        text = stringResource(R.string.summary_ai_recap_generating),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                            state.aiRecap != null -> {
+                                StructuredWorkoutRecapContent(
+                                    recap = state.aiRecap!!,
+                                    isUk = isUk
+                                )
+                            }
+                            else -> {
+                                state.recapError?.let { err ->
+                                    Text(err, style = MaterialTheme.typography.bodySmall, color = semantic.statusAlert)
+                                }
+                                Button(
+                                    onClick = { viewModel.generateAiRecap(isUk, forceRefresh = false) },
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.summary_ai_recap_generate_cta))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 Text(
                     text = stringResource(R.string.summary_exercises_header, orderedExercises.size),
@@ -766,6 +850,203 @@ fun WorkoutSummaryScreen(
                 TextButton(onClick = { showDeleteConfirm = false }) { Text(stringResource(R.string.action_cancel)) }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StructuredWorkoutRecapContent(
+    recap: StructuredWorkoutRecap,
+    isUk: Boolean
+) {
+    val semantic = LocalAppSemanticColors.current
+    val moodBadge = when (recap.moodUsed) {
+        "SUPPORTIVE" -> if (isUk) "🤝 Добрий" else "🤝 Supportive"
+        "BRO_FRIEND" -> if (isUk) "👊 Дружбан" else "👊 Gym Bro"
+        "BRATISHKA_HARDCORE" -> if (isUk) "🔥 Братишка" else "🔥 Hardcore"
+        "METICULOUS" -> if (isUk) "🔬 Дотошний" else "🔬 Meticulous"
+        "DRILL_SERGEANT" -> if (isUk) "🪖 Сержант" else "🪖 Sergeant"
+        else -> "🎯"
+    }
+
+    // Hero verdict strip + mood pill
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = semantic.cardElevated,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = semantic.statusCaution.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = moodBadge,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = semantic.statusCaution,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                Text(
+                    text = if (recap.usedAi) (recap.modelUsed ?: "Gemini AI")
+                    else stringResource(R.string.summary_ai_recap_offline_badge),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Text(
+                text = recap.verdict,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+
+    // Goal impact progress strip (when available)
+    recap.goalImpact?.let { goal ->
+        ObsidianCard(
+            containerColor = semantic.cardElevated,
+            highlightedBorder = semantic.statusGood.copy(alpha = 0.5f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Flag,
+                        contentDescription = null,
+                        tint = semantic.statusGood,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = goal.exerciseName.ifBlank { stringResource(R.string.summary_ai_recap_goal_impact) },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = semantic.statusGood,
+                        modifier = Modifier.weight(1f)
+                    )
+                    goal.progressPercent?.let { pct ->
+                        Text(
+                            text = "$pct%",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = semantic.statusGood
+                        )
+                    }
+                }
+                goal.progressPercent?.let { pct ->
+                    LinearProgressIndicator(
+                        progress = { (pct / 100f).coerceIn(0f, 1f) },
+                        color = semantic.statusGood,
+                        trackColor = semantic.hairlineBorder,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                    )
+                }
+                Text(
+                    text = goal.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    // Structured cards: PERFORMANCE, CARDIO_SAFETY, NEXT_SESSION
+    recap.cards.forEach { card ->
+        val (cardIcon, accentColor) = when (card.category) {
+            WorkoutRecapCardCategory.PERFORMANCE -> Icons.Default.EmojiEvents to semantic.statusCaution
+            WorkoutRecapCardCategory.CARDIO_SAFETY -> Icons.Default.Favorite to semantic.statusAlert
+            WorkoutRecapCardCategory.NEXT_SESSION -> Icons.AutoMirrored.Filled.TrendingUp to semantic.statusGood
+        }
+        ObsidianCard(
+            containerColor = semantic.cardElevated,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = cardIcon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = card.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = accentColor
+                    )
+                }
+                card.bullets.take(3).forEach { bullet ->
+                    Text(
+                        text = "• $bullet",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+    }
+
+    // Structured Next Targets chips
+    if (recap.nextTargets.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = stringResource(R.string.summary_ai_recap_next_targets),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                recap.nextTargets.take(4).forEach { target ->
+                    val labelName = target.exerciseName?.takeIf { it.isNotBlank() }
+                        ?: target.exerciseSlug.replace("_", " ").replace("-", " ")
+                    val weightPart = target.targetWeightKg?.let { "${PrEngine.formatKg(it)} ${stringResource(R.string.unit_kg)}" }.orEmpty()
+                    val repsPart = target.targetReps.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                            text = "$labelName: $weightPart$repsPart",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

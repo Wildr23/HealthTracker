@@ -1,6 +1,8 @@
 package com.gymtracker.app.data.health
 
 import com.gymtracker.app.data.db.CalorieKind
+import com.gymtracker.app.domain.sleep.OvernightSleepRawData
+import com.gymtracker.app.domain.sleep.SleepStageSegment
 import java.time.Instant
 import java.time.LocalDate
 
@@ -20,7 +22,9 @@ data class HcPermissionState(
     val distanceReadGranted: Boolean = false,
     val skinTempReadGranted: Boolean = false,
     val bodyTempReadGranted: Boolean = false,
-    val scaleWriteGranted: Boolean = false
+    val respiratoryRateReadGranted: Boolean = false,
+    val scaleWriteGranted: Boolean = false,
+    val sleepWriteGranted: Boolean = false
 )
 
 data class HcScaleWritePayload(
@@ -81,6 +85,7 @@ data class HcTodaySummary(
     val dailyHrAvg: Int? = null,
     val dailyHrMin: Int? = null,
     val dailyHrMax: Int? = null,
+    val latestRespiratoryRate: Double? = null,
     val latestWeightKg: Double?
 )
 
@@ -101,6 +106,8 @@ data class HcDailyVitals(
     val dailyHrMin: Int? = null,
     val dailyHrMax: Int? = null,
     val spo2Avg: Double?,
+    val spo2MinNight: Double? = null,
+    val respiratoryRateAvg: Double? = null,
     val wristTempDeltaC: Double?,
     val steps: Int?,
     val activeKcal: Double?
@@ -181,6 +188,13 @@ interface HealthDataSource {
     suspend fun readDailyVitalsHistory(days: Int = 60, originPackage: String?): List<HcDailyVitals>
     suspend fun readWatchActivities(start: Instant, end: Instant, originPackage: String?): List<HcWatchActivity>
     suspend fun writeScaleReading(payload: HcScaleWritePayload): Int
+    fun sleepWritePermissions(): Set<String> = emptySet()
+    suspend fun readOvernightSleepTelemetry(targetWakeDate: LocalDate): OvernightSleepRawData? = null
+    suspend fun writeEstimatedSleepSession(
+        sleepStartEpochMs: Long,
+        sleepEndEpochMs: Long,
+        segments: List<SleepStageSegment>
+    ): Boolean = false
     fun auditReadPermissions(): Set<String> = emptySet()
     suspend fun runFullHealthConnectAudit(days: Int = 30): HcAuditReport =
         HcAuditReport(Instant.now(), days, false, 0, emptyList())

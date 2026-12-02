@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Calculate
@@ -41,16 +42,21 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Percent
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,6 +82,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,7 +107,9 @@ import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.WorkoutExerciseWithSets
 import com.gymtracker.app.data.db.WorkoutSetEntity
 import com.gymtracker.app.domain.EffectiveLoadCalculator
+import com.gymtracker.app.domain.ExerciseGoalProgress
 import com.gymtracker.app.domain.PrEngine
+import com.gymtracker.app.ui.gym.goals.ActiveExerciseGoalPill
 import com.gymtracker.app.domain.SupersetEngine
 import com.gymtracker.app.ui.common.formatDurationMinSec
 import com.gymtracker.app.ui.common.isUkrainianLocale
@@ -142,12 +151,13 @@ fun ActiveWorkoutScreen(
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    var showFinishDialog by remember { mutableStateOf(false) }
-    var showDiscardDialog by remember { mutableStateOf(false) }
-    var showAddExerciseDialog by remember { mutableStateOf(false) }
-    var showExerciseListSheet by remember { mutableStateOf(false) }
-    var editingSetTarget by remember { mutableStateOf<Pair<WorkoutExerciseWithSets, WorkoutSetEntity>?>(null) }
-    var editingNoteFor by remember { mutableStateOf<WorkoutExerciseWithSets?>(null) }
+    var showFinishDialog by rememberSaveable { mutableStateOf(false) }
+    var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
+    var showAddExerciseDialog by rememberSaveable { mutableStateOf(false) }
+    var showExerciseListSheet by rememberSaveable { mutableStateOf(false) }
+    var editingSetExerciseId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editingSetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editingNoteWorkoutExId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val wf = state.workoutFull
     val orderedExercises = remember(wf) {
@@ -168,6 +178,9 @@ fun ActiveWorkoutScreen(
 
     val pagerState = rememberPagerState(pageCount = { orderedExercises.size.coerceAtLeast(1) })
     val latestOrderedExercises by rememberUpdatedState(orderedExercises)
+    LaunchedEffect(viewModel.workoutId, isUk) {
+        viewModel.loadAiWorkoutPlan(isUk = isUk, forceRefresh = false)
+    }
     LaunchedEffect(Unit) {
         viewModel.autoScrollToPage.collect { targetPage ->
             if (targetPage !in latestOrderedExercises.indices) {
@@ -328,14 +341,31 @@ fun ActiveWorkoutScreen(
                     } else null
                     val partnerName = partnerIdx?.let { orderedExercises[it].exercise.localizedName(isUk) }
 
+                    val aiTargetForEx = state.aiPlan?.targets?.firstOrNull { it.exerciseId == exItem.exercise.id }
+                    val aiMoodTag = state.aiPlan?.effectiveMood
+
                     ExercisePagerPage(
                         item = exItem,
                         isUk = isUk,
                         userBodyWeightKg = state.userBodyWeightKg,
                         bestE1rmKg = state.exerciseBestE1rmMap[exItem.exercise.id],
+                        goalProgress = state.exerciseGoalProgressMap[exItem.exercise.id],
                         restSec = state.exerciseRestSecMap[exItem.exercise.id] ?: state.defaultRestSec,
                         painWarnings = state.painWarningsByExerciseId[exItem.exercise.id].orEmpty(),
                         activeIllnessTitle = state.activeIllnessTitle,
+                        aiTarget = aiTargetForEx,
+                        aiPhaseLabel = state.aiPlan?.phaseLabel,
+                        aiMoodTag = aiMoodTag,
+                        aiUsedGemini = state.aiPlan?.usedAi == true,
+                        onApplyAiTarget = aiTargetForEx?.let { tgt ->
+                            { viewModel.applyAiTargetToExercise(exItem.workoutExercise.id, tgt) }
+                        },
+                        onSwapAiAlternative = aiTargetForEx?.suggestedSwapExerciseId?.let { swapId ->
+                            { viewModel.swapExerciseWithAlternative(exItem.workoutExercise.id, swapId, isUk) }
+                        },
+                        onOpenTechnique = {
+                            viewModel.openTechniqueSheet(exItem.exercise.id, exItem.exercise.localizedName(isUk), isUk)
+                        },
                         supersetPosInGroup = if (groupIndices.size >= 2 && ssPos >= 0) ssPos + 1 else null,
                         supersetGroupSize = if (groupIndices.size >= 2) groupIndices.size else null,
                         supersetPartnerName = partnerName,
@@ -353,8 +383,11 @@ fun ActiveWorkoutScreen(
                                 fallbackE1rm = state.exerciseBestE1rmMap[exItem.exercise.id]
                             )
                         },
-                        onEditNote = { editingNoteFor = exItem },
-                        onTapSetValues = { set -> editingSetTarget = exItem to set },
+                        onEditNote = { editingNoteWorkoutExId = exItem.workoutExercise.id },
+                        onTapSetValues = { set ->
+                            editingSetExerciseId = exItem.workoutExercise.id
+                            editingSetId = set.id
+                        },
                         onToggleSetDone = { set ->
                             viewModel.toggleSetDone(
                                 workoutExerciseId = exItem.workoutExercise.id,
@@ -433,7 +466,7 @@ fun ActiveWorkoutScreen(
                 ) {
                     val hasNote = !currentExercise?.workoutExercise?.note.isNullOrBlank()
                     Surface(
-                        onClick = { currentExercise?.let { editingNoteFor = it } },
+                        onClick = { currentExercise?.let { editingNoteWorkoutExId = it.workoutExercise.id } },
                         shape = RoundedCornerShape(14.dp),
                         color = CardSurface,
                         modifier = Modifier.size(50.dp)
@@ -565,7 +598,14 @@ fun ActiveWorkoutScreen(
     }
 
     // Quick Set Editor Bottom Sheet (Kg / Reps / SetType / Steppers)
-    editingSetTarget?.let { (exItem, set) ->
+    val resolvedEditingSet = remember(orderedExercises, editingSetExerciseId, editingSetId) {
+        val exId = editingSetExerciseId ?: return@remember null
+        val sId = editingSetId ?: return@remember null
+        val exItem = orderedExercises.firstOrNull { it.workoutExercise.id == exId } ?: return@remember null
+        val set = exItem.sets.firstOrNull { it.id == sId } ?: return@remember null
+        exItem to set
+    }
+    resolvedEditingSet?.let { (exItem, set) ->
         SetEditBottomSheet(
             setNumber = exItem.sets.sortedBy { it.setIndex }.indexOfFirst { it.id == set.id } + 1,
             exerciseName = exItem.exercise.localizedName(isUk),
@@ -574,7 +614,8 @@ fun ActiveWorkoutScreen(
             set = set,
             onSave = { w, r, st ->
                 viewModel.updateSetDraft(set, w, r, st, set.rpe)
-                editingSetTarget = null
+                editingSetExerciseId = null
+                editingSetId = null
             },
             onSaveAndDone = { w, r, st ->
                 viewModel.saveSetAndComplete(
@@ -585,27 +626,37 @@ fun ActiveWorkoutScreen(
                     reps = r,
                     setType = st
                 )
-                editingSetTarget = null
+                editingSetExerciseId = null
+                editingSetId = null
             },
             onOpenPlates = { w ->
-                editingSetTarget = null
+                editingSetExerciseId = null
+                editingSetId = null
                 viewModel.showPlateCalculator(w)
             },
             onDelete = {
                 viewModel.deleteSet(set.id)
-                editingSetTarget = null
+                editingSetExerciseId = null
+                editingSetId = null
             },
-            onDismiss = { editingSetTarget = null }
+            onDismiss = {
+                editingSetExerciseId = null
+                editingSetId = null
+            }
         )
     }
 
     // Exercise Note Dialog
-    editingNoteFor?.let { target ->
-        var noteDraft by remember(target.workoutExercise.id) {
+    val resolvedEditingNote = remember(orderedExercises, editingNoteWorkoutExId) {
+        val exId = editingNoteWorkoutExId ?: return@remember null
+        orderedExercises.firstOrNull { it.workoutExercise.id == exId }
+    }
+    resolvedEditingNote?.let { target ->
+        var noteDraft by rememberSaveable(target.workoutExercise.id) {
             mutableStateOf(target.workoutExercise.note.orEmpty())
         }
         AlertDialog(
-            onDismissRequest = { editingNoteFor = null },
+            onDismissRequest = { editingNoteWorkoutExId = null },
             title = { Text(target.exercise.localizedName(isUk)) },
             text = {
                 OutlinedTextField(
@@ -619,11 +670,11 @@ fun ActiveWorkoutScreen(
             confirmButton = {
                 Button(onClick = {
                     viewModel.updateNote(target.workoutExercise.id, noteDraft)
-                    editingNoteFor = null
+                    editingNoteWorkoutExId = null
                 }) { Text(stringResource(R.string.action_save)) }
             },
             dismissButton = {
-                TextButton(onClick = { editingNoteFor = null }) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = { editingNoteWorkoutExId = null }) { Text(stringResource(R.string.action_cancel)) }
             }
         )
     }
@@ -839,8 +890,98 @@ fun ActiveWorkoutScreen(
             }
         }
     }
+
+    if (state.techniqueSheetExerciseId != null) {
+        val techExId = state.techniqueSheetExerciseId!!
+        val techTitle = state.techniqueSheetTitle.orEmpty()
+        ModalBottomSheet(onDismissRequest = { viewModel.dismissTechniqueSheet() }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = techTitle.ifBlank { if (isUk) "Техніка виконання" else "Exercise Technique" },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { viewModel.openTechniqueSheet(techExId, techTitle, isUk, forceRefresh = true) },
+                        enabled = !state.isLoadingTechnique
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null)
+                    }
+                }
+                when {
+                    state.isLoadingTechnique -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text(if (isUk) "Генеруємо техніку (Gemini)..." else "Generating technique guide...")
+                        }
+                    }
+                    state.techniqueError != null -> {
+                        Text(
+                            text = state.techniqueError!!,
+                            color = CoralEnergy,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    state.techniqueGuide != null -> {
+                        val g = state.techniqueGuide!!
+                        if (g.setupSteps.isNotEmpty()) {
+                            Text(if (isUk) "Вихідне положення" else "Setup", fontWeight = FontWeight.Bold, color = ElectricBlue)
+                            g.setupSteps.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                        }
+                        if (g.executionSteps.isNotEmpty()) {
+                            Text(if (isUk) "Виконання" else "Execution", fontWeight = FontWeight.Bold, color = EmeraldRest)
+                            g.executionSteps.forEachIndexed { idx, s -> Text("${idx + 1}. $s", style = MaterialTheme.typography.bodyMedium) }
+                        }
+                        if (g.breathingCue.isNotBlank()) {
+                            Text(
+                                text = (if (isUk) "Дихання: " else "Breathing: ") + g.breathingCue,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = GoldPr
+                            )
+                        }
+                        if (g.commonMistakes.isNotEmpty()) {
+                            Text(if (isUk) "Типові помилки" else "Common Mistakes", fontWeight = FontWeight.Bold, color = CoralEnergy)
+                            g.commonMistakes.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                        }
+                        g.painTip?.let { tip ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = GoldPr.copy(alpha = 0.14f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "⚠️ $tip",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = GoldPr,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExercisePagerPage(
     item: WorkoutExerciseWithSets,
@@ -859,8 +1000,16 @@ private fun ExercisePagerPage(
     onUpdateCardio: (WorkoutSetEntity, Int?, Double?, Double?) -> Unit,
     onAddSet: () -> Unit,
     onRemoveLastSet: () -> Unit,
+    goalProgress: ExerciseGoalProgress? = null,
     painWarnings: List<BodyPainLogEntity> = emptyList(),
     activeIllnessTitle: String? = null,
+    aiTarget: com.gymtracker.app.data.repo.ActiveExerciseAiTarget? = null,
+    aiPhaseLabel: String? = null,
+    aiMoodTag: String? = null,
+    aiUsedGemini: Boolean = false,
+    onApplyAiTarget: (() -> Unit)? = null,
+    onSwapAiAlternative: (() -> Unit)? = null,
+    onOpenTechnique: (() -> Unit)? = null,
     supersetPosInGroup: Int? = null,
     supersetGroupSize: Int? = null,
     supersetPartnerName: String? = null,
@@ -901,6 +1050,9 @@ private fun ExercisePagerPage(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (goalProgress != null && ex.type != ExerciseType.CARDIO) {
+                    ActiveExerciseGoalPill(progress = goalProgress)
+                }
             }
             if (ex.type != ExerciseType.CARDIO && bestE1rmKg != null) {
                 Column(horizontalAlignment = Alignment.End) {
@@ -1047,6 +1199,15 @@ private fun ExercisePagerPage(
 
             Spacer(Modifier.weight(1f))
 
+            if (onOpenTechnique != null) {
+                IconButton(onClick = onOpenTechnique) {
+                    Icon(
+                        Icons.Default.Info,
+                        contentDescription = if (isUk) "Техніка" else "Technique",
+                        tint = GoldPr
+                    )
+                }
+            }
             IconButton(onClick = onOpenDetail) {
                 Icon(Icons.Default.BarChart, contentDescription = null, tint = ElectricBlue)
             }
@@ -1062,6 +1223,150 @@ private fun ExercisePagerPage(
                     onOpenRepMax(ref?.weightKg, ref?.reps)
                 }) {
                     Icon(Icons.Default.Percent, contentDescription = stringResource(R.string.workout_1rm_table))
+                }
+            }
+        }
+
+        // Native Jefit-style AI & Health/Cycle Target Banner (1-tap Apply / Swap)
+        if (aiTarget != null && ex.type != ExerciseType.CARDIO) {
+            var expandedReason by rememberSaveable(ex.id) { mutableStateOf(false) }
+            val tagEnum = runCatching { com.gymtracker.app.domain.TargetBadgeTag.valueOf(aiTarget.badgeTag) }
+                .getOrDefault(com.gymtracker.app.domain.TargetBadgeTag.HOLD_CONSOLIDATE)
+            val accent = when (tagEnum) {
+                com.gymtracker.app.domain.TargetBadgeTag.PROGRESSION -> EmeraldRest
+                com.gymtracker.app.domain.TargetBadgeTag.CNS_SPARING,
+                com.gymtracker.app.domain.TargetBadgeTag.DELOAD,
+                com.gymtracker.app.domain.TargetBadgeTag.RAMP_UP -> ElectricBlue
+                com.gymtracker.app.domain.TargetBadgeTag.AVOID_SWAP -> CoralEnergy
+                com.gymtracker.app.domain.TargetBadgeTag.INJURY_CAUTION,
+                com.gymtracker.app.domain.TargetBadgeTag.ILLNESS_BRIDGE,
+                com.gymtracker.app.domain.TargetBadgeTag.MEDICATION_GUARD -> GoldPr
+                com.gymtracker.app.domain.TargetBadgeTag.HOLD_CONSOLIDATE -> ElectricBlue
+            }
+            val badgeLabel = aiTarget.safetyHeadline ?: when (tagEnum) {
+                com.gymtracker.app.domain.TargetBadgeTag.PROGRESSION -> if (isUk) "Прогресія" else "Progression"
+                com.gymtracker.app.domain.TargetBadgeTag.CNS_SPARING -> if (isUk) "Щадний ЦНС" else "CNS-Sparing"
+                com.gymtracker.app.domain.TargetBadgeTag.DELOAD -> if (isUk) "Deload" else "Deload"
+                com.gymtracker.app.domain.TargetBadgeTag.RAMP_UP -> if (isUk) "Втягування" else "Ramp-up"
+                com.gymtracker.app.domain.TargetBadgeTag.AVOID_SWAP -> if (isUk) "Краще замінити" else "Swap Advised"
+                com.gymtracker.app.domain.TargetBadgeTag.INJURY_CAUTION -> if (isUk) "Захист травми" else "Injury Guard"
+                com.gymtracker.app.domain.TargetBadgeTag.ILLNESS_BRIDGE -> if (isUk) "Після хвороби" else "Illness Bridge"
+                com.gymtracker.app.domain.TargetBadgeTag.MEDICATION_GUARD -> if (isUk) "Ліки: без відмови" else "Med Guard"
+                com.gymtracker.app.domain.TargetBadgeTag.HOLD_CONSOLIDATE -> if (isUk) "Закріплення" else "Consolidate"
+            }
+            val moodEmoji = when (aiMoodTag) {
+                "SUPPORTIVE" -> "🤝"
+                "BRO_FRIEND" -> "👊"
+                "BRATISHKA_HARDCORE" -> "🔥"
+                "METICULOUS" -> "🔬"
+                "DRILL_SERGEANT" -> "🪖"
+                else -> "🎯"
+            }
+            val targetWeightLabel = when {
+                ex.type == ExerciseType.BODYWEIGHT -> {
+                    val extra = (aiTarget.targetWeightKg ?: 0.0).coerceAtLeast(0.0)
+                    if (extra > 0.0) "BW+${PrEngine.formatKg(extra)}" else "BW"
+                }
+                aiTarget.targetWeightKg != null -> "${PrEngine.formatKg(aiTarget.targetWeightKg)} ${stringResource(R.string.unit_kg)}"
+                else -> "—"
+            }
+
+            Surface(
+                onClick = { expandedReason = !expandedReason },
+                shape = RoundedCornerShape(14.dp),
+                color = accent.copy(alpha = 0.12f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "$moodEmoji $targetWeightLabel × ${aiTarget.targetRepsMin}–${aiTarget.targetRepsMax} • RIR ${aiTarget.targetRir}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = accent.copy(alpha = 0.22f)
+                                ) {
+                                    Text(
+                                        text = badgeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                if (!aiPhaseLabel.isNullOrBlank()) {
+                                    Text(
+                                        text = aiPhaseLabel + if (aiUsedGemini) " • AI" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        if (onApplyAiTarget != null && aiTarget.targetWeightKg != null) {
+                            OutlinedButton(
+                                onClick = onApplyAiTarget,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(
+                                    text = if (isUk) "Застосувати" else "Apply",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    if (expandedReason || tagEnum in listOf(
+                            com.gymtracker.app.domain.TargetBadgeTag.AVOID_SWAP,
+                            com.gymtracker.app.domain.TargetBadgeTag.INJURY_CAUTION,
+                            com.gymtracker.app.domain.TargetBadgeTag.MEDICATION_GUARD,
+                            com.gymtracker.app.domain.TargetBadgeTag.ILLNESS_BRIDGE
+                        )
+                    ) {
+                        if (aiTarget.shortReason.isNotBlank()) {
+                            Text(
+                                text = aiTarget.shortReason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (onSwapAiAlternative != null && !aiTarget.suggestedSwapName.isNullOrBlank()) {
+                        AssistChip(
+                            onClick = onSwapAiAlternative,
+                            leadingIcon = { Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp), tint = accent) },
+                            label = {
+                                Text(
+                                    text = (if (isUk) "Замінити: " else "Swap: ") + aiTarget.suggestedSwapName,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }

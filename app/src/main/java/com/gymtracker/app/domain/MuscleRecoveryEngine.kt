@@ -259,17 +259,38 @@ object MuscleRecoveryEngine {
         injuredMuscles: Map<RecoveryMuscleGroup, LocalDate> = emptyMap(),
         sleepMinutesLastNight: Int? = null,
         formula: OneRmFormula = OneRmFormula.EPLEY,
-        bodyweightKg: Double = 70.0
+        bodyweightKg: Double = 70.0,
+        sleepEfficiencyPct: Double? = null,
+        restorativeSharePct: Double? = null,
+        spo2Odi3: Double? = null
     ): MuscleRecoverySnapshot {
         val baselines = computePersonalBaselines(completedWorkouts, formula, bodyweightKg)
         val bestE1rmByExId = buildBestE1rmMap(completedWorkouts.filter { !it.workout.excludedFromStats }, formula, bodyweightKg)
 
-        val (sleepFactor, sleepImpact) = when {
+        val (baseSleepFactor, baseSleepImpact) = when {
             sleepMinutesLastNight == null || sleepMinutesLastNight <= 0 -> 1.0 to RecoverySleepImpact.UNKNOWN
             sleepMinutesLastNight < 360 -> 0.85 to RecoverySleepImpact.LOW_SLEEP
             sleepMinutesLastNight >= 480 -> 1.08 to RecoverySleepImpact.GOOD_SLEEP
             else -> 1.0 to RecoverySleepImpact.NORMAL
         }
+        var adjustedFactor = baseSleepFactor
+        var sleepImpact = baseSleepImpact
+        if (restorativeSharePct != null && restorativeSharePct < 30.0) {
+            adjustedFactor -= 0.06
+            if (sleepImpact == RecoverySleepImpact.NORMAL || sleepImpact == RecoverySleepImpact.GOOD_SLEEP) {
+                sleepImpact = RecoverySleepImpact.LOW_SLEEP
+            }
+        } else if (restorativeSharePct != null && restorativeSharePct >= 40.0 && (sleepEfficiencyPct ?: 100.0) >= 85.0) {
+            adjustedFactor += 0.04
+        }
+        if (sleepEfficiencyPct != null && sleepEfficiencyPct < 82.0) {
+            adjustedFactor -= 0.05
+        }
+        if (spo2Odi3 != null && spo2Odi3 >= 5.0) {
+            adjustedFactor -= 0.08
+            sleepImpact = RecoverySleepImpact.LOW_SLEEP
+        }
+        val sleepFactor = adjustedFactor.coerceIn(0.72, 1.12)
 
         val horizonStart = now.minus(RECOVERY_HORIZON_DAYS, ChronoUnit.DAYS)
         val recentWorkouts = completedWorkouts

@@ -15,16 +15,19 @@ import com.gymtracker.app.data.db.RoutineWithDays
 import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.WorkoutFull
 import com.gymtracker.app.data.health.HealthSyncRepository
+import com.gymtracker.app.data.prefs.ExerciseGoalConfig
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.RoutineBuilderRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
 import com.gymtracker.app.domain.EffectiveLoadCalculator
+import com.gymtracker.app.domain.ExerciseGoalEngine
 import com.gymtracker.app.domain.MuscleRecoveryEngine
 import com.gymtracker.app.domain.MuscleRecoverySnapshot
 import com.gymtracker.app.domain.OneRmEngine
 import com.gymtracker.app.domain.RecoveryMuscleGroup
 import com.gymtracker.app.ui.components.MuscleCategoryGroup
+import com.gymtracker.app.ui.gym.goals.ExerciseGoalCardUi
 import com.gymtracker.app.work.WorkoutTimerService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -92,7 +95,11 @@ data class GymUiState(
     val big3: Big3Summary = Big3Summary(null, null, null),
     val searchQuery: String = "",
     val showExternalCardio: Boolean = false,
-    val isRefreshingPending: Boolean = false
+    val isRefreshingPending: Boolean = false,
+    val goalCards: List<ExerciseGoalCardUi> = emptyList(),
+    val goalConfigsBySlug: Map<String, ExerciseGoalConfig> = emptyMap(),
+    val bestE1rmByExerciseId: Map<Long, Double> = emptyMap(),
+    val maxWeightByExerciseId: Map<Long, Double> = emptyMap()
 )
 
 @HiltViewModel
@@ -186,22 +193,56 @@ class GymViewModel @Inject constructor(
             ?: allDays.firstOrNull()?.day?.id
 
         val bestE1rmByExId = mutableMapOf<Long, Double>()
+        val maxWeightByExId = mutableMapOf<Long, Double>()
         for (wf in nonExcluded) {
             val wDate = wf.workout.startedAt.atZone(zone).toLocalDate()
             val bw = EffectiveLoadCalculator.resolveBodyWeightForDate(wDate, params.bodyWeights, params.prefs.defaultBodyWeightKg)
             for (we in wf.exercises) {
                 if (we.exercise.type == ExerciseType.CARDIO) continue
-                val best = we.sets
-                    .filter { it.setType != SetType.WARMUP && (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS }
-                    .mapNotNull {
-                        val effW = EffectiveLoadCalculator.effectiveWeightKg(we.exercise.type, it.weightKg, bw)
-                        if (effW <= 0.0) null else OneRmEngine.calculate(effW, it.reps!!, params.prefs.preferredFormula, it.rpe)?.e1rmKg
-                    }
-                    .maxOrNull() ?: continue
-                val cur = bestE1rmByExId[we.exercise.id] ?: 0.0
-                if (best > cur) bestE1rmByExId[we.exercise.id] = best
+                val workSets = we.sets.filter { it.setType != SetType.WARMUP && (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS }
+                if (workSets.isEmpty()) continue
+                val best = workSets.mapNotNull {
+                    val effW = EffectiveLoadCalculator.effectiveWeightKg(we.exercise.type, it.weightKg, bw)
+                    if (effW <= 0.0) null else OneRmEngine.calculate(effW, it.reps!!, params.prefs.preferredFormula, it.rpe)?.e1rmKg
+                }.maxOrNull()
+                val maxW = workSets.maxOfOrNull {
+                    EffectiveLoadCalculator.effectiveWeightKg(we.exercise.type, it.weightKg, bw)
+                }
+                if (best != null && best > (bestE1rmByExId[we.exercise.id] ?: 0.0)) {
+                    bestE1rmByExId[we.exercise.id] = best
+                }
+                if (maxW != null && maxW > (maxWeightByExId[we.exercise.id] ?: 0.0)) {
+                    maxWeightByExId[we.exercise.id] = maxW
+                }
             }
         }
+
+        val migratedGoalConfigs = ExerciseGoalEngine.migrateLegacyGoals(
+            legacyGoalsById = params.prefs.exerciseGoalsKg,
+            existingConfigsBySlug = params.prefs.exerciseGoalConfigs,
+            exercises = catalog,
+            priorityExerciseId = params.prefs.trainingCycleConfig.priorityExerciseId
+        )
+        val exBySlug = catalog.associateBy { it.slug }
+        val today = LocalDate.now(zone)
+        val goalCards = migratedGoalConfigs.values.mapNotNull { cfg ->
+            val ex = exBySlug[cfg.exerciseSlug] ?: return@mapNotNull null
+            val prog = ExerciseGoalEngine.computeProgress(
+                config = cfg,
+                currentWeightKg = bestE1rmByExId[ex.id],
+                exerciseId = ex.id,
+                today = today
+            )
+            ExerciseGoalCardUi(
+                exercise = ex,
+                progress = prog,
+                currentMaxWeightKg = maxWeightByExId[ex.id]
+            )
+        }.sortedWith(
+            compareByDescending<ExerciseGoalCardUi> { it.progress.config.isPriorityLift }
+                .thenBy { it.progress.isAchieved }
+                .thenByDescending { it.progress.progressPercent }
+        )
 
         val countMap = usageCounts.associate { it.exerciseId to it.cnt }
         val q = params.query.trim().lowercase()
@@ -247,7 +288,11 @@ class GymViewModel @Inject constructor(
             ),
             searchQuery = params.query,
             showExternalCardio = params.prefs.showExternalCardioInHistory,
-            isRefreshingPending = params.refreshing
+            isRefreshingPending = params.refreshing,
+            goalCards = goalCards,
+            goalConfigsBySlug = migratedGoalConfigs,
+            bestE1rmByExerciseId = bestE1rmByExId,
+            maxWeightByExerciseId = maxWeightByExId
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), GymUiState())
 
@@ -358,6 +403,18 @@ class GymViewModel @Inject constructor(
 
     fun setShowExternalCardio(show: Boolean) {
         viewModelScope.launch { prefsRepo.setShowExternalCardio(show) }
+    }
+
+    fun saveExerciseGoal(exercise: ExerciseEntity, config: ExerciseGoalConfig) {
+        viewModelScope.launch {
+            prefsRepo.saveExerciseGoalConfig(exercise.id, config)
+        }
+    }
+
+    fun removeExerciseGoal(exercise: ExerciseEntity) {
+        viewModelScope.launch {
+            prefsRepo.removeExerciseGoalConfig(exercise.id, exercise.slug)
+        }
     }
 
     fun refreshPendingHc() {

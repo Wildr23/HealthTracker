@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.9.0 — Multi-Model Gemini AI Ecosystem, Periodization, Health Safety Contour, Coach Mood & OHealth Telemetry
+- **Room `MIGRATION_2_3` & Multi-Model Gemini Router (`GeminiApiClient`, `AiModelRouter`, `SettingsScreen`, `UserPreferencesRepository`):**
+  - Added lossless additive `MIGRATION_2_3` (`exercises.techniqueJsonUk/En`, `workouts.aiPlanJson/aiRecapJson`, `daily_vitals.respiratoryRateAvg/spo2MinNight`) — zero external cache bloat, 100% history preserved.
+  - Built 4-role `AiModelRouter` with `GET /v1beta/models` auto-discovery, automatic HTTP `429`/`503`/`404` fallback chains (`FAST_TEXT`: Gemma 4 31B/26B → 3.5/3.1 Flash Lite with 16K TPM guard; `VISION_OCR`: 3.5/3.1 Flash Lite; `WEB_SEARCH`: 2.5 Flash/Flash Lite + Google Search Grounding; `DEEP_ANALYSIS`: 4 Hydrogen → 3.8/3.6/3 Flash), and daily per-model RPD counter.
+  - Added **6 AI Coach Moods (`AiCoachMood`)** (`RANDOM` Surprise rolled once per workout + profanity toggle, `SUPPORTIVE`, `BRO_FRIEND`, `BRATISHKA_HARDCORE`, `METICULOUS`, `DRILL_SERGEANT`) strictly scoped to gym coaching (EMR/OCR/Doctor Analysis always remain 100% clinical).
+- **Periodization, Priority Goal CNS Budget & Health Safety Engine (`TrainingPeriodizationEngine`, `WorkoutHealthSafetyEngine`, `TodayScreen`):**
+  - Added 4-phase adaptive mesocycles (`RAMP_UP` → `ACCUMULATION` → `INTENSIFICATION` → `DELOAD` + auto-deload), priority lift goal & CNS-sparing trims on synergists/heavy compounds, double progression, and full `BODYWEIGHT` support.
+  - Added `WorkoutHealthSafetyEngine` aggregating active/90d injuries, recurrent pain, past workout exercise notes, illness + 7-day Return-to-Train Bridge, active EMR meds (NSAIDs, fluoroquinolones, beta-blockers), chronic EMR cases, blood labs (ferritin/CRP), and watch readiness/respiratory rate into per-exercise safety overlays & safe swaps.
+- **Native In-Workout Banners, Post-Workout Recap & Exercise Technique (`ActiveWorkoutScreen`, `WorkoutSummaryScreen`, `ExerciseDetailScreen`):**
+  - Added Jefit-style target banner above every exercise set table with 1-tap **Apply**, 1-tap **Swap**, mood badge, and expandable rationale.
+  - Added cached **AI Workout Recap** card on `WorkoutSummaryScreen` and cached **AI Exercise Technique Guide** on `ExerciseDetailScreen` (Guide tab) + 1-tap `ℹ️` bottom sheet during active workouts.
+- **Stack Bottle OCR, Web Search Grounding & Clinical EMR AI (`StackScreen`, `EmrTabSection`, `HealthViewModel`):**
+  - Added **Scan Bottle (AI)** (`VISION_OCR` JSON pre-fill) and **Web Search** (`WEB_SEARCH` with clickable grounding sources) in `StackScreen`.
+  - Upgraded manual OCR enhancement to Flagship (`DEEP_ANALYSIS`) and added **AI Doctor Analysis** in `EmrTabSection`.
+- **OnePlus Watch 3 (`OHealth`) Telemetry Upgrades (`HealthConnectDataSource`, `VitalsRepository`, `ReadinessEngine`, `HealthScreen`):**
+  - Added `RespiratoryRateRecord` ingestion, **Resp. Rate** trend tab + 14-day baseline in `ReadinessEngine`, overnight `SpO₂` nadir tracking, and `TotalCaloriesBurnedRecord` fallback when `OHealth` omits `ActiveCaloriesBurnedRecord`.
+
 ## v1.8.0 — Incremental Sync, Routine Builder, Glance Widgets, 30–90d PDF Export & CI
 - **Event-Driven Incremental Supabase Auto-Sync (`SyncStateDao`, `CloudSyncManager`, `CloudSyncWorker`):**
   - Added `SyncStateDao.markAllSyncedUpTo(cutoff)` (preserving Room `version = 2` schema) so incremental uploads only transmit dirty/pending rows after completed workouts, Xiaomi weigh-ins, supplement intake logs, Health Connect vitals, blood labs, EMR visits, and AI periodic reports (including `periodic_reports` upload & restore).

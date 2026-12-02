@@ -15,9 +15,15 @@ import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.WorkoutFull
 import com.gymtracker.app.data.db.WorkoutSetEntity
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.data.repo.ActiveExerciseAiTarget
+import com.gymtracker.app.data.repo.ActiveWorkoutAiPlan
+import com.gymtracker.app.data.repo.AiCoachRepository
+import com.gymtracker.app.data.repo.ExerciseTechniqueGuide
 import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
 import com.gymtracker.app.domain.EffectiveLoadCalculator
+import com.gymtracker.app.domain.ExerciseGoalEngine
+import com.gymtracker.app.domain.ExerciseGoalProgress
 import com.gymtracker.app.domain.LivePrHit
 import com.gymtracker.app.domain.OneRmEngine
 import com.gymtracker.app.domain.PlateBreakdown
@@ -50,6 +56,7 @@ data class ActiveWorkoutUiState(
     val allExercises: List<ExerciseEntity> = emptyList(),
     val userBodyWeightKg: Double = 105.0,
     val exerciseBestE1rmMap: Map<Long, Double> = emptyMap(),
+    val exerciseGoalProgressMap: Map<Long, ExerciseGoalProgress> = emptyMap(),
     val exerciseRestSecMap: Map<Long, Int> = emptyMap(),
     val elapsedSec: Int = 0,
     val restRemainingSec: Int = 0,
@@ -59,7 +66,14 @@ data class ActiveWorkoutUiState(
     val plateBreakdown: PlateBreakdown? = null,
     val repMaxRows: List<RepMaxRow> = emptyList(),
     val painWarningsByExerciseId: Map<Long, List<BodyPainLogEntity>> = emptyMap(),
-    val activeIllnessTitle: String? = null
+    val activeIllnessTitle: String? = null,
+    val aiPlan: ActiveWorkoutAiPlan? = null,
+    val isLoadingAiPlan: Boolean = false,
+    val techniqueSheetExerciseId: Long? = null,
+    val techniqueSheetTitle: String? = null,
+    val techniqueGuide: ExerciseTechniqueGuide? = null,
+    val isLoadingTechnique: Boolean = false,
+    val techniqueError: String? = null
 )
 
 @HiltViewModel
@@ -71,6 +85,7 @@ class ActiveWorkoutViewModel @Inject constructor(
     exerciseDao: ExerciseDao,
     routineDao: RoutineDao,
     healthJournalRepository: HealthJournalRepository,
+    private val aiCoachRepository: AiCoachRepository,
     private val prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
 
@@ -84,6 +99,9 @@ class ActiveWorkoutViewModel @Inject constructor(
     private val repMaxRows = MutableStateFlow<List<RepMaxRow>>(emptyList())
     private val historicalE1rmByExId = MutableStateFlow<Map<Long, Double>>(emptyMap())
     private val customRestByExId = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    private val aiPlanFlow = MutableStateFlow<ActiveWorkoutAiPlan?>(null)
+    private val loadingAiPlanFlow = MutableStateFlow(false)
+    private val techSheetState = MutableStateFlow(TechSheetBundle())
     private val _autoScrollToPage = MutableSharedFlow<Int>(extraBufferCapacity = 2)
     val autoScrollToPage: SharedFlow<Int> = _autoScrollToPage.asSharedFlow()
 
@@ -102,7 +120,10 @@ class ActiveWorkoutViewModel @Inject constructor(
         val e1rmMap: Map<Long, Double>,
         val restMap: Map<Long, Int>,
         val journalWarnings: Pair<List<BodyPainLogEntity>, String?>,
-        val bodyWeights: List<com.gymtracker.app.data.db.BodyWeightEntity>
+        val bodyWeights: List<com.gymtracker.app.data.db.BodyWeightEntity>,
+        val aiPlan: ActiveWorkoutAiPlan?,
+        val loadingAiPlan: Boolean,
+        val techSheet: TechSheetBundle
     )
 
     val uiState: StateFlow<ActiveWorkoutUiState> = combine(
@@ -116,9 +137,10 @@ class ActiveWorkoutViewModel @Inject constructor(
             historicalE1rmByExId,
             customRestByExId,
             journalWarningsFlow,
-            database.bodyWeightDao().observeAll()
-        ) { e1, restMap, jw, bws ->
-            MapsBundle(e1, restMap, jw, bws)
+            database.bodyWeightDao().observeAll(),
+            combine(aiPlanFlow, loadingAiPlanFlow, techSheetState) { plan, load, tech -> Triple(plan, load, tech) }
+        ) { e1, restMap, jw, bws, (plan, load, tech) ->
+            MapsBundle(e1, restMap, jw, bws, plan, load, tech)
         }
     ) { wf, allEx, prefs, extra, maps ->
         val userBw = EffectiveLoadCalculator.resolveBodyWeightForDate(
@@ -149,11 +171,33 @@ class ActiveWorkoutViewModel @Inject constructor(
             }
         }
 
+        val goalProgressMap = mutableMapOf<Long, ExerciseGoalProgress>()
+        val today = java.time.LocalDate.now()
+        wf?.exercises?.forEach { we ->
+            if (we.exercise.type != ExerciseType.CARDIO) {
+                val cfg = ExerciseGoalEngine.resolveGoalForExercise(
+                    exercise = we.exercise,
+                    configs = prefs.exerciseGoalConfigs,
+                    legacyGoalsKg = prefs.exerciseGoalsKg,
+                    priorityExerciseId = prefs.trainingCycleConfig.priorityExerciseId
+                )
+                if (cfg != null) {
+                    goalProgressMap[we.exercise.id] = ExerciseGoalEngine.computeProgress(
+                        config = cfg,
+                        currentWeightKg = mergedE1rm[we.exercise.id],
+                        exerciseId = we.exercise.id,
+                        today = today
+                    )
+                }
+            }
+        }
+
         ActiveWorkoutUiState(
             workoutFull = wf,
             allExercises = allEx,
             userBodyWeightKg = userBw,
             exerciseBestE1rmMap = mergedE1rm,
+            exerciseGoalProgressMap = goalProgressMap,
             exerciseRestSecMap = maps.restMap,
             elapsedSec = extra.elapsed,
             restRemainingSec = extra.rest,
@@ -163,7 +207,14 @@ class ActiveWorkoutViewModel @Inject constructor(
             plateBreakdown = extra.plates,
             repMaxRows = extra.repMax,
             painWarningsByExerciseId = painWarnMap,
-            activeIllnessTitle = maps.journalWarnings.second
+            activeIllnessTitle = maps.journalWarnings.second,
+            aiPlan = maps.aiPlan,
+            isLoadingAiPlan = maps.loadingAiPlan,
+            techniqueSheetExerciseId = maps.techSheet.exerciseId,
+            techniqueSheetTitle = maps.techSheet.title,
+            techniqueGuide = maps.techSheet.guide,
+            isLoadingTechnique = maps.techSheet.isLoading,
+            techniqueError = maps.techSheet.error
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ActiveWorkoutUiState())
 
@@ -450,6 +501,82 @@ class ActiveWorkoutViewModel @Inject constructor(
             onDiscarded()
         }
     }
+
+    fun loadAiWorkoutPlan(isUk: Boolean, forceRefresh: Boolean = false) {
+        if (loadingAiPlanFlow.value) return
+        viewModelScope.launch {
+            loadingAiPlanFlow.value = true
+            val plan = runCatching {
+                aiCoachRepository.buildOrRefreshActiveWorkoutPlan(workoutId, isUk, forceRefresh)
+            }.getOrNull()
+            if (plan != null) {
+                aiPlanFlow.value = plan
+            }
+            loadingAiPlanFlow.value = false
+        }
+    }
+
+    fun applyAiTargetToExercise(workoutExerciseId: Long, target: ActiveExerciseAiTarget) {
+        viewModelScope.launch {
+            val wf = uiState.value.workoutFull ?: return@launch
+            val we = wf.exercises.firstOrNull { it.workoutExercise.id == workoutExerciseId } ?: return@launch
+            val pendingWorkSets = we.sets.filter { it.completedAt == null && it.setType != SetType.WARMUP }
+            for (set in pendingWorkSets) {
+                workoutRepository.updateSetValues(
+                    set = set,
+                    weightKg = target.targetWeightKg ?: set.weightKg,
+                    reps = target.targetRepsMin,
+                    setType = set.setType,
+                    rpe = set.rpe
+                )
+            }
+            if (target.extraRestSec > 0) {
+                val base = uiState.value.exerciseRestSecMap[we.exercise.id] ?: uiState.value.defaultRestSec
+                setExerciseRestSeconds(we.exercise.id, (base + target.extraRestSec).coerceAtMost(300))
+            }
+        }
+    }
+
+    fun swapExerciseWithAlternative(workoutExerciseId: Long, newExerciseId: Long, isUk: Boolean) {
+        viewModelScope.launch {
+            workoutRepository.removeExerciseFromWorkout(workoutExerciseId)
+            workoutRepository.addExerciseToWorkout(workoutId, newExerciseId)
+            val full = withContext(Dispatchers.IO) { database.workoutDao().getWorkoutFullOnce(workoutId) }
+            val newIdx = full?.exercises?.sortedBy { it.workoutExercise.orderIndex }
+                ?.indexOfFirst { it.exercise.id == newExerciseId } ?: -1
+            if (newIdx >= 0) _autoScrollToPage.tryEmit(newIdx)
+            loadAiWorkoutPlan(isUk = isUk, forceRefresh = true)
+        }
+    }
+
+    fun openTechniqueSheet(exerciseId: Long, title: String, isUk: Boolean, forceRefresh: Boolean = false) {
+        techSheetState.value = TechSheetBundle(
+            exerciseId = exerciseId,
+            title = title,
+            guide = if (forceRefresh) null else techSheetState.value.guide.takeIf { techSheetState.value.exerciseId == exerciseId },
+            isLoading = true,
+            error = null
+        )
+        viewModelScope.launch {
+            val res = aiCoachRepository.getOrGenerateExerciseTechnique(exerciseId, isUk, forceRefresh)
+            techSheetState.value = res.fold(
+                onSuccess = { g -> TechSheetBundle(exerciseId, title, g, isLoading = false, error = null) },
+                onFailure = { e -> TechSheetBundle(exerciseId, title, null, isLoading = false, error = e.message ?: "Error") }
+            )
+        }
+    }
+
+    fun dismissTechniqueSheet() {
+        techSheetState.value = TechSheetBundle()
+    }
+
+    private data class TechSheetBundle(
+        val exerciseId: Long? = null,
+        val title: String? = null,
+        val guide: ExerciseTechniqueGuide? = null,
+        val isLoading: Boolean = false,
+        val error: String? = null
+    )
 
     private data class ExtraActiveState(
         val elapsed: Int,

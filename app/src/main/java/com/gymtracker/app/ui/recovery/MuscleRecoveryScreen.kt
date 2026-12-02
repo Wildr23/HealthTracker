@@ -59,6 +59,7 @@ import com.gymtracker.app.ui.theme.CoralEnergy
 import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
+import com.gymtracker.app.ui.theme.LocalAppSemanticColors
 import com.gymtracker.app.ui.theme.ObsidianCard
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -70,6 +71,7 @@ fun MuscleRecoveryScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snap = state.snapshot
     val isUk = isUkrainianLocale()
+    val semantic = LocalAppSemanticColors.current
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -170,10 +172,10 @@ fun MuscleRecoveryScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            LegendDot(Color(0xFF6B7280), stringResource(R.string.recovery_legend_fresh))
-                            LegendDot(Color(0xFF38BDF8), stringResource(R.string.recovery_legend_recovering))
-                            LegendDot(CoralEnergy, stringResource(R.string.recovery_legend_fatigued))
-                            LegendDot(Color(0xFFEF4444), stringResource(R.string.recovery_legend_injured))
+                            LegendDot(MaterialTheme.colorScheme.onSurfaceVariant, stringResource(R.string.recovery_legend_fresh))
+                            LegendDot(semantic.sleepLight, stringResource(R.string.recovery_legend_recovering))
+                            LegendDot(semantic.statusCaution, stringResource(R.string.recovery_legend_fatigued))
+                            LegendDot(semantic.statusAlert, stringResource(R.string.recovery_legend_injured))
                         }
                     }
                 }
@@ -211,13 +213,13 @@ fun MuscleRecoveryScreen(
             }
 
             itemsIndexed(snap.items, key = { _, item -> item.group.name }) { idx, item ->
-                val rowBg = if (idx % 2 == 1) CardSurface else MaterialTheme.colorScheme.background
+                val rowBg = if (idx % 2 == 1) semantic.cardSurface else MaterialTheme.colorScheme.background
                 val rateColor = when {
-                    item.isInjured -> Color(0xFFEF4444)
+                    item.isInjured -> semantic.statusAlert
                     item.recoveryPercent >= 95 -> MaterialTheme.colorScheme.onBackground
-                    item.recoveryPercent >= 65 -> Color(0xFF38BDF8)
-                    item.recoveryPercent >= 35 -> GoldPr
-                    else -> CoralEnergy
+                    item.recoveryPercent >= 65 -> semantic.sleepLight
+                    item.recoveryPercent >= 35 -> semantic.statusCaution
+                    else -> semantic.statusAlert
                 }
                 Row(
                     modifier = Modifier
@@ -258,7 +260,7 @@ fun MuscleRecoveryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Healing, contentDescription = null, tint = Color(0xFFEF4444))
+                    Icon(Icons.Default.Healing, contentDescription = null, tint = semantic.statusAlert)
                     Column {
                         Text(
                             text = stringResource(R.string.recovery_injured_title),
@@ -293,7 +295,7 @@ fun MuscleRecoveryScreen(
                                     Text(
                                         text = formatDateShort(d),
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = Color(0xFFEF4444),
+                                        color = semantic.statusAlert,
                                         modifier = Modifier.padding(end = 6.dp)
                                     )
                                 }
@@ -301,8 +303,8 @@ fun MuscleRecoveryScreen(
                                     checked = item.isInjured,
                                     onCheckedChange = { viewModel.toggleInjured(item.group) },
                                     colors = CheckboxDefaults.colors(
-                                        checkedColor = Color(0xFFEF4444),
-                                        uncheckedColor = CardElevated
+                                        checkedColor = semantic.statusAlert,
+                                        uncheckedColor = semantic.cardElevated
                                     )
                                 )
                             }

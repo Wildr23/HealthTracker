@@ -72,6 +72,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.time.Instant
@@ -188,25 +189,50 @@ class CloudSyncManager @Inject constructor(
         }
         val exById = localExercises.associateBy { it.id }
 
-        // 1. Exercises
-        uploadBatched(auth, "exercises", "remote_id", localExercises.filter { shouldUpload(it.syncState) }.map { ex ->
-            buildJsonObject {
-                put("remote_id", ex.remoteId)
-                put("user_id", auth.userId)
-                put("slug", ex.slug)
-                put("name_en", ex.nameEn)
-                put("name_uk", ex.nameUk)
-                put("exercise_type", ex.type.name)
-                put("primary_muscle", ex.primaryMuscle.name)
-                put("secondary_muscles", JsonArray(ex.secondaryMuscles.map { JsonPrimitive(it.name) }))
-                put("calorie_tier", ex.calorieTier.name)
-                putNullableInt("jefit_eid", ex.jefitEid)
-                putNullableString("jefit_name_match", ex.jefitNameMatch)
-                put("is_archived", ex.isArchived)
-                put("updated_at", ex.updatedAt.toString())
-                putNullableString("deleted_at", ex.deletedAt?.toString())
-            }
-        })
+        // 1. Exercises (fallback without v1.9.0 technique columns if remote schema not yet migrated)
+        val pendingExercises = localExercises.filter { shouldUpload(it.syncState) }
+        val exWithTech = runCatching {
+            uploadBatched(auth, "exercises", "remote_id", pendingExercises.map { ex ->
+                buildJsonObject {
+                    put("remote_id", ex.remoteId)
+                    put("user_id", auth.userId)
+                    put("slug", ex.slug)
+                    put("name_en", ex.nameEn)
+                    put("name_uk", ex.nameUk)
+                    put("exercise_type", ex.type.name)
+                    put("primary_muscle", ex.primaryMuscle.name)
+                    put("secondary_muscles", JsonArray(ex.secondaryMuscles.map { JsonPrimitive(it.name) }))
+                    put("calorie_tier", ex.calorieTier.name)
+                    putNullableInt("jefit_eid", ex.jefitEid)
+                    putNullableString("jefit_name_match", ex.jefitNameMatch)
+                    put("is_archived", ex.isArchived)
+                    putNullableString("technique_json_uk", ex.techniqueJsonUk)
+                    putNullableString("technique_json_en", ex.techniqueJsonEn)
+                    put("updated_at", ex.updatedAt.toString())
+                    putNullableString("deleted_at", ex.deletedAt?.toString())
+                }
+            })
+        }.isSuccess
+        if (!exWithTech) {
+            uploadBatched(auth, "exercises", "remote_id", pendingExercises.map { ex ->
+                buildJsonObject {
+                    put("remote_id", ex.remoteId)
+                    put("user_id", auth.userId)
+                    put("slug", ex.slug)
+                    put("name_en", ex.nameEn)
+                    put("name_uk", ex.nameUk)
+                    put("exercise_type", ex.type.name)
+                    put("primary_muscle", ex.primaryMuscle.name)
+                    put("secondary_muscles", JsonArray(ex.secondaryMuscles.map { JsonPrimitive(it.name) }))
+                    put("calorie_tier", ex.calorieTier.name)
+                    putNullableInt("jefit_eid", ex.jefitEid)
+                    putNullableString("jefit_name_match", ex.jefitNameMatch)
+                    put("is_archived", ex.isArchived)
+                    put("updated_at", ex.updatedAt.toString())
+                    putNullableString("deleted_at", ex.deletedAt?.toString())
+                }
+            })
+        }
 
         // 2. Routines, Days, DayExercises
         val routines = routineDao.getAllRoutinesOnce()
@@ -264,34 +290,68 @@ class CloudSyncManager @Inject constructor(
         val workoutById = workouts.associateBy { it.id }
         val metricsByWorkout = metricsDao.getAllWorkoutMetricsOnce().associateBy { it.workoutId }
 
-        uploadBatched(auth, "workouts", "remote_id", pendingWorkouts.map { w ->
-            val wm = metricsByWorkout[w.id]
-            buildJsonObject {
-                put("remote_id", w.remoteId)
-                put("user_id", auth.userId)
-                put("started_at", w.startedAt.toString())
-                putNullableString("ended_at", w.endedAt?.toString())
-                putNullableString("routine_day_remote_id", w.routineDayId?.let { dayById[it]?.remoteId })
-                putNullableString("title", w.title)
-                put("source", w.source.name)
-                putNullableString("external_id", w.externalId)
-                putNullableString("notes", w.notes)
-                put("took_pre_workout", w.tookPreWorkout)
-                put("excluded_from_stats", w.excludedFromStats)
-                put("hc_status", w.hcStatus.name)
-                putNullableString("hc_session_id", w.hcSessionId)
-                putNullableString("hc_session_start", w.hcSessionStart?.toString())
-                putNullableString("hc_session_end", w.hcSessionEnd?.toString())
-                putNullableString("hc_exercise_type", w.hcExerciseType)
-                putNullableDouble("kcal_watch", wm?.kcalWatch)
-                putNullableDouble("kcal_smart_total", wm?.kcalSmartTotal)
-                putNullableInt("avg_hr", wm?.avgHr)
-                putNullableInt("max_hr", wm?.maxHr)
-                putNullableDouble("volume_kg", wm?.volumeKg)
-                put("updated_at", w.updatedAt.toString())
-                putNullableString("deleted_at", w.deletedAt?.toString())
-            }
-        })
+        val workoutsWithAi = runCatching {
+            uploadBatched(auth, "workouts", "remote_id", pendingWorkouts.map { w ->
+                val wm = metricsByWorkout[w.id]
+                buildJsonObject {
+                    put("remote_id", w.remoteId)
+                    put("user_id", auth.userId)
+                    put("started_at", w.startedAt.toString())
+                    putNullableString("ended_at", w.endedAt?.toString())
+                    putNullableString("routine_day_remote_id", w.routineDayId?.let { dayById[it]?.remoteId })
+                    putNullableString("title", w.title)
+                    put("source", w.source.name)
+                    putNullableString("external_id", w.externalId)
+                    putNullableString("notes", w.notes)
+                    put("took_pre_workout", w.tookPreWorkout)
+                    put("excluded_from_stats", w.excludedFromStats)
+                    put("hc_status", w.hcStatus.name)
+                    putNullableString("hc_session_id", w.hcSessionId)
+                    putNullableString("hc_session_start", w.hcSessionStart?.toString())
+                    putNullableString("hc_session_end", w.hcSessionEnd?.toString())
+                    putNullableString("hc_exercise_type", w.hcExerciseType)
+                    putNullableDouble("kcal_watch", wm?.kcalWatch)
+                    putNullableDouble("kcal_smart_total", wm?.kcalSmartTotal)
+                    putNullableInt("avg_hr", wm?.avgHr)
+                    putNullableInt("max_hr", wm?.maxHr)
+                    putNullableDouble("volume_kg", wm?.volumeKg)
+                    putNullableString("ai_plan_json", w.aiPlanJson)
+                    putNullableString("ai_recap_json", w.aiRecapJson)
+                    put("updated_at", w.updatedAt.toString())
+                    putNullableString("deleted_at", w.deletedAt?.toString())
+                }
+            })
+        }.isSuccess
+        if (!workoutsWithAi) {
+            uploadBatched(auth, "workouts", "remote_id", pendingWorkouts.map { w ->
+                val wm = metricsByWorkout[w.id]
+                buildJsonObject {
+                    put("remote_id", w.remoteId)
+                    put("user_id", auth.userId)
+                    put("started_at", w.startedAt.toString())
+                    putNullableString("ended_at", w.endedAt?.toString())
+                    putNullableString("routine_day_remote_id", w.routineDayId?.let { dayById[it]?.remoteId })
+                    putNullableString("title", w.title)
+                    put("source", w.source.name)
+                    putNullableString("external_id", w.externalId)
+                    putNullableString("notes", w.notes)
+                    put("took_pre_workout", w.tookPreWorkout)
+                    put("excluded_from_stats", w.excludedFromStats)
+                    put("hc_status", w.hcStatus.name)
+                    putNullableString("hc_session_id", w.hcSessionId)
+                    putNullableString("hc_session_start", w.hcSessionStart?.toString())
+                    putNullableString("hc_session_end", w.hcSessionEnd?.toString())
+                    putNullableString("hc_exercise_type", w.hcExerciseType)
+                    putNullableDouble("kcal_watch", wm?.kcalWatch)
+                    putNullableDouble("kcal_smart_total", wm?.kcalSmartTotal)
+                    putNullableInt("avg_hr", wm?.avgHr)
+                    putNullableInt("max_hr", wm?.maxHr)
+                    putNullableDouble("volume_kg", wm?.volumeKg)
+                    put("updated_at", w.updatedAt.toString())
+                    putNullableString("deleted_at", w.deletedAt?.toString())
+                }
+            })
+        }
 
         val workoutExercises = workoutDao.getAllWorkoutExercisesOnce()
             .filter { workoutById.containsKey(it.workoutId) }
@@ -576,25 +636,106 @@ class CloudSyncManager @Inject constructor(
             val journalDao = database.healthJournalDao()
 
             val vitalsRows = vitalsDao.getAllOnce().filter { shouldUpload(it.syncState) }
-            uploadBatched(auth, "daily_vitals", "user_id,vital_date", vitalsRows.map { v ->
-                buildJsonObject {
-                    put("remote_id", v.remoteId)
-                    put("user_id", auth.userId)
-                    put("vital_date", v.date.toString())
-                    putNullableInt("sleep_minutes", v.sleepMinutes)
-                    putNullableInt("resting_hr", v.restingHr)
-                    putNullableDouble("hrv_ms", v.hrvMs)
-                    putNullableDouble("spo2_avg", v.spo2Avg)
-                    putNullableDouble("wrist_temp_delta_c", v.wristTempDeltaC)
-                    putNullableInt("vascular_age", v.vascularAge)
-                    putNullableInt("stress_score", v.stressScore)
-                    putNullableInt("steps", v.steps)
-                    putNullableDouble("distance_km", null)
-                    putNullableDouble("active_kcal", v.activeKcal)
-                    put("updated_at", v.updatedAt.toString())
-                    putNullableString("deleted_at", v.deletedAt?.toString())
+            val vitalsUploaded = runCatching {
+                uploadBatched(auth, "daily_vitals", "user_id,vital_date", vitalsRows.map { v ->
+                    buildJsonObject {
+                        put("remote_id", v.remoteId)
+                        put("user_id", auth.userId)
+                        put("vital_date", v.date.toString())
+                        putNullableInt("sleep_minutes", v.sleepMinutes)
+                        putNullableInt("resting_hr", v.restingHr)
+                        putNullableDouble("hrv_ms", v.hrvMs)
+                        putNullableDouble("spo2_avg", v.spo2Avg)
+                        putNullableDouble("spo2_min_night", v.spo2MinNight)
+                        putNullableDouble("respiratory_rate_avg", v.respiratoryRateAvg)
+                        putNullableDouble("wrist_temp_delta_c", v.wristTempDeltaC)
+                        putNullableInt("vascular_age", v.vascularAge)
+                        putNullableInt("stress_score", v.stressScore)
+                        putNullableInt("steps", v.steps)
+                        putNullableDouble("distance_km", null)
+                        putNullableDouble("active_kcal", v.activeKcal)
+                        putNullableLong("sleep_start_epoch_ms", v.sleepStartEpochMs)
+                        putNullableLong("sleep_end_epoch_ms", v.sleepEndEpochMs)
+                        putNullableInt("sleep_awake_minutes", v.sleepAwakeMinutes)
+                        putNullableInt("sleep_light_minutes", v.sleepLightMinutes)
+                        putNullableInt("sleep_deep_minutes", v.sleepDeepMinutes)
+                        putNullableInt("sleep_rem_minutes", v.sleepRemMinutes)
+                        putNullableDouble("sleep_efficiency_pct", v.sleepEfficiencyPct)
+                        putNullableString("sleep_stages_source", v.sleepStagesSource)
+                        putNullableString("sleep_stages_json", v.sleepStagesJson)
+                        putNullableInt("sleep_fragment_count", v.sleepFragmentCount)
+                        putNullableDouble("spo2_odi3", v.spo2Odi3)
+                        putNullableDouble("spo2_odi4", v.spo2Odi4)
+                        putNullableInt("spo2_desat_rem_count", v.spo2DesatRemCount)
+                        putNullableDouble("spo2_median_night", v.spo2MedianNight)
+                        putNullableDouble("sleep_hr_nadir_pct", v.sleepHrNadirPct)
+                        putNullableDouble("sleep_hr_min_night", v.sleepHrMinNight)
+                        putNullableInt("sleep_debt_3d_minutes", v.sleepDebt3dMinutes)
+                        put("updated_at", v.updatedAt.toString())
+                        putNullableString("deleted_at", v.deletedAt?.toString())
+                    }
+                })
+            }.isSuccess
+            if (!vitalsUploaded) {
+                val vitalsV110Uploaded = runCatching {
+                    uploadBatched(auth, "daily_vitals", "user_id,vital_date", vitalsRows.map { v ->
+                        buildJsonObject {
+                            put("remote_id", v.remoteId)
+                            put("user_id", auth.userId)
+                            put("vital_date", v.date.toString())
+                            putNullableInt("sleep_minutes", v.sleepMinutes)
+                            putNullableInt("resting_hr", v.restingHr)
+                            putNullableDouble("hrv_ms", v.hrvMs)
+                            putNullableDouble("spo2_avg", v.spo2Avg)
+                            putNullableDouble("spo2_min_night", v.spo2MinNight)
+                            putNullableDouble("respiratory_rate_avg", v.respiratoryRateAvg)
+                            putNullableDouble("wrist_temp_delta_c", v.wristTempDeltaC)
+                            putNullableInt("vascular_age", v.vascularAge)
+                            putNullableInt("stress_score", v.stressScore)
+                            putNullableInt("steps", v.steps)
+                            putNullableDouble("distance_km", null)
+                            putNullableDouble("active_kcal", v.activeKcal)
+                            putNullableLong("sleep_start_epoch_ms", v.sleepStartEpochMs)
+                            putNullableLong("sleep_end_epoch_ms", v.sleepEndEpochMs)
+                            putNullableInt("sleep_awake_minutes", v.sleepAwakeMinutes)
+                            putNullableInt("sleep_light_minutes", v.sleepLightMinutes)
+                            putNullableInt("sleep_deep_minutes", v.sleepDeepMinutes)
+                            putNullableInt("sleep_rem_minutes", v.sleepRemMinutes)
+                            putNullableDouble("sleep_efficiency_pct", v.sleepEfficiencyPct)
+                            putNullableString("sleep_stages_source", v.sleepStagesSource)
+                            putNullableString("sleep_stages_json", v.sleepStagesJson)
+                            putNullableInt("sleep_fragment_count", v.sleepFragmentCount)
+                            putNullableDouble("spo2_odi3", v.spo2Odi3)
+                            putNullableDouble("spo2_odi4", v.spo2Odi4)
+                            putNullableInt("spo2_desat_rem_count", v.spo2DesatRemCount)
+                            putNullableDouble("spo2_median_night", v.spo2MedianNight)
+                            put("updated_at", v.updatedAt.toString())
+                            putNullableString("deleted_at", v.deletedAt?.toString())
+                        }
+                    })
+                }.isSuccess
+                if (!vitalsV110Uploaded) {
+                    uploadBatched(auth, "daily_vitals", "user_id,vital_date", vitalsRows.map { v ->
+                        buildJsonObject {
+                            put("remote_id", v.remoteId)
+                            put("user_id", auth.userId)
+                            put("vital_date", v.date.toString())
+                            putNullableInt("sleep_minutes", v.sleepMinutes)
+                            putNullableInt("resting_hr", v.restingHr)
+                            putNullableDouble("hrv_ms", v.hrvMs)
+                            putNullableDouble("spo2_avg", v.spo2Avg)
+                            putNullableDouble("wrist_temp_delta_c", v.wristTempDeltaC)
+                            putNullableInt("vascular_age", v.vascularAge)
+                            putNullableInt("stress_score", v.stressScore)
+                            putNullableInt("steps", v.steps)
+                            putNullableDouble("distance_km", null)
+                            putNullableDouble("active_kcal", v.activeKcal)
+                            put("updated_at", v.updatedAt.toString())
+                            putNullableString("deleted_at", v.deletedAt?.toString())
+                        }
+                    })
                 }
-            })
+            }
 
             val allLabReports = labDao.getAllReportsOnce()
             val reportRemoteById = allLabReports.associate { it.id to it.remoteId }
@@ -870,6 +1011,8 @@ class CloudSyncManager @Inject constructor(
                     jefitEid = row.int("jefit_eid"),
                     jefitNameMatch = row.str("jefit_name_match"),
                     isArchived = row.bool("is_archived") ?: false,
+                    techniqueJsonUk = row.str("technique_json_uk") ?: existing?.techniqueJsonUk,
+                    techniqueJsonEn = row.str("technique_json_en") ?: existing?.techniqueJsonEn,
                     remoteId = rId,
                     updatedAt = row.instant("updated_at") ?: Instant.now(),
                     deletedAt = row.instant("deleted_at"),
@@ -997,6 +1140,8 @@ class CloudSyncManager @Inject constructor(
                     hcSessionEnd = row.instant("hc_session_end"),
                     hcExerciseType = row.str("hc_exercise_type"),
                     hcLastAttemptAt = existing?.hcLastAttemptAt,
+                    aiPlanJson = row.str("ai_plan_json") ?: existing?.aiPlanJson,
+                    aiRecapJson = row.str("ai_recap_json") ?: existing?.aiRecapJson,
                     remoteId = rId,
                     updatedAt = row.instant("updated_at") ?: Instant.now(),
                     deletedAt = row.instant("deleted_at"),
@@ -1235,15 +1380,34 @@ class CloudSyncManager @Inject constructor(
                 val entity = DailyVitalsEntity(
                     id = existing?.id ?: 0L,
                     date = vDate,
-                    sleepMinutes = row.int("sleep_minutes"),
-                    restingHr = row.int("resting_hr"),
-                    hrvMs = row.double("hrv_ms"),
-                    spo2Avg = row.double("spo2_avg"),
-                    wristTempDeltaC = row.double("wrist_temp_delta_c"),
-                    vascularAge = row.int("vascular_age"),
-                    stressScore = row.int("stress_score"),
-                    steps = row.int("steps"),
-                    activeKcal = row.double("active_kcal"),
+                    sleepMinutes = row.int("sleep_minutes") ?: existing?.sleepMinutes,
+                    restingHr = row.int("resting_hr") ?: existing?.restingHr,
+                    hrvMs = row.double("hrv_ms") ?: existing?.hrvMs,
+                    spo2Avg = row.double("spo2_avg") ?: existing?.spo2Avg,
+                    spo2MinNight = row.double("spo2_min_night") ?: existing?.spo2MinNight,
+                    respiratoryRateAvg = row.double("respiratory_rate_avg") ?: existing?.respiratoryRateAvg,
+                    wristTempDeltaC = row.double("wrist_temp_delta_c") ?: existing?.wristTempDeltaC,
+                    vascularAge = row.int("vascular_age") ?: existing?.vascularAge,
+                    stressScore = row.int("stress_score") ?: existing?.stressScore,
+                    steps = row.int("steps") ?: existing?.steps,
+                    activeKcal = row.double("active_kcal") ?: existing?.activeKcal,
+                    sleepStartEpochMs = row.long("sleep_start_epoch_ms") ?: existing?.sleepStartEpochMs,
+                    sleepEndEpochMs = row.long("sleep_end_epoch_ms") ?: existing?.sleepEndEpochMs,
+                    sleepAwakeMinutes = row.int("sleep_awake_minutes") ?: existing?.sleepAwakeMinutes,
+                    sleepLightMinutes = row.int("sleep_light_minutes") ?: existing?.sleepLightMinutes,
+                    sleepDeepMinutes = row.int("sleep_deep_minutes") ?: existing?.sleepDeepMinutes,
+                    sleepRemMinutes = row.int("sleep_rem_minutes") ?: existing?.sleepRemMinutes,
+                    sleepEfficiencyPct = row.double("sleep_efficiency_pct") ?: existing?.sleepEfficiencyPct,
+                    sleepStagesSource = row.str("sleep_stages_source") ?: existing?.sleepStagesSource,
+                    sleepStagesJson = row.str("sleep_stages_json") ?: existing?.sleepStagesJson,
+                    sleepFragmentCount = row.int("sleep_fragment_count") ?: existing?.sleepFragmentCount,
+                    spo2Odi3 = row.double("spo2_odi3") ?: existing?.spo2Odi3,
+                    spo2Odi4 = row.double("spo2_odi4") ?: existing?.spo2Odi4,
+                    spo2DesatRemCount = row.int("spo2_desat_rem_count") ?: existing?.spo2DesatRemCount,
+                    spo2MedianNight = row.double("spo2_median_night") ?: existing?.spo2MedianNight,
+                    sleepHrNadirPct = row.double("sleep_hr_nadir_pct") ?: existing?.sleepHrNadirPct,
+                    sleepHrMinNight = row.double("sleep_hr_min_night") ?: existing?.sleepHrMinNight,
+                    sleepDebt3dMinutes = row.int("sleep_debt_3d_minutes") ?: existing?.sleepDebt3dMinutes,
                     remoteId = rId,
                     updatedAt = row.instant("updated_at") ?: Instant.now(),
                     deletedAt = row.instant("deleted_at"),
@@ -1620,6 +1784,9 @@ class CloudSyncManager @Inject constructor(
     private fun JsonObject.int(key: String): Int? =
         (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.intOrNull
 
+    private fun JsonObject.long(key: String): Long? =
+        (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.longOrNull
+
     private fun JsonObject.double(key: String): Double? =
         (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.doubleOrNull
 
@@ -1640,6 +1807,10 @@ class CloudSyncManager @Inject constructor(
     }
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.putNullableInt(key: String, value: Int?) {
+        if (value == null) put(key, JsonNull) else put(key, value)
+    }
+
+    private fun kotlinx.serialization.json.JsonObjectBuilder.putNullableLong(key: String, value: Long?) {
         if (value == null) put(key, JsonNull) else put(key, value)
     }
 

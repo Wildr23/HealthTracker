@@ -1,0 +1,329 @@
+package com.gymtracker.app.data.ai
+
+import com.gymtracker.app.data.prefs.AiCoachMood
+import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.IOException
+import java.time.LocalDate
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.abs
+
+enum class AiTaskRole {
+    FAST_TEXT,
+    VISION_OCR,
+    WEB_SEARCH,
+    DEEP_ANALYSIS
+}
+
+data class AiRoutedResult(
+    val text: String,
+    val modelUsed: String,
+    val role: AiTaskRole,
+    val sources: List<GroundingSource> = emptyList()
+)
+
+@Singleton
+class AiModelRouter @Inject constructor(
+    private val client: GeminiApiClient,
+    private val prefsRepo: UserPreferencesRepository
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    suspend fun syncAvailableModels(apiKeyOverride: String? = null): Result<Map<AiTaskRole, List<String>>> = runCatching {
+        val prefs = prefsRepo.getOnce()
+        val key = apiKeyOverride?.trim()?.takeIf { it.isNotBlank() }
+            ?: prefs.geminiApiKey?.takeIf { it.isNotBlank() }
+            ?: error("Gemini API key is not configured")
+        val models = client.listAvailableModels(key)
+        prefsRepo.setAiDiscoveredModelsJson(json.encodeToString(models))
+        AiTaskRole.entries.associateWith { role ->
+            resolveChainForRole(role = role, discoveredModels = models, estimatedTokens = 1000)
+        }
+    }
+
+    suspend fun resolvedModelsSnapshot(): Map<AiTaskRole, List<String>> {
+        val prefs = prefsRepo.getOnce()
+        val discovered = parseDiscovered(prefs.aiDiscoveredModelsJson)
+        return AiTaskRole.entries.associateWith { role ->
+            resolveChainForRole(role = role, discoveredModels = discovered, estimatedTokens = 1000)
+        }
+    }
+
+    suspend fun generateText(
+        role: AiTaskRole,
+        systemPrompt: String,
+        userPrompt: String,
+        jsonMode: Boolean = false,
+        relaxedSafety: Boolean = false,
+        temperature: Double = 0.4,
+        maxOutputTokens: Int = 2048
+    ): Result<AiRoutedResult> = runCatching {
+        val prefs = prefsRepo.getOnce()
+        val apiKey = prefs.geminiApiKey?.takeIf { it.isNotBlank() }
+            ?: error("Gemini API key is not configured")
+        val discovered = parseDiscovered(prefs.aiDiscoveredModelsJson)
+        val estimatedTokens = ((systemPrompt.length + userPrompt.length) / 3.5).toInt()
+        val chain = resolveChainForRole(
+            role = role,
+            discoveredModels = discovered,
+            estimatedTokens = estimatedTokens
+        )
+        val useSearch = role == AiTaskRole.WEB_SEARCH
+        val mime = if (jsonMode && !useSearch) "application/json" else null
+
+        var lastErr: Throwable? = null
+        for (modelId in chain) {
+            try {
+                val res = client.generateContent(
+                    apiKey = apiKey,
+                    model = modelId,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    responseMimeType = mime,
+                    useGoogleSearch = useSearch,
+                    relaxedSafetySettings = relaxedSafety,
+                    temperature = temperature,
+                    maxOutputTokens = maxOutputTokens
+                )
+                prefsRepo.incrementAiUsage(modelId, LocalDate.now().toString())
+                return@runCatching AiRoutedResult(
+                    text = res.text,
+                    modelUsed = modelId,
+                    role = role,
+                    sources = res.sources
+                )
+            } catch (e: GeminiHttpException) {
+                lastErr = e
+                if (e.isFallbackEligible) continue else throw e
+            } catch (e: IOException) {
+                lastErr = e
+                continue
+            }
+        }
+        throw lastErr ?: IOException("All Gemini models failed for role $role")
+    }
+
+    suspend fun generateVision(
+        role: AiTaskRole = AiTaskRole.VISION_OCR,
+        imageParts: List<Pair<String, ByteArray>>,
+        instruction: String,
+        jsonMode: Boolean = false
+    ): Result<AiRoutedResult> = runCatching {
+        val prefs = prefsRepo.getOnce()
+        val apiKey = prefs.geminiApiKey?.takeIf { it.isNotBlank() }
+            ?: error("Gemini API key is not configured")
+        val discovered = parseDiscovered(prefs.aiDiscoveredModelsJson)
+        val chain = resolveChainForRole(
+            role = role,
+            discoveredModels = discovered,
+            estimatedTokens = 2000
+        )
+        val mime = if (jsonMode) "application/json" else null
+
+        var lastErr: Throwable? = null
+        for (modelId in chain) {
+            try {
+                val text = client.extractDocumentTextWithVision(
+                    apiKey = apiKey,
+                    model = modelId,
+                    imageParts = imageParts,
+                    instruction = instruction,
+                    responseMimeType = mime
+                )
+                prefsRepo.incrementAiUsage(modelId, LocalDate.now().toString())
+                return@runCatching AiRoutedResult(
+                    text = text,
+                    modelUsed = modelId,
+                    role = role
+                )
+            } catch (e: GeminiHttpException) {
+                lastErr = e
+                if (e.isFallbackEligible) continue else throw e
+            } catch (e: IOException) {
+                lastErr = e
+                continue
+            }
+        }
+        throw lastErr ?: IOException("All Gemini Vision models failed for role $role")
+    }
+
+    private fun parseDiscovered(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    companion object {
+        const val GEMMA_SAFE_TOKEN_CEILING = 12_000
+
+        /**
+         * Resolves the ordered fallback chain of wire model IDs for [role].
+         * Matches discovered `/v1beta/models` IDs against priority families and falls back to known defaults.
+         */
+        fun resolveChainForRole(
+            role: AiTaskRole,
+            discoveredModels: List<String>,
+            estimatedTokens: Int = 1000
+        ): List<String> {
+            val lowerDiscovered = discoveredModels.map { it to it.lowercase() }
+            val result = linkedSetOf<String>()
+
+            fun addMatching(vararg patterns: Regex) {
+                for (rx in patterns) {
+                    val hits = lowerDiscovered
+                        .filter { (_, low) ->
+                            rx.containsMatchIn(low) &&
+                                !low.contains("tts") &&
+                                !low.contains("embed") &&
+                                !low.contains("live") &&
+                                !low.contains("transcribe") &&
+                                !low.contains("audio") &&
+                                !low.contains("image")
+                        }
+                        .map { it.first }
+                    result.addAll(hits)
+                }
+            }
+
+            when (role) {
+                AiTaskRole.FAST_TEXT -> {
+                    val allowGemma = estimatedTokens <= GEMMA_SAFE_TOKEN_CEILING
+                    if (allowGemma) {
+                        addMatching(
+                            Regex("gemma-4-31b"),
+                            Regex("gemma-4-26b")
+                        )
+                    }
+                    addMatching(
+                        Regex("gemini-3\\.5-flash-lite"),
+                        Regex("gemini-3\\.1-flash-lite"),
+                        Regex("gemini-2\\.5-flash-lite"),
+                        Regex("gemini-2\\.5-flash(?![-.]lite)")
+                    )
+                    if (result.isEmpty()) {
+                        if (allowGemma) {
+                            result += "gemma-4-31b-it"
+                            result += "gemma-4-26b-it"
+                        }
+                        result += "gemini-3.5-flash-lite"
+                        result += "gemini-3.1-flash-lite"
+                        result += "gemini-2.5-flash-lite"
+                        result += "gemini-2.5-flash"
+                    }
+                }
+
+                AiTaskRole.VISION_OCR -> {
+                    addMatching(
+                        Regex("gemini-3\\.5-flash-lite"),
+                        Regex("gemini-3\\.1-flash-lite"),
+                        Regex("gemini-2\\.5-flash-lite"),
+                        Regex("gemini-2\\.5-flash(?![-.]lite)")
+                    )
+                    if (result.isEmpty()) {
+                        result += "gemini-3.5-flash-lite"
+                        result += "gemini-3.1-flash-lite"
+                        result += "gemini-2.5-flash-lite"
+                        result += "gemini-2.5-flash"
+                    }
+                }
+
+                AiTaskRole.WEB_SEARCH -> {
+                    // Only Gemini 2.5 family has Search Grounding quota (0 / 1.5K) on Free Tier.
+                    addMatching(
+                        Regex("gemini-2\\.5-flash(?![-.]lite)"),
+                        Regex("gemini-2\\.5-flash-lite")
+                    )
+                    if (result.isEmpty()) {
+                        result += "gemini-2.5-flash"
+                        result += "gemini-2.5-flash-lite"
+                    }
+                }
+
+                AiTaskRole.DEEP_ANALYSIS -> {
+                    addMatching(
+                        Regex("gemini-4-hydrogen"),
+                        Regex("gemini-3\\.8-flash"),
+                        Regex("gemini-3\\.6-flash"),
+                        Regex("gemini-3-flash"),
+                        Regex("gemini-2\\.5-flash(?![-.]lite)")
+                    )
+                    if (result.isEmpty()) {
+                        result += "gemini-4-hydrogen"
+                        result += "gemini-3.8-flash"
+                        result += "gemini-3.6-flash"
+                        result += "gemini-3-flash"
+                        result += "gemini-2.5-flash"
+                    }
+                }
+            }
+            return result.toList()
+        }
+
+        fun resolveEffectiveMood(
+            configured: AiCoachMood,
+            allowProfanityInRandom: Boolean,
+            seed: Long
+        ): AiCoachMood {
+            if (configured != AiCoachMood.RANDOM) return configured
+            val pool = buildList {
+                add(AiCoachMood.SUPPORTIVE)
+                add(AiCoachMood.BRO_FRIEND)
+                if (allowProfanityInRandom) add(AiCoachMood.BRATISHKA_HARDCORE)
+                add(AiCoachMood.METICULOUS)
+                add(AiCoachMood.DRILL_SERGEANT)
+            }
+            val idx = (abs(seed * 2654435761L) % pool.size).toInt()
+            return pool[idx]
+        }
+
+        /**
+         * Builds the training persona tone instruction.
+         * NEVER attach this to medical EMR, lab OCR, or doctor brief prompts!
+         */
+        fun personaInstruction(mood: AiCoachMood, isUk: Boolean): String {
+            val safetyGuard = "CRITICAL RULE: Never alter target numbers, weights, reps, RIR, or medical/injury/medication safety restrictions. Only adapt the tone of voice."
+            val style = when (mood) {
+                AiCoachMood.SUPPORTIVE -> if (isUk) {
+                    "Тон тренера: добрий, теплий, підтримуючий. Хвали за дисципліну й м'яко підбадьорюй."
+                } else {
+                    "Coach tone: warm, encouraging, supportive. Praise consistency and gently guide recovery."
+                }
+                AiCoachMood.BRO_FRIEND -> if (isUk) {
+                    "Тон тренера: дружбан у залі на «ти», живий неформальний вайб, легкий дружній підкол без офіціозу."
+                } else {
+                    "Coach tone: gym buddy on friendly informal terms, upbeat locker-room banter without stiffness."
+                }
+                AiCoachMood.BRATISHKA_HARDCORE -> if (isUk) {
+                    "Тон тренера: хардкорний зальний «братишка» на «ти», вулично-качалковий драйв із доречним міцним слівцем/матом для мотивації (без тупих принижень гідності — чисто як старий кореш біля штанги, який заряджає і береже тебе від травми)."
+                } else {
+                    "Coach tone: hardcore gym bro with raw, gritty motivational slang and occasional mild profanity like a loyal training partner spotting you at the rack (never demeaning, fiercely protective of your joints)."
+                }
+                AiCoachMood.METICULOUS -> if (isUk) {
+                    "Тон тренера: скрупульозний спортивний фізіолог. Чіткі цифри, % від 1RM, RIR, навантаження ЦНС, нуль води."
+                } else {
+                    "Coach tone: meticulous sports scientist. Precise biomechanics, %1RM, RIR, CNS fatigue metrics, zero fluff."
+                }
+                AiCoachMood.DRILL_SERGEANT -> if (isUk) {
+                    "Тон тренера: суворий сержант. Коротко, жорстко, дисципліна, жодних відмазок, без нецензурної лексики."
+                } else {
+                    "Coach tone: strict drill sergeant. Crisp, commanding, disciplined, zero excuses, no profanity."
+                }
+                AiCoachMood.RANDOM -> ""
+            }
+            return "$style $safetyGuard".trim()
+        }
+
+        fun extractJsonObject(raw: String): String {
+            val trimmed = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val start = trimmed.indexOf('{')
+            val end = trimmed.lastIndexOf('}')
+            return if (start >= 0 && end > start) trimmed.substring(start, end + 1) else trimmed
+        }
+    }
+}

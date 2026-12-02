@@ -24,10 +24,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -81,6 +84,8 @@ import com.gymtracker.app.ui.components.RelativeStrengthChart
 import com.gymtracker.app.ui.components.StrengthProgressionChart
 import com.gymtracker.app.ui.components.VolumeBarChart
 import com.gymtracker.app.ui.components.muscleIntensityForExercise
+import com.gymtracker.app.ui.gym.goals.ExerciseGoalInlineStrip
+import com.gymtracker.app.ui.gym.goals.GoalEditorBottomSheet
 import com.gymtracker.app.ui.theme.CardElevated
 import com.gymtracker.app.ui.theme.CardSurface
 import com.gymtracker.app.ui.theme.CoralEnergy
@@ -105,7 +110,7 @@ fun ExerciseDetailScreen(
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0=History, 1=Chart, 2=Guide
     var chartMode by rememberSaveable { mutableIntStateOf(0) } // 0=1RM, 1=Volume
-    var showGoalDialog by remember { mutableStateOf(false) }
+    var showGoalSheet by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -122,7 +127,7 @@ fun ExerciseDetailScreen(
                     if (ex != null && ex.type != ExerciseType.CARDIO) {
                         val hasGoal = state.goalKg != null && state.goalKg!! > 0.0
                         Surface(
-                            onClick = { showGoalDialog = true },
+                            onClick = { showGoalSheet = true },
                             shape = RoundedCornerShape(14.dp),
                             color = if (hasGoal) CardElevated else Color.Transparent,
                             border = BorderStroke(
@@ -235,55 +240,41 @@ fun ExerciseDetailScreen(
                     onSelectFormula = viewModel::setFormula,
                     onToggleMaxReps10 = viewModel::setMaxReps10Only,
                     onToggleCompactBreaks = viewModel::setCompactBreaks,
-                    onSelectPoint = viewModel::selectPoint
+                    onSelectPoint = viewModel::selectPoint,
+                    onOpenGoalEditor = { showGoalSheet = true }
                 )
-                2 -> ExerciseGuideTab(state = state)
+                2 -> ExerciseGuideTab(
+                    state = state,
+                    isUk = isUk,
+                    onGenerateTechnique = { force -> viewModel.loadOrGenerateTechnique(isUk, force) }
+                )
             }
         }
     }
 
-    if (showGoalDialog && ex != null) {
-        var input by remember(state.goalKg) {
-            mutableStateOf(state.goalKg?.let { PrEngine.formatKg(it) }.orEmpty())
-        }
-        AlertDialog(
-            onDismissRequest = { showGoalDialog = false },
-            title = { Text(stringResource(R.string.ex_goal_dialog_title)) },
-            text = {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    label = { Text(stringResource(R.string.unit_kg)) },
-                    modifier = Modifier.fillMaxWidth()
-                )
+    if (showGoalSheet && ex != null && ex.type != ExerciseType.CARDIO) {
+        val bestE1rmMap = (analysis?.records?.bestE1rmKg ?: analysis?.currentE1rmKg)
+            ?.let { mapOf(ex.id to it) }
+            ?: emptyMap()
+        val maxWMap = analysis?.records?.maxWeightKg?.let { mapOf(ex.id to it) } ?: emptyMap()
+        val existingMap = state.goalConfig?.let { mapOf(ex.slug to it) } ?: emptyMap()
+        GoalEditorBottomSheet(
+            allExercises = listOf(ex),
+            bestE1rmByExerciseId = bestE1rmMap,
+            maxWeightByExerciseId = maxWMap,
+            existingConfigs = existingMap,
+            initialExercise = ex,
+            initialConfig = state.goalConfig,
+            lockExercisePicker = true,
+            isUk = isUk,
+            onDismiss = { showGoalSheet = false },
+            onSave = { exercise, config ->
+                viewModel.saveGoalConfig(exercise, config)
+                showGoalSheet = false
             },
-            confirmButton = {
-                Button(onClick = {
-                    val v = input.replace(',', '.').toDoubleOrNull()
-                    if (v != null && v > 0.0) {
-                        viewModel.setGoalKg(v)
-                    }
-                    showGoalDialog = false
-                }) {
-                    Text(stringResource(R.string.action_save))
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (state.goalKg != null) {
-                        TextButton(onClick = {
-                            viewModel.setGoalKg(null)
-                            showGoalDialog = false
-                        }) {
-                            Text(stringResource(R.string.ex_goal_clear), color = CoralEnergy)
-                        }
-                    }
-                    TextButton(onClick = { showGoalDialog = false }) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                }
+            onRemove = { exercise ->
+                viewModel.removeGoalConfig(exercise)
+                showGoalSheet = false
             }
         )
     }
@@ -489,7 +480,8 @@ private fun ExerciseChartTab(
     onSelectFormula: (OneRmFormula) -> Unit,
     onToggleMaxReps10: (Boolean) -> Unit,
     onToggleCompactBreaks: (Boolean) -> Unit,
-    onSelectPoint: (com.gymtracker.app.domain.SessionPrPoint?) -> Unit
+    onSelectPoint: (com.gymtracker.app.domain.SessionPrPoint?) -> Unit,
+    onOpenGoalEditor: () -> Unit
 ) {
     val ex = state.exercise ?: return
     val analysis = state.fullAnalysis ?: return
@@ -596,6 +588,14 @@ private fun ExerciseChartTab(
                         )
                     }
                 }
+            }
+
+            // Compact Inline Goal Progress Strip (synced with chart's Emerald goal line)
+            item {
+                ExerciseGoalInlineStrip(
+                    progress = state.goalProgress,
+                    onEditGoal = onOpenGoalEditor
+                )
             }
 
             // Chart Card
@@ -799,7 +799,11 @@ private fun ExerciseChartTab(
 }
 
 @Composable
-private fun ExerciseGuideTab(state: ExerciseDetailUiState) {
+private fun ExerciseGuideTab(
+    state: ExerciseDetailUiState,
+    isUk: Boolean,
+    onGenerateTechnique: (Boolean) -> Unit
+) {
     val ex = state.exercise ?: return
     val intensity = remember(ex) { muscleIntensityForExercise(ex) }
 
@@ -808,6 +812,105 @@ private fun ExerciseGuideTab(state: ExerciseDetailUiState) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = GoldPr)
+                            Text(
+                                text = if (isUk) "Техніка виконання (AI)" else "Exercise Technique (AI)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (state.techniqueGuide != null) {
+                            IconButton(
+                                onClick = { onGenerateTechnique(true) },
+                                enabled = !state.isLoadingTechnique
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null)
+                            }
+                        }
+                    }
+
+                    when {
+                        state.isLoadingTechnique -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text(
+                                    text = if (isUk) "Генеруємо інструкцію..." else "Generating technique guide...",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                        state.techniqueGuide != null -> {
+                            val g = state.techniqueGuide
+                            if (g.setupSteps.isNotEmpty()) {
+                                Text(if (isUk) "Вихідне положення" else "Setup", fontWeight = FontWeight.Bold, color = ElectricBlue)
+                                g.setupSteps.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                            }
+                            if (g.executionSteps.isNotEmpty()) {
+                                Text(if (isUk) "Виконання" else "Execution", fontWeight = FontWeight.Bold, color = EmeraldRest)
+                                g.executionSteps.forEachIndexed { idx, s -> Text("${idx + 1}. $s", style = MaterialTheme.typography.bodyMedium) }
+                            }
+                            if (g.breathingCue.isNotBlank()) {
+                                Text(
+                                    text = (if (isUk) "Дихання: " else "Breathing: ") + g.breathingCue,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = GoldPr
+                                )
+                            }
+                            if (g.commonMistakes.isNotEmpty()) {
+                                Text(if (isUk) "Типові помилки" else "Common Mistakes", fontWeight = FontWeight.Bold, color = CoralEnergy)
+                                g.commonMistakes.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                            }
+                            g.painTip?.let { tip ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = GoldPr.copy(alpha = 0.14f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "⚠️ $tip",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = GoldPr,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            state.techniqueError?.let { err ->
+                                Text(err, style = MaterialTheme.typography.bodySmall, color = CoralEnergy)
+                            }
+                            Button(
+                                onClick = { onGenerateTechnique(false) },
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isUk) "Отримати опис техніки (Gemini)" else "Generate Technique Guide")
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item {
             ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                 Column(

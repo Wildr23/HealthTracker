@@ -69,8 +69,15 @@ class MuscleRecoveryViewModel @Inject constructor(
             }
         }
 
-        val latestVitalsSleep = vitals7d.lastOrNull { it.sleepMinutes != null }?.sleepMinutes
+        val latestVital = vitals7d.lastOrNull { it.sleepMinutes != null || it.sleepStagesJson != null }
+        val latestVitalsSleep = latestVital?.sleepMinutes
         val effectiveSleep = sleepMin ?: latestVitalsSleep
+        val latestActSleep = latestVital?.let {
+            (it.sleepDeepMinutes ?: 0) + (it.sleepLightMinutes ?: 0) + (it.sleepRemMinutes ?: 0)
+        } ?: 0
+        val latestRestPct = if (latestActSleep > 0 && latestVital?.sleepDeepMinutes != null && latestVital.sleepRemMinutes != null) {
+            (latestVital.sleepDeepMinutes + latestVital.sleepRemMinutes) * 100.0 / latestActSleep
+        } else null
 
         val snap = MuscleRecoveryEngine.computeRecoveryState(
             completedWorkouts = completed,
@@ -78,7 +85,10 @@ class MuscleRecoveryViewModel @Inject constructor(
             injuredMuscles = injuredMap,
             sleepMinutesLastNight = effectiveSleep,
             formula = prefs.preferredFormula,
-            bodyweightKg = prefs.defaultBodyWeightKg
+            bodyweightKg = prefs.defaultBodyWeightKg,
+            sleepEfficiencyPct = latestVital?.sleepEfficiencyPct,
+            restorativeSharePct = latestRestPct,
+            spo2Odi3 = latestVital?.spo2Odi3
         )
         MuscleRecoveryUiState(snapshot = snap, sleepMinutesLastNight = effectiveSleep)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MuscleRecoveryUiState())

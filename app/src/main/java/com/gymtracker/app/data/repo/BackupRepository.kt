@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.room.withTransaction
 import com.gymtracker.app.data.db.BodyWeightEntity
 import com.gymtracker.app.data.db.CalorieTier
+import com.gymtracker.app.data.db.DailyVitalsEntity
 import com.gymtracker.app.data.db.DataSource
 import com.gymtracker.app.data.db.ExerciseCatalogSeeder
 import com.gymtracker.app.data.db.ExerciseEntity
@@ -37,7 +38,8 @@ data class BackupPayload(
     val exercises: List<BackupExercise>,
     val routines: List<BackupRoutine>,
     val bodyWeights: List<BackupBodyWeight>,
-    val workouts: List<BackupWorkout>
+    val workouts: List<BackupWorkout>,
+    val dailyVitals: List<BackupDailyVitals> = emptyList()
 )
 
 @Serializable
@@ -50,7 +52,9 @@ data class BackupExercise(
     val secondaryMuscles: List<Muscle>,
     val calorieTier: CalorieTier,
     val jefitEid: Int? = null,
-    val jefitNameMatch: String? = null
+    val jefitNameMatch: String? = null,
+    val techniqueJsonUk: String? = null,
+    val techniqueJsonEn: String? = null
 )
 
 @Serializable
@@ -101,7 +105,39 @@ data class BackupWorkout(
     val excludedFromStats: Boolean,
     val hcStatus: HcStatus,
     val hcSessionId: String? = null,
+    val aiPlanJson: String? = null,
+    val aiRecapJson: String? = null,
     val exercises: List<BackupWorkoutExercise>
+)
+
+@Serializable
+data class BackupDailyVitals(
+    val date: String,
+    val sleepMinutes: Int? = null,
+    val restingHr: Int? = null,
+    val spo2Avg: Double? = null,
+    val spo2MinNight: Double? = null,
+    val respiratoryRateAvg: Double? = null,
+    val wristTempDeltaC: Double? = null,
+    val steps: Int? = null,
+    val activeKcal: Double? = null,
+    val sleepStartEpochMs: Long? = null,
+    val sleepEndEpochMs: Long? = null,
+    val sleepAwakeMinutes: Int? = null,
+    val sleepLightMinutes: Int? = null,
+    val sleepDeepMinutes: Int? = null,
+    val sleepRemMinutes: Int? = null,
+    val sleepEfficiencyPct: Double? = null,
+    val sleepStagesSource: String? = null,
+    val sleepStagesJson: String? = null,
+    val sleepFragmentCount: Int? = null,
+    val spo2Odi3: Double? = null,
+    val spo2Odi4: Double? = null,
+    val spo2DesatRemCount: Int? = null,
+    val spo2MedianNight: Double? = null,
+    val sleepHrNadirPct: Double? = null,
+    val sleepHrMinNight: Double? = null,
+    val sleepDebt3dMinutes: Int? = null
 )
 
 @Serializable
@@ -155,6 +191,7 @@ class BackupRepository @Inject constructor(
         val workouts = database.workoutDao().getAllWorkoutsOnce().filter { !it.isInProgress }
         val weByWorkout = database.workoutDao().getAllWorkoutExercisesOnce().groupBy { it.workoutId }
         val setsByWe = database.workoutDao().getAllWorkoutSetsOnce().groupBy { it.workoutExerciseId }
+        val dailyVitals = database.dailyVitalsDao().getAllOnce().filter { it.deletedAt == null }
 
         return BackupPayload(
             exportedAtMillis = Instant.now().toEpochMilli(),
@@ -168,7 +205,9 @@ class BackupRepository @Inject constructor(
                     secondaryMuscles = it.secondaryMuscles,
                     calorieTier = it.calorieTier,
                     jefitEid = it.jefitEid,
-                    jefitNameMatch = it.jefitNameMatch
+                    jefitNameMatch = it.jefitNameMatch,
+                    techniqueJsonUk = it.techniqueJsonUk,
+                    techniqueJsonEn = it.techniqueJsonEn
                 )
             },
             routines = routines.map { r ->
@@ -213,6 +252,8 @@ class BackupRepository @Inject constructor(
                     excludedFromStats = w.excludedFromStats,
                     hcStatus = w.hcStatus,
                     hcSessionId = w.hcSessionId,
+                    aiPlanJson = w.aiPlanJson,
+                    aiRecapJson = w.aiRecapJson,
                     exercises = weByWorkout[w.id].orEmpty().sortedBy { it.orderIndex }.mapNotNull { we ->
                         val slug = exById[we.exerciseId]?.slug ?: return@mapNotNull null
                         BackupWorkoutExercise(
@@ -236,6 +277,36 @@ class BackupRepository @Inject constructor(
                         )
                     }
                 )
+            },
+            dailyVitals = dailyVitals.map { v ->
+                BackupDailyVitals(
+                    date = v.date.toString(),
+                    sleepMinutes = v.sleepMinutes,
+                    restingHr = v.restingHr,
+                    spo2Avg = v.spo2Avg,
+                    spo2MinNight = v.spo2MinNight,
+                    respiratoryRateAvg = v.respiratoryRateAvg,
+                    wristTempDeltaC = v.wristTempDeltaC,
+                    steps = v.steps,
+                    activeKcal = v.activeKcal,
+                    sleepStartEpochMs = v.sleepStartEpochMs,
+                    sleepEndEpochMs = v.sleepEndEpochMs,
+                    sleepAwakeMinutes = v.sleepAwakeMinutes,
+                    sleepLightMinutes = v.sleepLightMinutes,
+                    sleepDeepMinutes = v.sleepDeepMinutes,
+                    sleepRemMinutes = v.sleepRemMinutes,
+                    sleepEfficiencyPct = v.sleepEfficiencyPct,
+                    sleepStagesSource = v.sleepStagesSource,
+                    sleepStagesJson = v.sleepStagesJson,
+                    sleepFragmentCount = v.sleepFragmentCount,
+                    spo2Odi3 = v.spo2Odi3,
+                    spo2Odi4 = v.spo2Odi4,
+                    spo2DesatRemCount = v.spo2DesatRemCount,
+                    spo2MedianNight = v.spo2MedianNight,
+                    sleepHrNadirPct = v.sleepHrNadirPct,
+                    sleepHrMinNight = v.sleepHrMinNight,
+                    sleepDebt3dMinutes = v.sleepDebt3dMinutes
+                )
             }
         )
     }
@@ -255,7 +326,8 @@ class BackupRepository @Inject constructor(
         database.withTransaction {
             val exDao = database.exerciseDao()
             for (ex in payload.exercises) {
-                if (exDao.getBySlug(ex.slug) == null) {
+                val existingEx = exDao.getBySlug(ex.slug)
+                if (existingEx == null) {
                     exDao.insertIgnore(
                         ExerciseEntity(
                             slug = ex.slug,
@@ -267,6 +339,18 @@ class BackupRepository @Inject constructor(
                             calorieTier = ex.calorieTier,
                             jefitEid = ex.jefitEid,
                             jefitNameMatch = ex.jefitNameMatch,
+                            techniqueJsonUk = ex.techniqueJsonUk,
+                            techniqueJsonEn = ex.techniqueJsonEn,
+                            updatedAt = now
+                        )
+                    )
+                } else if ((ex.techniqueJsonUk != null && existingEx.techniqueJsonUk == null) ||
+                    (ex.techniqueJsonEn != null && existingEx.techniqueJsonEn == null)
+                ) {
+                    exDao.update(
+                        existingEx.copy(
+                            techniqueJsonUk = existingEx.techniqueJsonUk ?: ex.techniqueJsonUk,
+                            techniqueJsonEn = existingEx.techniqueJsonEn ?: ex.techniqueJsonEn,
                             updatedAt = now
                         )
                     )
@@ -348,6 +432,8 @@ class BackupRepository @Inject constructor(
                             notes = w.notes,
                             tookPreWorkout = w.tookPreWorkout,
                             excludedFromStats = w.excludedFromStats,
+                            aiPlanJson = w.aiPlanJson ?: existing.aiPlanJson,
+                            aiRecapJson = w.aiRecapJson ?: existing.aiRecapJson,
                             updatedAt = now
                         )
                     )
@@ -366,6 +452,8 @@ class BackupRepository @Inject constructor(
                             excludedFromStats = w.excludedFromStats,
                             hcStatus = w.hcStatus,
                             hcSessionId = w.hcSessionId,
+                            aiPlanJson = w.aiPlanJson,
+                            aiRecapJson = w.aiRecapJson,
                             updatedAt = now
                         )
                     )
@@ -401,6 +489,42 @@ class BackupRepository @Inject constructor(
                     if (setList.isNotEmpty()) wDao.insertWorkoutSets(setList)
                 }
                 restoredWorkoutIds += wId
+            }
+
+            val vitalsDao = database.dailyVitalsDao()
+            for (v in payload.dailyVitals) {
+                val d = runCatching { LocalDate.parse(v.date) }.getOrNull() ?: continue
+                vitalsDao.upsertMerged(
+                    DailyVitalsEntity(
+                        date = d,
+                        sleepMinutes = v.sleepMinutes,
+                        restingHr = v.restingHr,
+                        spo2Avg = v.spo2Avg,
+                        spo2MinNight = v.spo2MinNight,
+                        respiratoryRateAvg = v.respiratoryRateAvg,
+                        wristTempDeltaC = v.wristTempDeltaC,
+                        steps = v.steps,
+                        activeKcal = v.activeKcal,
+                        sleepStartEpochMs = v.sleepStartEpochMs,
+                        sleepEndEpochMs = v.sleepEndEpochMs,
+                        sleepAwakeMinutes = v.sleepAwakeMinutes,
+                        sleepLightMinutes = v.sleepLightMinutes,
+                        sleepDeepMinutes = v.sleepDeepMinutes,
+                        sleepRemMinutes = v.sleepRemMinutes,
+                        sleepEfficiencyPct = v.sleepEfficiencyPct,
+                        sleepStagesSource = v.sleepStagesSource,
+                        sleepStagesJson = v.sleepStagesJson,
+                        sleepFragmentCount = v.sleepFragmentCount,
+                        spo2Odi3 = v.spo2Odi3,
+                        spo2Odi4 = v.spo2Odi4,
+                        spo2DesatRemCount = v.spo2DesatRemCount,
+                        spo2MedianNight = v.spo2MedianNight,
+                        sleepHrNadirPct = v.sleepHrNadirPct,
+                        sleepHrMinNight = v.sleepHrMinNight,
+                        sleepDebt3dMinutes = v.sleepDebt3dMinutes,
+                        updatedAt = now
+                    )
+                )
             }
         }
 

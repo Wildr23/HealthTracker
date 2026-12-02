@@ -36,7 +36,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MedicalPrescriptionEntity::class,
         AllergyRecordEntity::class
     ],
-    version = 2,
+    version = 5,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -147,6 +147,47 @@ abstract class GymTrackerDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
+            }
+        }
+
+        /** Lossless additive migration from v2 to v3 adding AI cache columns & OHealth telemetry columns. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `exercises` ADD COLUMN `techniqueJsonUk` TEXT")
+                db.execSQL("ALTER TABLE `exercises` ADD COLUMN `techniqueJsonEn` TEXT")
+                db.execSQL("ALTER TABLE `workouts` ADD COLUMN `aiPlanJson` TEXT")
+                db.execSQL("ALTER TABLE `workouts` ADD COLUMN `aiRecapJson` TEXT")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `respiratoryRateAvg` REAL")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `spo2MinNight` REAL")
+            }
+        }
+
+        /** Lossless additive migration from v3 to v4 adding local sleep staging & nocturnal SpO2/ODI columns. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepStartEpochMs` INTEGER")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepEndEpochMs` INTEGER")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepAwakeMinutes` INTEGER")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepLightMinutes` INTEGER")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepDeepMinutes` INTEGER")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepRemMinutes` INTEGER")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepEfficiencyPct` REAL")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepStagesSource` TEXT")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepStagesJson` TEXT")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepFragmentCount` INTEGER")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `spo2Odi3` REAL")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `spo2Odi4` REAL")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `spo2DesatRemCount` INTEGER")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `spo2MedianNight` REAL")
+            }
+        }
+
+        /** Lossless additive migration from v4 to v5 adding nocturnal HR nadir curve & 3-day sleep debt columns. */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepHrNadirPct` REAL")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepHrMinNight` REAL")
+                db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepDebt3dMinutes` INTEGER")
             }
         }
     }

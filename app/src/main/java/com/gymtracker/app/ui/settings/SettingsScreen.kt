@@ -55,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,8 +70,11 @@ import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
+import com.gymtracker.app.data.ai.AiTaskRole
+import com.gymtracker.app.data.prefs.AiCoachMood
 import com.gymtracker.app.data.prefs.AppLanguage
 import com.gymtracker.app.data.prefs.AppThemeMode
+import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.common.canAuthenticateEmr
 import com.gymtracker.app.ui.common.formatInstantShort
 import com.gymtracker.app.ui.common.promptEmrBiometricUnlock
@@ -321,16 +325,14 @@ fun SettingsScreen(
                 }
             }
 
-            // Gemini AI Coach (BYOK, encrypted at rest, Zero-PII)
+            // Gemini AI Coach (BYOK, encrypted at rest, Multi-Model Router + Mood)
             item {
+                val isUkAi = isUkrainianLocale()
                 var apiKeyText by remember(state.prefs.geminiApiKey) {
                     mutableStateOf(state.prefs.geminiApiKey.orEmpty())
                 }
-                var selectedModel by remember(state.prefs.geminiModel) {
-                    mutableStateOf(state.prefs.geminiModel)
-                }
                 val isGeminiConfigured = !state.prefs.geminiApiKey.isNullOrBlank()
-                val models = listOf("gemini-2.5-flash", "gemini-2.5-pro")
+                val totalUsageToday = state.prefs.aiUsageCounts.values.sum()
 
                 SectionLabel(stringResource(R.string.settings_ai_section))
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
@@ -363,6 +365,12 @@ fun SettingsScreen(
                                     color = if (isGeminiConfigured) EmeraldRest else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            if (totalUsageToday > 0) {
+                                ScaleBadgePill(
+                                    text = if (isUkAi) "Сьогодні: $totalUsageToday" else "Today: $totalUsageToday",
+                                    color = ElectricBlue
+                                )
+                            }
                         }
                         Text(
                             text = stringResource(R.string.settings_ai_privacy_note),
@@ -377,28 +385,30 @@ fun SettingsScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            models.forEach { m ->
-                                FilterChip(
-                                    selected = selectedModel == m,
-                                    onClick = { selectedModel = m },
-                                    label = { Text(m, maxLines = 1) }
-                                )
-                            }
-                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
-                                onClick = { viewModel.saveGeminiConfig(apiKeyText, selectedModel) },
-                                enabled = apiKeyText.isNotBlank(),
+                                onClick = { viewModel.saveGeminiConfig(apiKeyText) },
+                                enabled = apiKeyText.isNotBlank() && !state.isSyncingAiModels,
                                 shape = RoundedCornerShape(20.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
+                                if (state.isSyncingAiModels) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                }
                                 Text(stringResource(R.string.action_save), maxLines = 1)
                             }
                             if (isGeminiConfigured) {
+                                OutlinedButton(
+                                    onClick = { viewModel.syncGeminiModels() },
+                                    enabled = !state.isSyncingAiModels,
+                                    shape = RoundedCornerShape(20.dp)
+                                ) {
+                                    Text(if (isUkAi) "Моделі" else "Sync", maxLines = 1)
+                                }
                                 OutlinedButton(
                                     onClick = {
                                         apiKeyText = ""
@@ -408,6 +418,92 @@ fun SettingsScreen(
                                 ) {
                                     Text(stringResource(R.string.settings_ai_clear), maxLines = 1)
                                 }
+                            }
+                        }
+
+                        if (isGeminiConfigured && state.resolvedAiModels.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            Text(
+                                text = if (isUkAi) "Активна маршрутизація моделей" else "Active Multi-Model Routing",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val roleLabels = listOf(
+                                AiTaskRole.FAST_TEXT to (if (isUkAi) "Швидкий текст / Техніка" else "Fast Text / Technique"),
+                                AiTaskRole.VISION_OCR to (if (isUkAi) "OCR / Баночки БАДів" else "OCR / Supplement Labels"),
+                                AiTaskRole.WEB_SEARCH to (if (isUkAi) "Веб-пошук (Search)" else "Web Search Grounding"),
+                                AiTaskRole.DEEP_ANALYSIS to (if (isUkAi) "Глибокий аналіз / Звіти" else "Deep Analysis / Reports")
+                            )
+                            roleLabels.forEach { (role, lbl) ->
+                                val primary = state.resolvedAiModels[role]?.firstOrNull() ?: "—"
+                                val used = state.prefs.aiUsageCounts[primary] ?: 0
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = lbl,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = if (used > 0) "$primary ($used)" else primary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ElectricBlue,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        Text(
+                            text = if (isUkAi) "Настрій AI-тренера (лише зал, медицина завжди серйозна)"
+                            else "AI Coach Mood (Gym only, medical stays clinical)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        val moodItems = listOf(
+                            AiCoachMood.RANDOM to (if (isUkAi) "🎲 Сюрприз" else "🎲 Surprise"),
+                            AiCoachMood.SUPPORTIVE to (if (isUkAi) "🤝 Добрий" else "🤝 Supportive"),
+                            AiCoachMood.BRO_FRIEND to (if (isUkAi) "👊 Дружбан" else "👊 Gym Bro"),
+                            AiCoachMood.BRATISHKA_HARDCORE to (if (isUkAi) "🔥 Братишка" else "🔥 Hardcore"),
+                            AiCoachMood.METICULOUS to (if (isUkAi) "🔬 Дотошний" else "🔬 Meticulous"),
+                            AiCoachMood.DRILL_SERGEANT to (if (isUkAi) "🪖 Сержант" else "🪖 Sergeant")
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            moodItems.forEach { (mood, label) ->
+                                FilterChip(
+                                    selected = state.prefs.aiCoachMood == mood,
+                                    onClick = { viewModel.setAiCoachMood(mood) },
+                                    label = { Text(label, maxLines = 1) }
+                                )
+                            }
+                        }
+                        if (state.prefs.aiCoachMood == AiCoachMood.RANDOM) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (isUkAi) "Дозволити «Братишку» з матами у Сюрпризі"
+                                    else "Allow hardcore slang in Surprise mode",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = state.prefs.aiAllowProfanityInRandom,
+                                    onCheckedChange = viewModel::setAiAllowProfanityInRandom
+                                )
                             }
                         }
                     }
@@ -506,7 +602,7 @@ fun SettingsScreen(
                     mutableStateOf(state.prefs.supabaseUserEmail.orEmpty())
                 }
                 var passwordText by remember { mutableStateOf("") }
-                var showServerFields by remember {
+                var showServerFields by rememberSaveable {
                     mutableStateOf(
                         state.prefs.supabaseUrl.isBlank() || state.prefs.supabasePublishableKey.isBlank()
                     )

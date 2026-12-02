@@ -55,6 +55,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,9 +78,13 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
+import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.RoutineDayWithExercises
 import com.gymtracker.app.data.db.WorkoutFull
+import com.gymtracker.app.data.prefs.ExerciseGoalConfig
 import com.gymtracker.app.domain.PrEngine
+import com.gymtracker.app.ui.gym.goals.GoalEditorBottomSheet
+import com.gymtracker.app.ui.gym.goals.MyGoalsHeroSection
 import com.gymtracker.app.ui.common.formatDurationMinSec
 import com.gymtracker.app.ui.common.formatInstantShort
 import com.gymtracker.app.ui.common.isUkrainianLocale
@@ -115,12 +120,20 @@ fun GymScreen(
     onOpenWorkoutSummary: (Long) -> Unit,
     onOpenExerciseDetail: (Long) -> Unit,
     onOpenMuscleRecovery: () -> Unit = {},
-    onOpenWatchActivity: () -> Unit = {},
+    requestedTab: Int? = null,
+    onRequestedTabConsumed: () -> Unit = {},
     viewModel: GymViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val isUk = isUkrainianLocale()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null && requestedTab in 0..2) {
+            selectedTab = requestedTab
+            onRequestedTabConsumed()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = selectedTab) {
@@ -176,7 +189,8 @@ fun GymScreen(
                 onRefreshPending = viewModel::refreshPendingHc,
                 onOpenWorkout = onOpenWorkoutSummary,
                 onOpenRecovery = onOpenMuscleRecovery,
-                onOpenWatchActivity = onOpenWatchActivity
+                onSaveGoal = viewModel::saveExerciseGoal,
+                onRemoveGoal = viewModel::removeExerciseGoal
             )
         }
     }
@@ -204,13 +218,13 @@ private fun RoutinesTab(
 ) {
     var subMode by rememberSaveable { mutableIntStateOf(0) } // 0 = Overview, 1 = Day Details
     var editMode by rememberSaveable { mutableStateOf(false) }
-    var showBodyMapForDay by remember { mutableStateOf<RoutineDayWithExercises?>(null) }
+    var showBodyMapDayId by rememberSaveable { mutableStateOf<Long?>(null) }
 
-    var showCreateRoutineDialog by remember { mutableStateOf(false) }
+    var showCreateRoutineDialog by rememberSaveable { mutableStateOf(false) }
     var renameRoutineTarget by remember { mutableStateOf<com.gymtracker.app.data.db.RoutineWithDays?>(null) }
-    var showAddDayDialog by remember { mutableStateOf(false) }
+    var showAddDayDialog by rememberSaveable { mutableStateOf(false) }
     var renameDayTarget by remember { mutableStateOf<RoutineDayWithExercises?>(null) }
-    var showAddExDialog by remember { mutableStateOf(false) }
+    var showAddExDialog by rememberSaveable { mutableStateOf(false) }
     var editDayExTarget by remember { mutableStateOf<com.gymtracker.app.data.db.RoutineDayExerciseWithExercise?>(null) }
 
     val selectedRoutine = remember(state.routines, state.selectedRoutineId) {
@@ -489,7 +503,7 @@ private fun RoutinesTab(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            OutlinedButton(onClick = { showBodyMapForDay = selectedDay }) {
+                            OutlinedButton(onClick = { showBodyMapDayId = selectedDay.day.id }) {
                                 Icon(Icons.Default.AccessibilityNew, contentDescription = null, tint = ElectricBlue)
                                 Spacer(Modifier.width(6.dp))
                                 Text("BodyMap")
@@ -684,13 +698,13 @@ private fun RoutinesTab(
         )
     }
 
-    showBodyMapForDay?.let { day ->
+    allDays.firstOrNull { it.day.id == showBodyMapDayId }?.let { day ->
         val (muscles, breakdown) = remember(day) { computeRoutineDayMuscleBreakdown(day.exercises) }
         BodyMapModalSheet(
             title = day.day.name,
             muscleIntensity = muscles,
             breakdown = breakdown,
-            onDismiss = { showBodyMapForDay = null }
+            onDismiss = { showBodyMapDayId = null }
         )
     }
 }
@@ -752,7 +766,7 @@ private fun ExercisesTab(
     ) -> Unit
 ) {
     val showGrid = state.selectedCategory == null && state.searchQuery.isBlank()
-    var showCreateCustomExDialog by remember { mutableStateOf(false) }
+    var showCreateCustomExDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -953,9 +967,12 @@ private fun ProgressTab(
     onRefreshPending: () -> Unit,
     onOpenWorkout: (Long) -> Unit,
     onOpenRecovery: () -> Unit,
-    onOpenWatchActivity: () -> Unit
+    onSaveGoal: (ExerciseEntity, ExerciseGoalConfig) -> Unit,
+    onRemoveGoal: (ExerciseEntity) -> Unit
 ) {
     var displayedMonth by remember { mutableStateOf(YearMonth.now()) }
+    var showGoalSheet by rememberSaveable { mutableStateOf(false) }
+    var editingGoalExerciseId by rememberSaveable { mutableStateOf<Long?>(null) }
     val kpi = state.weeklyKpis
 
     LazyColumn(
@@ -965,6 +982,22 @@ private fun ProgressTab(
     ) {
         if (state.isRefreshingPending) {
             item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+        }
+
+        // Jefit-Style "My Goals" Hero Section (Single Home for visual training goals)
+        item {
+            MyGoalsHeroSection(
+                goals = state.goalCards,
+                isUk = isUk,
+                onAddGoal = {
+                    editingGoalExerciseId = null
+                    showGoalSheet = true
+                },
+                onEditGoal = { card ->
+                    editingGoalExerciseId = card.exercise.id
+                    showGoalSheet = true
+                }
+            )
         }
 
         // 2-column Weekly KPI Cards (Jefit 110950)
@@ -1057,30 +1090,6 @@ private fun ProgressTab(
                             )
                         }
                     }
-                }
-            }
-        }
-
-        // Watch Walks, Runs & Steps Shortcut Card (kept isolated from gym tonnage & 1RM)
-        item {
-            ObsidianCard(onClick = onOpenWatchActivity, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(Icons.Default.Watch, contentDescription = null, tint = ElectricBlue)
-                    Text(
-                        text = stringResource(R.string.progress_watch_activities),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
         }
@@ -1208,6 +1217,30 @@ private fun ProgressTab(
                 }
             }
         }
+    }
+
+    if (showGoalSheet) {
+        val editEx = editingGoalExerciseId?.let { id -> state.allCatalogExercises.firstOrNull { it.id == id } }
+        val editCfg = editEx?.let { state.goalConfigsBySlug[it.slug] }
+        GoalEditorBottomSheet(
+            allExercises = state.allCatalogExercises,
+            bestE1rmByExerciseId = state.bestE1rmByExerciseId,
+            maxWeightByExerciseId = state.maxWeightByExerciseId,
+            existingConfigs = state.goalConfigsBySlug,
+            initialExercise = editEx,
+            initialConfig = editCfg,
+            lockExercisePicker = false,
+            isUk = isUk,
+            onDismiss = { showGoalSheet = false },
+            onSave = { ex, cfg ->
+                onSaveGoal(ex, cfg)
+                showGoalSheet = false
+            },
+            onRemove = { ex ->
+                onRemoveGoal(ex)
+                showGoalSheet = false
+            }
+        )
     }
 }
 

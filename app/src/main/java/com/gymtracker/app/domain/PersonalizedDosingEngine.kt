@@ -170,7 +170,7 @@ object PersonalizedDosingEngine {
             )
         }
 
-        // 4. Low Testosterone root-cause audit across Sleep, HRV/RHR, Body Fat, and Micronutrients
+        // 4. Low Testosterone root-cause audit across Sleep, RHR, Body Fat, and Micronutrients
         val testTotal = latestMarkers["TESTOSTERONE_TOTAL"]
         val testFree = latestMarkers["TESTOSTERONE_FREE"]
         if ((testTotal != null && testTotal.value < 14.0) || (testFree != null && testFree.value < 10.0)) {
@@ -179,13 +179,13 @@ object PersonalizedDosingEngine {
                 if (sleep7d != null && sleep7d < 400) add("недосип (${sleep7d / 60}г ${sleep7d % 60}хв)")
                 if (vitDMarker != null && vitDMarker.value < 35.0) add("низький D3 (${vitDMarker.value})")
                 if (bodyFatPercent != null && bodyFatPercent >= 23.0) add("% жиру (${String.format(Locale.US, "%.1f", bodyFatPercent)}%)")
-                if (readiness?.status == ReadinessStatus.LOW) add("висока втома RHR/HRV")
+                if (readiness?.status == ReadinessStatus.LOW) add("високе навантаження RHR / сну")
             }
             val driversEn = buildList {
                 if (sleep7d != null && sleep7d < 400) add("short sleep (${sleep7d / 60}h ${sleep7d % 60}m)")
                 if (vitDMarker != null && vitDMarker.value < 35.0) add("low D3 (${vitDMarker.value})")
                 if (bodyFatPercent != null && bodyFatPercent >= 23.0) add("body fat (${String.format(Locale.US, "%.1f", bodyFatPercent)}%)")
-                if (readiness?.status == ReadinessStatus.LOW) add("elevated RHR/HRV strain")
+                if (readiness?.status == ReadinessStatus.LOW) add("elevated RHR / sleep strain")
             }
             val causeStrUk = if (driversUk.isNotEmpty()) driversUk.joinToString(", ") else "перевір ЛГ, ФСГ, ГСПГ, Пролактин, Естрадіол, ТТГ"
             val causeStrEn = if (driversEn.isNotEmpty()) driversEn.joinToString(", ") else "verify LH, FSH, SHBG, Prolactin, Estradiol, TSH"
@@ -263,17 +263,18 @@ object PersonalizedDosingEngine {
 
         // 7. Sleep / Readiness recovery alert
         if (readiness != null && (readiness.status == ReadinessStatus.LOW || (readiness.avgSleep7dMinutes ?: 999) < 390)) {
+            val scoreLabel = readiness.score0To100?.let { "$it%" } ?: "—"
             result += PersonalizedStackAdvice(
                 id = "vitals_recovery_sleep_guard",
                 priority = AdvicePriority.MEDIUM,
                 category = AdviceCategory.ACTIVITY_RECOVERY,
                 targetTag = IngredientTag.MAGNESIUM,
-                titleUk = "Готовність ${readiness.score0To100}% — фокус на вечірній релакс",
-                titleEn = "Readiness ${readiness.score0To100}% — prioritize evening recovery",
-                summaryUk = "Просадка сну або RHR/HRV. Прибери кофеїн після 13:00, підтримай вечірній Магній (400–500 мг) або Гліцин/L-Теанін.",
-                summaryEn = "Low sleep or RHR/HRV strain detected. Cut caffeine early and prioritize bedtime Magnesium (400–500 mg) / Glycine.",
-                reasonDataUk = "Індекс готовності ${readiness.score0To100}% • сер. сон 7д: ${readiness.avgSleep7dMinutes?.let { "${it / 60}г ${it % 60}хв" } ?: "—"}.",
-                reasonDataEn = "Readiness ${readiness.score0To100}% • 7d avg sleep: ${readiness.avgSleep7dMinutes?.let { "${it / 60}h ${it % 60}m" } ?: "—"}."
+                titleUk = "Готовність $scoreLabel — фокус на вечірній релакс",
+                titleEn = "Readiness $scoreLabel — prioritize evening recovery",
+                summaryUk = "Просадка сну або підвищений RHR / дихання. Прибери кофеїн після 13:00, підтримай вечірній Магній (400–500 мг) або Гліцин/L-Теанін.",
+                summaryEn = "Low sleep or elevated RHR / breathing strain detected. Cut caffeine early and prioritize bedtime Magnesium (400–500 mg) / Glycine.",
+                reasonDataUk = "Індекс готовності $scoreLabel • сер. сон 7д: ${readiness.avgSleep7dMinutes?.let { "${it / 60}г ${it % 60}хв" } ?: "—"}.",
+                reasonDataEn = "Readiness $scoreLabel • 7d avg sleep: ${readiness.avgSleep7dMinutes?.let { "${it / 60}h ${it % 60}m" } ?: "—"}."
             )
         }
 

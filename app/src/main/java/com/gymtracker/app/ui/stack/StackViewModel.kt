@@ -1,5 +1,6 @@
 package com.gymtracker.app.ui.stack
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gymtracker.app.data.db.BodyWeightDao
@@ -9,13 +10,17 @@ import com.gymtracker.app.data.db.SupplementScheduleEntity
 import com.gymtracker.app.data.db.SupplementTrigger
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import com.gymtracker.app.data.db.WorkoutDao
+import com.gymtracker.app.data.health.EmrAttachmentStorage
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.data.repo.AiCoachRepository
 import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.LabsRepository
 import com.gymtracker.app.data.repo.MedicalRecordsRepository
+import com.gymtracker.app.data.repo.ParsedSupplementBottleDraft
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.VitalsRepository
+import com.gymtracker.app.data.repo.WebSearchAdviceResult
 import com.gymtracker.app.data.scale.ScaleReadingsRepository
 import com.gymtracker.app.domain.CaffeineAnalysis
 import com.gymtracker.app.domain.CaffeineDose
@@ -40,6 +45,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -105,7 +111,14 @@ data class StackUiState(
     val bedtimeMinutesOfDay: Int = 0,
     val remindersEnabled: Boolean = true,
     val nextReminder: NextReminderInfo? = null,
-    val isStackEmpty: Boolean = true
+    val isStackEmpty: Boolean = true,
+    val hasGeminiKey: Boolean = false,
+    val isScanningBottle: Boolean = false,
+    val scannedBottleDraft: ParsedSupplementBottleDraft? = null,
+    val bottleScanError: String? = null,
+    val isSearchingWeb: Boolean = false,
+    val webSearchResult: WebSearchAdviceResult? = null,
+    val webSearchError: String? = null
 )
 
 sealed interface StackSnackbarEvent {
@@ -124,10 +137,12 @@ class StackViewModel @Inject constructor(
     private val supplementRepository: SupplementRepository,
     private val prefsRepo: UserPreferencesRepository,
     private val reminderScheduler: StackReminderScheduler,
+    private val aiCoachRepository: AiCoachRepository,
+    private val emrAttachmentStorage: EmrAttachmentStorage,
     vitalsRepository: VitalsRepository,
     labsRepository: LabsRepository,
     healthJournalRepository: HealthJournalRepository,
-    medicalRecordsRepository: MedicalRecordsRepository,
+    private val medicalRecordsRepository: MedicalRecordsRepository,
     bodyWeightDao: BodyWeightDao,
     scaleReadingsRepository: ScaleReadingsRepository,
     workoutDao: WorkoutDao
@@ -135,6 +150,7 @@ class StackViewModel @Inject constructor(
 
     private val clockTick = MutableStateFlow(0L)
     private val nextReminderFlow = MutableStateFlow<NextReminderInfo?>(null)
+    private val aiStackFlow = MutableStateFlow(StackAiState())
     private val _events = MutableSharedFlow<StackSnackbarEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
 
@@ -164,8 +180,9 @@ class StackViewModel @Inject constructor(
         coreStackFlow,
         contextHealthFlow,
         nextReminderFlow,
-        clockTick
-    ) { (allActive, logs14d, prefs), ctx, nextRem, _ ->
+        clockTick,
+        aiStackFlow
+    ) { (allActive, logs14d, prefs), ctx, nextRem, _, aiSt ->
         val zone = ZoneId.systemDefault()
         val now = Instant.now()
         val today = LocalDate.now(zone)
@@ -352,7 +369,14 @@ class StackViewModel @Inject constructor(
             bedtimeMinutesOfDay = prefs.bedtimeMinutesOfDay,
             remindersEnabled = prefs.stackRemindersEnabled,
             nextReminder = nextRem,
-            isStackEmpty = visibleStack.isEmpty()
+            isStackEmpty = visibleStack.isEmpty(),
+            hasGeminiKey = !prefs.geminiApiKey.isNullOrBlank(),
+            isScanningBottle = aiSt.isScanningBottle,
+            scannedBottleDraft = aiSt.scannedDraft,
+            bottleScanError = aiSt.bottleScanError,
+            isSearchingWeb = aiSt.isSearchingWeb,
+            webSearchResult = aiSt.webSearchResult,
+            webSearchError = aiSt.webSearchError
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StackUiState())
 
@@ -538,6 +562,92 @@ class StackViewModel @Inject constructor(
         reminderScheduler.scheduleTestReminderIn5Sec()
         _events.tryEmit(StackSnackbarEvent.TestReminderScheduled)
     }
+
+    fun scanSupplementBottleUri(uri: Uri, isUk: Boolean) {
+        if (aiStackFlow.value.isScanningBottle) return
+        viewModelScope.launch {
+            aiStackFlow.value = aiStackFlow.value.copy(isScanningBottle = true, bottleScanError = null)
+            val path = emrAttachmentStorage.importUriToVault(uri)
+            if (path == null) {
+                aiStackFlow.value = aiStackFlow.value.copy(
+                    isScanningBottle = false,
+                    bottleScanError = if (isUk) "Не вдалося відкрити фото" else "Could not read image"
+                )
+                return@launch
+            }
+            aiCoachRepository.scanSupplementBottleLabel(path, isUk)
+                .onSuccess { draft ->
+                    aiStackFlow.value = aiStackFlow.value.copy(
+                        isScanningBottle = false,
+                        scannedDraft = draft,
+                        bottleScanError = null
+                    )
+                }
+                .onFailure { err ->
+                    aiStackFlow.value = aiStackFlow.value.copy(
+                        isScanningBottle = false,
+                        bottleScanError = err.message ?: "Scan error"
+                    )
+                }
+        }
+    }
+
+    fun dismissScannedBottle() {
+        aiStackFlow.value = aiStackFlow.value.copy(scannedDraft = null, bottleScanError = null)
+    }
+
+    fun searchSupplementWeb(query: String, isUk: Boolean) {
+        if (aiStackFlow.value.isSearchingWeb) return
+        viewModelScope.launch {
+            aiStackFlow.value = aiStackFlow.value.copy(isSearchingWeb = true, webSearchError = null)
+            val stackNames = uiState.value.shelfItems.map { it.withSchedules.item.nameEn }
+            val today = LocalDate.now()
+            val activeMeds = runCatching {
+                medicalRecordsRepository.observePrescriptions().firstOrNull()
+                    .orEmpty()
+                    .filter { it.deletedAt == null && (it.endDate == null || !it.endDate.isBefore(today)) }
+                    .map { it.medicationName }
+            }.getOrDefault(emptyList())
+            val allergies = runCatching {
+                medicalRecordsRepository.observeAllergies().firstOrNull()
+                    .orEmpty()
+                    .filter { it.deletedAt == null }
+                    .map { it.substanceName }
+            }.getOrDefault(emptyList())
+
+            aiCoachRepository.checkSupplementWithWebSearch(
+                query = query,
+                stackNames = stackNames,
+                activeMedNames = activeMeds,
+                allergyNames = allergies,
+                isUk = isUk
+            ).onSuccess { res ->
+                aiStackFlow.value = aiStackFlow.value.copy(
+                    isSearchingWeb = false,
+                    webSearchResult = res,
+                    webSearchError = null
+                )
+            }.onFailure { err ->
+                aiStackFlow.value = aiStackFlow.value.copy(
+                    isSearchingWeb = false,
+                    webSearchError = err.message ?: "Search error"
+                )
+            }
+        }
+    }
+
+    fun dismissWebSearchResult() {
+        aiStackFlow.value = aiStackFlow.value.copy(webSearchResult = null, webSearchError = null)
+    }
+
+    private data class StackAiState(
+        val isScanningBottle: Boolean = false,
+        val scannedDraft: ParsedSupplementBottleDraft? = null,
+        val bottleScanError: String? = null,
+        val isSearchingWeb: Boolean = false,
+        val webSearchResult: WebSearchAdviceResult? = null,
+        val webSearchError: String? = null
+    )
 
     private data class ContextHealthBundle(
         val vitals: List<com.gymtracker.app.data.db.DailyVitalsEntity>,

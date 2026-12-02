@@ -7,6 +7,16 @@ import com.gymtracker.app.data.db.SyncState
 import com.gymtracker.app.data.health.HcHrSample
 import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.domain.sleep.OvernightSleepRawData
+import com.gymtracker.app.domain.sleep.SanitizedSleepData
+import com.gymtracker.app.domain.sleep.SleepBiometricsSanitizer
+import com.gymtracker.app.domain.sleep.SleepInspectorMeta
+import com.gymtracker.app.domain.sleep.SleepQualityAnalyzer
+import com.gymtracker.app.domain.sleep.SleepQualityReport
+import com.gymtracker.app.domain.sleep.SleepStageEstimator
+import com.gymtracker.app.domain.sleep.SleepStageSegment
+import com.gymtracker.app.domain.sleep.SleepStagesCodec
+import com.gymtracker.app.domain.sleep.SleepStagesSource
 import com.gymtracker.app.widget.WidgetRefresher
 import com.gymtracker.app.work.CloudSyncWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -52,6 +62,16 @@ data class VitalsHrCachePayload(
     val dailyHr: List<DailyHrCacheEntry> = emptyList(),
     val todaySamples: List<TodayHrSampleCache> = emptyList(),
     val todayWorkoutWindows: List<WorkoutWindowCache> = emptyList()
+)
+
+data class SleepNightAnalysisResult(
+    val date: LocalDate,
+    val raw: OvernightSleepRawData,
+    val sanitized: SanitizedSleepData,
+    val primarySegments: List<SleepStageSegment>,
+    val estimatedSegments: List<SleepStageSegment>,
+    val hasNativeStages: Boolean,
+    val report: SleepQualityReport
 )
 
 @Singleton
@@ -122,13 +142,151 @@ class VitalsRepository @Inject constructor(
         return dailyVitalsDao.observeSince(fromDate)
     }
 
+    fun observeVitalsForDate(date: LocalDate): Flow<DailyVitalsEntity?> =
+        dailyVitalsDao.observeByDate(date)
+
+    suspend fun getRecentVitalsUpTo(toDate: LocalDate, limit: Int = 14): List<DailyVitalsEntity> =
+        withContext(Dispatchers.IO) {
+            dailyVitalsDao.getRecentUpTo(toDate, limit)
+        }
+
     suspend fun getVitalsOnce(): List<DailyVitalsEntity> = withContext(Dispatchers.IO) {
         dailyVitalsDao.getAllOnce().filter { it.deletedAt == null }
     }
 
+    suspend fun analyzeAndPersistSleepNight(
+        targetWakeDate: LocalDate,
+        persistToRoom: Boolean = true
+    ): SleepNightAnalysisResult? = withContext(Dispatchers.IO) {
+        val raw = healthDataSource.readOvernightSleepTelemetry(targetWakeDate) ?: return@withContext null
+        val sanitized = SleepBiometricsSanitizer.sanitize(raw)
+        val estimated = SleepStageEstimator.estimate(sanitized)
+        val hasNative = raw.nativeStages.isNotEmpty()
+        val primarySource = if (hasNative) SleepStagesSource.NATIVE_HC else estimated.source
+        val primarySegments = if (hasNative) raw.nativeStages else estimated.segments
+        val altSegments = if (hasNative) estimated.segments else emptyList()
+
+        val zone = ZoneId.systemDefault()
+        val historyRows = dailyVitalsDao.getRecentUpTo(targetWakeDate.minusDays(1), 14)
+        val histBedtimes = historyRows.mapNotNull { row ->
+            row.sleepStartEpochMs?.let { ms ->
+                val lt = Instant.ofEpochMilli(ms).atZone(zone).toLocalTime()
+                lt.hour * 60 + lt.minute
+            }
+        }
+        val histWakes = historyRows.mapNotNull { row ->
+            row.sleepEndEpochMs?.let { ms ->
+                val lt = Instant.ofEpochMilli(ms).atZone(zone).toLocalTime()
+                lt.hour * 60 + lt.minute
+            }
+        }
+        val curBedtime = Instant.ofEpochMilli(sanitized.sleepStartEpochMs).atZone(zone).toLocalTime()
+            .let { it.hour * 60 + it.minute }
+        val curWake = Instant.ofEpochMilli(sanitized.sleepEndEpochMs).atZone(zone).toLocalTime()
+            .let { it.hour * 60 + it.minute }
+
+        val report = SleepQualityAnalyzer.analyze(
+            raw = raw,
+            sanitized = sanitized,
+            segments = primarySegments,
+            source = primarySource,
+            historicalBedtimesMinOfDay = histBedtimes,
+            historicalWakeTimesMinOfDay = histWakes,
+            currentBedtimeMinOfDay = curBedtime,
+            currentWakeTimeMinOfDay = curWake
+        )
+
+        if (persistToRoom) {
+            val meta = SleepInspectorMeta(
+                pkg = raw.originPackage,
+                hrN = sanitized.hrInSleepCount,
+                rrN = sanitized.rrInSleepCount,
+                spN = sanitized.spo2InSleepCount,
+                hrInt = sanitized.hrMedianIntervalMin,
+                rrInt = sanitized.rrMedianIntervalMin,
+                spInt = sanitized.spo2MedianIntervalMin,
+                rrAct = sanitized.isRrTimeSeriesUsable,
+                rrFix = sanitized.wasRrScaledDown,
+                spGap = sanitized.isSpo2GapProxyUsable
+            )
+            val encodedJson = SleepStagesCodec.encode(
+                sleepStartEpochMs = sanitized.sleepStartEpochMs,
+                segments = primarySegments,
+                altSegments = altSegments,
+                meta = meta
+            )
+            val existing = dailyVitalsDao.findByDate(targetWakeDate)
+            val now = Instant.now()
+            val currentSleepMin = report.actualSleepMin.takeIf { it > 0 } ?: report.timeInBedMin
+            val prior2Sleep = historyRows
+                .filter { !it.date.isBefore(targetWakeDate.minusDays(2)) && it.date.isBefore(targetWakeDate) }
+                .mapNotNull { it.sleepMinutes?.takeIf { m -> m > 0 } }
+            val debt3d = SleepQualityAnalyzer.computeRollingSleepDebt3dMinutes(
+                recentNightSleepMinutes = listOf(currentSleepMin) + prior2Sleep
+            )
+            val updated = (existing ?: DailyVitalsEntity(date = targetWakeDate)).copy(
+                sleepMinutes = currentSleepMin,
+                spo2Avg = report.spo2Avg ?: existing?.spo2Avg,
+                spo2MinNight = report.spo2Min ?: existing?.spo2MinNight,
+                respiratoryRateAvg = report.rrAvg ?: existing?.respiratoryRateAvg,
+                sleepStartEpochMs = report.sleepStartEpochMs,
+                sleepEndEpochMs = report.sleepEndEpochMs,
+                sleepAwakeMinutes = report.awakeMin,
+                sleepLightMinutes = report.lightMin,
+                sleepDeepMinutes = report.deepMin,
+                sleepRemMinutes = report.remMin,
+                sleepEfficiencyPct = report.sleepEfficiencyPct,
+                sleepStagesSource = primarySource.name,
+                sleepStagesJson = encodedJson,
+                sleepFragmentCount = report.fragmentCount,
+                spo2Odi3 = report.odi3,
+                spo2Odi4 = report.odi4,
+                spo2DesatRemCount = report.desatRemCount,
+                spo2MedianNight = report.spo2Median,
+                sleepHrNadirPct = report.sleepHrNadirPct ?: existing?.sleepHrNadirPct,
+                sleepHrMinNight = report.sleepHrMinNight ?: existing?.sleepHrMinNight,
+                sleepDebt3dMinutes = debt3d ?: existing?.sleepDebt3dMinutes,
+                deletedAt = null,
+                updatedAt = now,
+                syncState = SyncState.PENDING_UPLOAD
+            )
+            if (existing == null) {
+                dailyVitalsDao.insert(updated)
+            } else {
+                dailyVitalsDao.update(updated)
+            }
+            WidgetRefresher.refreshAll(context)
+            CloudSyncWorker.enqueueDebouncedIncremental(context)
+        }
+
+        SleepNightAnalysisResult(
+            date = targetWakeDate,
+            raw = raw,
+            sanitized = sanitized,
+            primarySegments = primarySegments,
+            estimatedSegments = estimated.segments,
+            hasNativeStages = hasNative,
+            report = report
+        )
+    }
+
+    suspend fun writeEstimatedSleepToHealthConnect(
+        sleepStartEpochMs: Long,
+        sleepEndEpochMs: Long,
+        segments: List<SleepStageSegment>
+    ): Boolean = withContext(Dispatchers.IO) {
+        healthDataSource.writeEstimatedSleepSession(sleepStartEpochMs, sleepEndEpochMs, segments)
+    }
+
     suspend fun syncFromHealthConnect(days: Int = 60): Int = withContext(Dispatchers.IO) {
         val prefs = prefsRepo.getOnce()
-        val records = healthDataSource.readDailyVitalsHistory(days, prefs.watchSourcePackage)
+        val resolvedOrigin = prefs.watchSourcePackage ?: runCatching {
+            val origins = healthDataSource.discoverOrigins(30)
+            val best = origins.firstOrNull { it.isLikelyOHealth } ?: origins.firstOrNull()
+            if (best != null) prefsRepo.setWatchSourcePackage(best.packageName)
+            best?.packageName
+        }.getOrNull()
+        val records = healthDataSource.readDailyVitalsHistory(days, resolvedOrigin)
         _estimatedRhrDates.value = records
             .filter { it.isRestingHrEstimated && it.restingHr != null }
             .map { it.date }
@@ -167,61 +325,55 @@ class VitalsRepository @Inject constructor(
             val hasAnyData = item.sleepMinutes != null ||
                 item.restingHr != null ||
                 item.spo2Avg != null ||
+                item.spo2MinNight != null ||
+                item.respiratoryRateAvg != null ||
                 item.wristTempDeltaC != null ||
                 (item.steps ?: 0) > 0 ||
                 (item.activeKcal ?: 0.0) > 0.0
             if (!hasAnyData) continue
 
-            val existing = dailyVitalsDao.findByDate(item.date)
-            if (existing == null) {
-                dailyVitalsDao.insert(
-                    DailyVitalsEntity(
-                        date = item.date,
-                        sleepMinutes = item.sleepMinutes,
-                        restingHr = item.restingHr,
-                        spo2Avg = item.spo2Avg,
-                        wristTempDeltaC = item.wristTempDeltaC,
-                        steps = item.steps,
-                        activeKcal = item.activeKcal,
-                        updatedAt = now,
-                        syncState = SyncState.PENDING_UPLOAD
-                    )
-                )
+            val before = dailyVitalsDao.findByDate(item.date)
+            val debt3d = item.sleepMinutes?.takeIf { it > 0 }?.let { curSleep ->
+                val prior2 = dailyVitalsDao.getRecentUpTo(item.date.minusDays(1), 2)
+                    .filter { !it.date.isBefore(item.date.minusDays(2)) }
+                    .mapNotNull { it.sleepMinutes?.takeIf { m -> m > 0 } }
+                SleepQualityAnalyzer.computeRollingSleepDebt3dMinutes(listOf(curSleep) + prior2)
+            }
+            val incoming = DailyVitalsEntity(
+                date = item.date,
+                sleepMinutes = item.sleepMinutes,
+                restingHr = item.restingHr,
+                spo2Avg = item.spo2Avg,
+                spo2MinNight = item.spo2MinNight,
+                respiratoryRateAvg = item.respiratoryRateAvg,
+                wristTempDeltaC = item.wristTempDeltaC,
+                steps = item.steps?.takeIf { it > 0 },
+                activeKcal = item.activeKcal?.takeIf { it > 0.0 },
+                sleepDebt3dMinutes = debt3d,
+                updatedAt = now,
+                syncState = SyncState.PENDING_UPLOAD
+            )
+            dailyVitalsDao.upsertMerged(incoming)
+            val after = dailyVitalsDao.findByDate(item.date)
+            if (before == null || after != before) {
                 syncedCount++
-            } else {
-                val mergedSleep = item.sleepMinutes ?: existing.sleepMinutes
-                val mergedRhr = item.restingHr ?: existing.restingHr
-                val mergedSpo2 = item.spo2Avg ?: existing.spo2Avg
-                val mergedTemp = item.wristTempDeltaC ?: existing.wristTempDeltaC
-                val mergedSteps = item.steps?.takeIf { it > 0 } ?: existing.steps
-                val mergedKcal = item.activeKcal?.takeIf { it > 0.0 } ?: existing.activeKcal
-
-                val changed = mergedSleep != existing.sleepMinutes ||
-                    mergedRhr != existing.restingHr ||
-                    mergedSpo2 != existing.spo2Avg ||
-                    mergedTemp != existing.wristTempDeltaC ||
-                    mergedSteps != existing.steps ||
-                    mergedKcal != existing.activeKcal ||
-                    existing.deletedAt != null
-
-                if (changed) {
-                    dailyVitalsDao.update(
-                        existing.copy(
-                            sleepMinutes = mergedSleep,
-                            restingHr = mergedRhr,
-                            spo2Avg = mergedSpo2,
-                            wristTempDeltaC = mergedTemp,
-                            steps = mergedSteps,
-                            activeKcal = mergedKcal,
-                            deletedAt = null,
-                            updatedAt = now,
-                            syncState = SyncState.PENDING_UPLOAD
-                        )
-                    )
-                    syncedCount++
-                }
             }
         }
+
+        // Compute sleep stages for recent nights with sleep data (today + yesterday, plus up to 5 missing recent nights)
+        val todayDate = LocalDate.now(zone)
+        val candidateSleepDates = records
+            .filter { it.sleepMinutes != null && it.sleepMinutes > 0 }
+            .map { it.date }
+            .sortedDescending()
+            .filter { d ->
+                d >= todayDate.minusDays(1) || dailyVitalsDao.findByDate(d)?.sleepStagesJson == null
+            }
+            .take(7)
+        for (d in candidateSleepDates) {
+            runCatching { analyzeAndPersistSleepNight(d, persistToRoom = true) }
+        }
+
         if (syncedCount > 0) {
             WidgetRefresher.refreshAll(context)
             CloudSyncWorker.enqueueDebouncedIncremental(context)

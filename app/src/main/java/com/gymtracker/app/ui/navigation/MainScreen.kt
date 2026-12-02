@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.MonitorWeight
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -24,6 +25,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -38,10 +44,12 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.gymtracker.app.R
+import com.gymtracker.app.domain.holistic.StackOptimizationItem
 import com.gymtracker.app.ui.activity.WatchActivityScreen
 import com.gymtracker.app.ui.exercise.ExerciseDetailScreen
 import com.gymtracker.app.ui.gym.GymScreen
 import com.gymtracker.app.ui.health.HealthScreen
+import com.gymtracker.app.ui.health.sleep.SleepDetailScreen
 import com.gymtracker.app.ui.importcsv.JefitImportScreen
 import com.gymtracker.app.ui.insights.InsightsScreen
 import com.gymtracker.app.ui.recovery.MuscleRecoveryScreen
@@ -81,15 +89,25 @@ fun GymTrackerApp(
     val currentRoute = backStack?.destination?.route
     val currentTopTab = TOP_TABS.firstOrNull { it.route == currentRoute }
 
+    var todaySyncTrigger by rememberSaveable { mutableIntStateOf(0) }
+    var healthSyncTrigger by rememberSaveable { mutableIntStateOf(0) }
+    var requestedGymTab by rememberSaveable { mutableStateOf<Int?>(null) }
+    var requestedHealthTab by rememberSaveable { mutableStateOf<Int?>(null) }
+    var pendingStackPrefill by remember { mutableStateOf<StackOptimizationItem?>(null) }
+
+    fun navigateTopTab(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
     LaunchedEffect(openRoute) {
         if (!openRoute.isNullOrBlank()) {
-            navController.navigate(openRoute) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
-                }
-                launchSingleTop = true
-                restoreState = true
-            }
+            navigateTopTab(openRoute)
             onOpenRouteHandled()
         }
     }
@@ -102,10 +120,26 @@ fun GymTrackerApp(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     title = { Text(stringResource(currentTopTab.labelRes), style = MaterialTheme.typography.headlineSmall) },
                     actions = {
+                        if (currentRoute == Routes.TODAY) {
+                            IconButton(onClick = { todaySyncTrigger++ }) {
+                                Icon(
+                                    imageVector = Icons.Default.Sync,
+                                    contentDescription = stringResource(R.string.action_refresh),
+                                    tint = ElectricBlue
+                                )
+                            }
+                        }
                         if (currentRoute == Routes.HEALTH) {
+                            IconButton(onClick = { healthSyncTrigger++ }) {
+                                Icon(
+                                    imageVector = Icons.Default.Sync,
+                                    contentDescription = stringResource(R.string.action_refresh),
+                                    tint = ElectricBlue
+                                )
+                            }
                             IconButton(onClick = { navController.navigate(Routes.XIAOMI_SCALE) }) {
                                 Icon(
-                                    Icons.Default.MonitorWeight,
+                                    imageVector = Icons.Default.MonitorWeight,
                                     contentDescription = stringResource(R.string.scale_action_weigh_in),
                                     tint = ElectricBlue
                                 )
@@ -125,15 +159,7 @@ fun GymTrackerApp(
                         val selected = backStack?.destination?.hierarchy?.any { it.route == tab.route } == true
                         NavigationBarItem(
                             selected = selected,
-                            onClick = {
-                                navController.navigate(tab.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { navigateTopTab(tab.route) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = ElectricBlue,
                                 selectedTextColor = ElectricBlue,
@@ -164,18 +190,10 @@ fun GymTrackerApp(
                 TodayScreen(
                     onOpenActiveWorkout = { wId -> navController.navigate(Routes.activeWorkout(wId)) },
                     onOpenWorkoutSummary = { wId -> navController.navigate(Routes.workoutSummary(wId)) },
-                    onOpenJefitImport = { navController.navigate(Routes.JEFIT_IMPORT) },
-                    onOpenMuscleRecovery = { navController.navigate(Routes.MUSCLE_RECOVERY) },
                     onOpenWatchActivity = { navController.navigate(Routes.WATCH_ACTIVITY) },
-                    onOpenStack = {
-                        navController.navigate(Routes.STACK) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = true
-                            }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
+                    onOpenSleepDetail = { dateIso -> navController.navigate(Routes.sleepDetail(dateIso)) },
+                    onOpenStack = { navigateTopTab(Routes.STACK) },
+                    syncTrigger = todaySyncTrigger
                 )
             }
             composable(Routes.GYM) {
@@ -184,7 +202,8 @@ fun GymTrackerApp(
                     onOpenWorkoutSummary = { wId -> navController.navigate(Routes.workoutSummary(wId)) },
                     onOpenExerciseDetail = { exId -> navController.navigate(Routes.exerciseDetail(exId)) },
                     onOpenMuscleRecovery = { navController.navigate(Routes.MUSCLE_RECOVERY) },
-                    onOpenWatchActivity = { navController.navigate(Routes.WATCH_ACTIVITY) }
+                    requestedTab = requestedGymTab,
+                    onRequestedTabConsumed = { requestedGymTab = null }
                 )
             }
             composable(Routes.MUSCLE_RECOVERY) {
@@ -196,13 +215,33 @@ fun GymTrackerApp(
                     onOpenConnectedDevices = { navController.navigate(Routes.CONNECTED_DEVICES) }
                 )
             }
-            composable(Routes.STACK) { StackScreen() }
+            composable(Routes.STACK) {
+                StackScreen(
+                    prefillOptimization = pendingStackPrefill,
+                    onPrefillConsumed = { pendingStackPrefill = null }
+                )
+            }
             composable(Routes.HEALTH) {
                 HealthScreen(
-                    onOpenXiaomiScale = { navController.navigate(Routes.XIAOMI_SCALE) },
+                    onOpenSleepDetail = { dateIso -> navController.navigate(Routes.sleepDetail(dateIso)) },
                     sharedEmrPath = sharedEmrPath,
-                    onSharedEmrPathHandled = onSharedEmrPathHandled
+                    onSharedEmrPathHandled = onSharedEmrPathHandled,
+                    requestedTab = requestedHealthTab,
+                    onRequestedTabConsumed = { requestedHealthTab = null },
+                    syncTrigger = healthSyncTrigger
                 )
+            }
+            composable(
+                route = Routes.SLEEP_DETAIL,
+                arguments = listOf(
+                    navArgument("date") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    }
+                )
+            ) {
+                SleepDetailScreen(onBack = { navController.popBackStack() })
             }
             composable(Routes.XIAOMI_SCALE) {
                 XiaomiScaleScreen(onBack = { navController.popBackStack() })
@@ -210,7 +249,21 @@ fun GymTrackerApp(
             composable(Routes.INSIGHTS) {
                 InsightsScreen(
                     onOpenExerciseDetail = { exId -> navController.navigate(Routes.exerciseDetail(exId)) },
-                    onOpenSettings = { navController.navigate(Routes.SETTINGS) }
+                    onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                    onOpenGymGoals = {
+                        requestedGymTab = 2
+                        navigateTopTab(Routes.GYM)
+                    },
+                    onOpenStack = { prefillOpt ->
+                        pendingStackPrefill = prefillOpt
+                        navigateTopTab(Routes.STACK)
+                    },
+                    onOpenLabs = {
+                        requestedHealthTab = 1
+                        navigateTopTab(Routes.HEALTH)
+                    },
+                    onOpenSleepDetail = { navController.navigate(Routes.sleepDetail()) },
+                    onOpenMuscleRecovery = { navController.navigate(Routes.MUSCLE_RECOVERY) }
                 )
             }
             composable(Routes.SETTINGS) {

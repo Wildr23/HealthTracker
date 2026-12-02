@@ -18,12 +18,15 @@ import com.gymtracker.app.data.health.HealthSyncRepository
 import com.gymtracker.app.data.health.WorkoutSpo2Summary
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.data.repo.AiCoachRepository
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
 import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.MuscleRecoveryEngine
 import com.gymtracker.app.domain.SupplementScheduleEngine
 import com.gymtracker.app.domain.WorkoutMuscleAnalysis
+import com.gymtracker.app.domain.ai.StructuredAiParser
+import com.gymtracker.app.domain.ai.StructuredWorkoutRecap
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,7 +58,10 @@ data class SummaryUiState(
     val userBodyWeightKg: Double = 105.0,
     val hrMax: Int = 185,
     val isSyncingHc: Boolean = false,
-    val candidateSessions: List<HcSession>? = null
+    val candidateSessions: List<HcSession>? = null,
+    val aiRecap: StructuredWorkoutRecap? = null,
+    val isGeneratingRecap: Boolean = false,
+    val recapError: String? = null
 )
 
 @HiltViewModel
@@ -67,6 +73,7 @@ class WorkoutSummaryViewModel @Inject constructor(
     metricsDao: MetricsDao,
     private val healthSyncRepository: HealthSyncRepository,
     private val supplementRepository: SupplementRepository,
+    private val aiCoachRepository: AiCoachRepository,
     prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
 
@@ -75,6 +82,9 @@ class WorkoutSummaryViewModel @Inject constructor(
     private val candidates = MutableStateFlow<List<HcSession>?>(null)
     private val inferredSupersets = MutableStateFlow<Map<Long, Int>>(emptyMap())
     private val spo2Flow = MutableStateFlow<WorkoutSpo2Summary?>(null)
+    private val aiRecapFlow = MutableStateFlow<StructuredWorkoutRecap?>(null)
+    private val generatingRecapFlow = MutableStateFlow(false)
+    private val recapErrorFlow = MutableStateFlow<String?>(null)
 
     private val postWorkoutStackFlow = combine(
         supplementRepository.observeVisibleStack(),
@@ -93,11 +103,16 @@ class WorkoutSummaryViewModel @Inject constructor(
             syncing,
             candidates,
             inferredSupersets,
-            combine(postWorkoutStackFlow, spo2Flow, database.bodyWeightDao().observeAll()) { st, sp, bws ->
-                Triple(st, sp, bws)
+            combine(
+                postWorkoutStackFlow,
+                spo2Flow,
+                database.bodyWeightDao().observeAll(),
+                combine(aiRecapFlow, generatingRecapFlow, recapErrorFlow) { rec, gen, err -> Triple(rec, gen, err) }
+            ) { st, sp, bws, recTriple ->
+                ExtraAiPair(st, sp, bws, recTriple)
             }
-        ) { p, s, c, ss, (stackPair, spo2, bodyWeights) ->
-            ExtraSummary(p, s, c, ss, stackPair.first, stackPair.second, spo2, bodyWeights)
+        ) { p, s, c, ss, bundle ->
+            ExtraSummary(p, s, c, ss, bundle.st.first, bundle.st.second, bundle.sp, bundle.bws, bundle.recTriple)
         }
     ) { wf, hr, setMetrics, completedHistory, extra ->
         val wDate = wf?.workout?.startedAt?.atZone(ZoneId.systemDefault())?.toLocalDate() ?: LocalDate.now()
@@ -140,6 +155,13 @@ class WorkoutSummaryViewModel @Inject constructor(
             }
         } else emptyList()
 
+        val cachedDbRecap = wf?.workout?.aiRecapJson?.let { raw ->
+            StructuredAiParser.parseWorkoutRecap(
+                raw = raw,
+                workoutId = workoutId
+            )
+        }
+
         SummaryUiState(
             workoutFull = wf,
             hrSamples = hr,
@@ -151,9 +173,19 @@ class WorkoutSummaryViewModel @Inject constructor(
             userBodyWeightKg = userBw,
             hrMax = extra.prefs.hrMax,
             isSyncingHc = extra.syncing,
-            candidateSessions = extra.candidates
+            candidateSessions = extra.candidates,
+            aiRecap = extra.recapTriple.first ?: cachedDbRecap,
+            isGeneratingRecap = extra.recapTriple.second,
+            recapError = extra.recapTriple.third
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SummaryUiState())
+
+    private data class ExtraAiPair(
+        val st: Pair<List<com.gymtracker.app.data.db.SupplementWithSchedules>, List<com.gymtracker.app.data.db.SupplementLogEntity>>,
+        val sp: WorkoutSpo2Summary?,
+        val bws: List<com.gymtracker.app.data.db.BodyWeightEntity>,
+        val recTriple: Triple<StructuredWorkoutRecap?, Boolean, String?>
+    )
 
     private data class ExtraSummary(
         val prefs: UserPreferences,
@@ -163,7 +195,8 @@ class WorkoutSummaryViewModel @Inject constructor(
         val visibleStack: List<com.gymtracker.app.data.db.SupplementWithSchedules>,
         val todayLogs: List<com.gymtracker.app.data.db.SupplementLogEntity>,
         val spo2: WorkoutSpo2Summary?,
-        val bodyWeights: List<com.gymtracker.app.data.db.BodyWeightEntity>
+        val bodyWeights: List<com.gymtracker.app.data.db.BodyWeightEntity>,
+        val recapTriple: Triple<StructuredWorkoutRecap?, Boolean, String?>
     )
 
     init {
@@ -245,6 +278,18 @@ class WorkoutSummaryViewModel @Inject constructor(
                 linkedWorkoutId = workoutId,
                 scheduleId = scheduleId
             )
+        }
+    }
+
+    fun generateAiRecap(isUk: Boolean, forceRefresh: Boolean = false) {
+        if (generatingRecapFlow.value) return
+        viewModelScope.launch {
+            generatingRecapFlow.value = true
+            recapErrorFlow.value = null
+            aiCoachRepository.generatePostWorkoutRecap(workoutId, isUk, forceRefresh)
+                .onSuccess { recap -> aiRecapFlow.value = recap }
+                .onFailure { err -> recapErrorFlow.value = err.message ?: "Recap error" }
+            generatingRecapFlow.value = false
         }
     }
 }

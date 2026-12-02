@@ -5,6 +5,8 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gymtracker.app.data.ai.AiModelRouter
+import com.gymtracker.app.data.ai.AiTaskRole
 import com.gymtracker.app.data.cloud.CloudSyncManager
 import com.gymtracker.app.data.cloud.SupabaseAuthResult
 import com.gymtracker.app.data.db.BodyWeightDao
@@ -13,6 +15,7 @@ import com.gymtracker.app.data.health.HcAuditReport
 import com.gymtracker.app.data.health.HcOriginInfo
 import com.gymtracker.app.data.health.HcPermissionState
 import com.gymtracker.app.data.health.HealthDataSource
+import com.gymtracker.app.data.prefs.AiCoachMood
 import com.gymtracker.app.data.prefs.AppLanguage
 import com.gymtracker.app.data.prefs.AppThemeMode
 import com.gymtracker.app.data.prefs.UserPreferences
@@ -37,7 +40,9 @@ data class SettingsUiState(
     val isIgnoringBatteryOpt: Boolean = false,
     val scaleWeightRange: Pair<Double, Double> = 93.0 to 117.0,
     val isRunningHcAudit: Boolean = false,
-    val hcAuditReport: HcAuditReport? = null
+    val hcAuditReport: HcAuditReport? = null,
+    val isSyncingAiModels: Boolean = false,
+    val resolvedAiModels: Map<AiTaskRole, List<String>> = emptyMap()
 )
 
 @HiltViewModel
@@ -48,7 +53,8 @@ class SettingsViewModel @Inject constructor(
     private val cloudSyncManager: CloudSyncManager,
     private val bodyWeightDao: BodyWeightDao,
     private val scaleBleController: XiaomiScaleBleController,
-    private val reportPdfExporter: ReportPdfExporter
+    private val reportPdfExporter: ReportPdfExporter,
+    private val aiModelRouter: AiModelRouter
 ) : ViewModel() {
 
     private val hcState = MutableStateFlow<HcPermissionState?>(null)
@@ -58,12 +64,14 @@ class SettingsViewModel @Inject constructor(
     private val batteryOptOk = MutableStateFlow(scaleBleController.isIgnoringBatteryOptimizations())
     private val runningAudit = MutableStateFlow(false)
     private val auditReportFlow = MutableStateFlow<HcAuditReport?>(null)
+    private val syncingAiModels = MutableStateFlow(false)
 
     private data class ExtraSettingsFlags(
         val syncingCloud: Boolean,
         val batteryOptOk: Boolean,
         val runningAudit: Boolean,
-        val auditReport: HcAuditReport?
+        val auditReport: HcAuditReport?,
+        val syncingAiModels: Boolean
     )
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -74,10 +82,16 @@ class SettingsViewModel @Inject constructor(
         hcState,
         origins,
         statusMsg,
-        combine(syncingCloud, batteryOptOk, runningAudit, auditReportFlow) { s, b, ra, ar ->
-            ExtraSettingsFlags(s, b, ra, ar)
+        combine(syncingCloud, batteryOptOk, runningAudit, auditReportFlow, syncingAiModels) { s, b, ra, ar, aiS ->
+            ExtraSettingsFlags(s, b, ra, ar, aiS)
         }
     ) { (p, range), hc, orig, msg, flags ->
+        val discoveredList = p.aiDiscoveredModelsJson?.let { raw ->
+            runCatching { kotlinx.serialization.json.Json.decodeFromString<List<String>>(raw) }.getOrNull()
+        }.orEmpty()
+        val resolved = AiTaskRole.entries.associateWith { role ->
+            AiModelRouter.resolveChainForRole(role, discoveredList)
+        }
         SettingsUiState(
             prefs = p,
             hcPermState = hc,
@@ -87,7 +101,9 @@ class SettingsViewModel @Inject constructor(
             isIgnoringBatteryOpt = flags.batteryOptOk,
             scaleWeightRange = range,
             isRunningHcAudit = flags.runningAudit,
-            hcAuditReport = flags.auditReport
+            hcAuditReport = flags.auditReport,
+            isSyncingAiModels = flags.syncingAiModels,
+            resolvedAiModels = resolved
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsUiState())
 
@@ -123,17 +139,49 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { prefsRepo.setEmrBiometricLockEnabled(enabled) }
     }
 
-    fun saveGeminiConfig(apiKey: String, model: String) {
+    fun saveGeminiConfig(apiKey: String, model: String = UserPreferences.DEFAULT_GEMINI_MODEL) {
         viewModelScope.launch {
             prefsRepo.setGeminiApiKey(apiKey)
             prefsRepo.setGeminiModel(model)
-            statusMsg.value = if (apiKey.isBlank()) "Gemini API key cleared" else "Gemini AI Coach configured ✓"
+            if (apiKey.isBlank()) {
+                statusMsg.value = "Gemini API key cleared"
+            } else {
+                syncingAiModels.value = true
+                val synced = aiModelRouter.syncAvailableModels(apiKey)
+                syncingAiModels.value = false
+                statusMsg.value = synced.fold(
+                    onSuccess = { map -> "Gemini AI configured • ${map.values.flatten().distinct().size} models synced ✓" },
+                    onFailure = { "Gemini API key saved (model sync failed: ${it.message ?: "network"})" }
+                )
+            }
         }
+    }
+
+    fun syncGeminiModels() {
+        if (syncingAiModels.value) return
+        viewModelScope.launch {
+            syncingAiModels.value = true
+            val res = aiModelRouter.syncAvailableModels()
+            syncingAiModels.value = false
+            statusMsg.value = res.fold(
+                onSuccess = { map -> "Synced ${map.values.flatten().distinct().size} Gemini models ✓" },
+                onFailure = { err -> "Model sync failed: ${err.message ?: "error"}" }
+            )
+        }
+    }
+
+    fun setAiCoachMood(mood: AiCoachMood) {
+        viewModelScope.launch { prefsRepo.setAiCoachMood(mood) }
+    }
+
+    fun setAiAllowProfanityInRandom(allow: Boolean) {
+        viewModelScope.launch { prefsRepo.setAiAllowProfanityInRandom(allow) }
     }
 
     fun clearGeminiApiKey() {
         viewModelScope.launch {
             prefsRepo.setGeminiApiKey(null)
+            prefsRepo.setAiDiscoveredModelsJson(null)
             statusMsg.value = "Gemini API key cleared"
         }
     }

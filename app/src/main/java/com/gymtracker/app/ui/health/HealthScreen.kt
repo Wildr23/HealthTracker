@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -122,6 +124,7 @@ import com.gymtracker.app.data.db.LabMarkerEntity
 import com.gymtracker.app.data.db.LabReportEntity
 import com.gymtracker.app.data.db.LabReportWithMarkers
 import com.gymtracker.app.domain.BodyCompositionMetric
+import com.gymtracker.app.domain.GymReadinessDecision
 import com.gymtracker.app.domain.BodyMetricRange
 import com.gymtracker.app.domain.CheckupUrgency
 import com.gymtracker.app.domain.LabPanelCategory
@@ -144,6 +147,7 @@ import com.gymtracker.app.ui.components.BodyMapMode
 import com.gymtracker.app.ui.components.DailyHeartRateChart
 import com.gymtracker.app.ui.components.LabMarkerTrendChart
 import com.gymtracker.app.ui.components.VitalsTrendChart
+import com.gymtracker.app.ui.health.sleep.SleepStageProportionBar
 import com.gymtracker.app.ui.scale.ScaleBadgePill
 import com.gymtracker.app.ui.scale.ScaleCompositionDashboardCard
 import com.gymtracker.app.ui.scale.toDisplay
@@ -152,6 +156,7 @@ import com.gymtracker.app.ui.theme.CoralEnergy
 import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
+import com.gymtracker.app.ui.theme.LocalAppSemanticColors
 import com.gymtracker.app.ui.theme.ObsidianCard
 import com.gymtracker.app.ui.theme.TealAccent
 import kotlinx.coroutines.launch
@@ -164,14 +169,16 @@ import kotlin.math.roundToInt
 
 @Composable
 fun HealthScreen(
-    onOpenXiaomiScale: () -> Unit = {},
+    onOpenSleepDetail: (String?) -> Unit = {},
     sharedEmrPath: String? = null,
     onSharedEmrPathHandled: () -> Unit = {},
+    requestedTab: Int? = null,
+    onRequestedTabConsumed: () -> Unit = {},
+    syncTrigger: Int = 0,
     viewModel: HealthViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val isUk = isUkrainianLocale()
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var emrSubMode by rememberSaveable { mutableIntStateOf(0) }
@@ -179,10 +186,22 @@ fun HealthScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val savedMsg = stringResource(R.string.health_stats_saved)
     val copiedMsg = stringResource(R.string.health_checkup_copied)
-    val ohealthMissingMsg = stringResource(R.string.ohealth_not_installed)
     val briefCopiedMsg = stringResource(R.string.health_emr_brief_copied)
     val rxAddedMsg = stringResource(R.string.health_emr_rx_added_snackbar)
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null && requestedTab in 0..3) {
+            selectedTab = requestedTab
+            onRequestedTabConsumed()
+        }
+    }
+
+    LaunchedEffect(syncTrigger) {
+        if (syncTrigger > 0) {
+            viewModel.syncVitalsFromWatch()
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -273,17 +292,12 @@ fun HealthScreen(
             selectedTab == 0 -> VitalsReadinessTab(
                 state = state,
                 isUk = isUk,
-                onSyncVitals = viewModel::syncVitalsFromWatch,
                 onPermissionsGranted = viewModel::refreshHcPermissionsAndSync,
                 permissionsToRequest = viewModel::permissionsToRequest,
-                onOpenOHealth = {
-                    if (!openWatchCompanionApp(context, state.watchSourcePackage)) {
-                        scope.launch { snackbarHostState.showSnackbar(ohealthMissingMsg) }
-                    }
-                },
                 onSelectMetric = viewModel::selectVitalsMetric,
                 onSelectDays = viewModel::selectVitalsDays,
-                onOpenLabs = { selectedTab = 1 }
+                onOpenLabs = { selectedTab = 1 },
+                onOpenSleepDetail = onOpenSleepDetail
             )
             selectedTab == 1 -> LabsAndCheckupTab(
                 state = state,
@@ -341,7 +355,9 @@ fun HealthScreen(
                         onEvaluateDraftAlerts = viewModel::evaluateDraftAlerts,
                         onDismissOcrDraft = viewModel::dismissOcrDraft,
                         onSwitchDraftToLab = viewModel::switchPendingVisitDraftToLab,
-                        onEnhanceOcrWithGemini = viewModel::enhanceVisitDraftWithGeminiVision
+                        onEnhanceOcrWithGemini = viewModel::enhanceVisitDraftWithGeminiVision,
+                        onRunDeepMedicalAi = { viewModel.runDeepMedicalAnalysis(isUk) },
+                        onDismissDeepMedicalAi = viewModel::dismissDeepMedicalAnalysis
                     )
                 } else {
                     PainAndJournalTab(
@@ -357,7 +373,6 @@ fun HealthScreen(
             }
             else -> BodyHubTab(
                 state = state,
-                onOpenXiaomiScale = onOpenXiaomiScale,
                 onSelectMetric = viewModel::selectMetric,
                 onSelectRange = viewModel::selectRange,
                 onToggleOverlay = viewModel::toggleWeightOverlay,
@@ -382,13 +397,12 @@ private fun TabLabel(selected: Boolean, onClick: () -> Unit, label: String) {
 private fun VitalsReadinessTab(
     state: HealthUiState,
     isUk: Boolean,
-    onSyncVitals: () -> Unit,
     onPermissionsGranted: () -> Unit,
     permissionsToRequest: () -> Set<String>,
-    onOpenOHealth: () -> Unit,
     onSelectMetric: (VitalsMetric) -> Unit,
     onSelectDays: (Int) -> Unit,
-    onOpenLabs: () -> Unit
+    onOpenLabs: () -> Unit,
+    onOpenSleepDetail: (String?) -> Unit
 ) {
     val permLauncher = rememberLauncherForActivityResult(
         contract = PermissionController.createRequestPermissionResultContract()
@@ -401,12 +415,14 @@ private fun VitalsReadinessTab(
         ReadinessStatus.GOOD -> ElectricBlue
         ReadinessStatus.MODERATE -> GoldPr
         ReadinessStatus.LOW -> CoralEnergy
+        ReadinessStatus.UNAVAILABLE -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val statusText = when (readiness.status) {
         ReadinessStatus.PEAK -> stringResource(R.string.health_readiness_peak)
         ReadinessStatus.GOOD -> stringResource(R.string.health_readiness_good)
         ReadinessStatus.MODERATE -> stringResource(R.string.health_readiness_mod)
         ReadinessStatus.LOW -> stringResource(R.string.health_readiness_low)
+        ReadinessStatus.UNAVAILABLE -> stringResource(R.string.health_readiness_unavailable)
     }
 
     val filteredVitals = remember(state.vitals, state.selectedVitalsDays) {
@@ -427,6 +443,7 @@ private fun VitalsReadinessTab(
                     VitalsMetric.DAILY_HR -> null
                     VitalsMetric.RESTING_HR -> v.restingHr?.toDouble()
                     VitalsMetric.SPO2_PCT -> v.spo2Avg
+                    VitalsMetric.RESPIRATORY_RATE -> v.respiratoryRateAvg
                     VitalsMetric.WRIST_TEMP_C -> v.wristTempDeltaC
                 } ?: return@mapNotNull null
                 v.date to value
@@ -437,18 +454,21 @@ private fun VitalsReadinessTab(
         VitalsMetric.SLEEP_HOURS -> readiness.avgSleep7dMinutes?.let { it / 60.0 }
         VitalsMetric.DAILY_HR -> readiness.liveHrBaselineBpm
         VitalsMetric.RESTING_HR -> readiness.baselineRhr14d
+        VitalsMetric.RESPIRATORY_RATE -> readiness.baselineRespiratoryRate14d
         else -> null
     }
     val unitStr = when (state.selectedVitalsMetric) {
         VitalsMetric.SLEEP_HOURS -> "h"
         VitalsMetric.DAILY_HR, VitalsMetric.RESTING_HR -> "bpm"
         VitalsMetric.SPO2_PCT -> "%"
+        VitalsMetric.RESPIRATORY_RATE -> "br/m"
         VitalsMetric.WRIST_TEMP_C -> "°C"
     }
     val metricColor = when (state.selectedVitalsMetric) {
         VitalsMetric.SLEEP_HOURS -> ElectricBlue
         VitalsMetric.DAILY_HR, VitalsMetric.RESTING_HR -> CoralEnergy
         VitalsMetric.SPO2_PCT -> TealAccent
+        VitalsMetric.RESPIRATORY_RATE -> EmeraldRest
         VitalsMetric.WRIST_TEMP_C -> GoldPr
     }
 
@@ -475,7 +495,7 @@ private fun VitalsReadinessTab(
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.size(60.dp)) {
                             CircularProgressIndicator(
-                                progress = { (readiness.score0To100 / 100f).coerceIn(0f, 1f) },
+                                progress = { ((readiness.score0To100 ?: 0) / 100f).coerceIn(0f, 1f) },
                                 color = statusColor,
                                 trackColor = CardElevated,
                                 strokeWidth = 6.dp,
@@ -483,7 +503,7 @@ private fun VitalsReadinessTab(
                                 modifier = Modifier.fillMaxSize()
                             )
                             Text(
-                                text = "${readiness.score0To100}%",
+                                text = readiness.score0To100?.let { "$it%" } ?: "—",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = statusColor
@@ -502,33 +522,50 @@ private fun VitalsReadinessTab(
                             )
                             ScaleBadgePill(text = statusText, color = statusColor)
                         }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = ElectricBlue.copy(alpha = 0.14f),
-                            onClick = onOpenOHealth
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = null,
-                                    tint = ElectricBlue,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.action_open_ohealth),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = ElectricBlue,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            }
+                    }
+
+                    readiness.gymDecision?.let { decision ->
+                        val sem = LocalAppSemanticColors.current
+                        val (decColor, decLabelRes) = when (decision) {
+                            GymReadinessDecision.GREEN_PUSH -> sem.statusGood to R.string.readiness_decision_green
+                            GymReadinessDecision.AMBER_AUTOREGULATE -> sem.statusCaution to R.string.readiness_decision_amber
+                            GymReadinessDecision.RED_RECOVERY -> sem.statusAlert to R.string.readiness_decision_red
                         }
-                        IconButton(onClick = onSyncVitals) {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.action_refresh))
+                        val rationale = if (isUk) readiness.gymDecisionRationaleUk else readiness.gymDecisionRationaleEn
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = decColor.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(decColor)
+                                    )
+                                    Text(
+                                        text = stringResource(decLabelRes),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = decColor
+                                    )
+                                }
+                                if (!rationale.isNullOrBlank()) {
+                                    Text(
+                                        text = rationale,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -547,6 +584,83 @@ private fun VitalsReadinessTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // 1b. Sleep Architecture Preview Card
+        item {
+            val latestSleepRow = remember(state.vitals) {
+                state.vitals.lastOrNull { it.deletedAt == null && (it.sleepMinutes != null || it.sleepStagesJson != null) }
+            }
+            ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.health_sleep_preview_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(
+                            onClick = { onOpenSleepDetail(latestSleepRow?.date?.toString()) },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(stringResource(R.string.health_sleep_details_btn))
+                        }
+                    }
+                    if (latestSleepRow != null) {
+                        val mins = latestSleepRow.sleepMinutes ?: (
+                            (latestSleepRow.sleepDeepMinutes ?: 0) +
+                                (latestSleepRow.sleepLightMinutes ?: 0) +
+                                (latestSleepRow.sleepRemMinutes ?: 0)
+                            )
+                        val deep = latestSleepRow.sleepDeepMinutes ?: 0
+                        val light = latestSleepRow.sleepLightMinutes ?: mins
+                        val rem = latestSleepRow.sleepRemMinutes ?: 0
+                        val awake = latestSleepRow.sleepAwakeMinutes ?: 0
+                        val actTotal = (deep + light + rem).coerceAtLeast(1)
+                        val restPct = ((deep + rem) * 100.0 / actTotal).roundToInt()
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "${mins / 60}h ${mins % 60}m",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            latestSleepRow.sleepEfficiencyPct?.let { eff ->
+                                Text(
+                                    text = stringResource(R.string.sleep_efficiency_label, eff.roundToInt()),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (deep + rem > 0) {
+                                Text(
+                                    text = "Deep+REM $restPct%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        SleepStageProportionBar(
+                            deepMin = deep,
+                            lightMin = light,
+                            remMin = rem,
+                            awakeMin = awake
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.health_sleep_preview_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -659,7 +773,7 @@ private fun VitalsReadinessTab(
             }
         }
 
-        // 2. Vitals Trend Chart Card (Sleep / RHR / HRV / SpO2 / Skin Temp)
+        // 2. Vitals Trend Chart Card (Sleep / RHR / SpO2 / Resp. Rate / Skin Temp)
         item {
             ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -707,6 +821,7 @@ private fun VitalsReadinessTab(
                         val hcPerm = state.hcPermState
                         val missingSpecificPerm = hcPerm != null && when (state.selectedVitalsMetric) {
                             VitalsMetric.WRIST_TEMP_C -> !hcPerm.skinTempReadGranted && !hcPerm.bodyTempReadGranted
+                            VitalsMetric.RESPIRATORY_RATE -> !hcPerm.respiratoryRateReadGranted
                             else -> !hcPerm.coreReadGranted
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -787,11 +902,15 @@ private fun LabsAndCheckupTab(
     onDismissArchiveImport: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
-    var prepExpanded by remember { mutableStateOf(false) }
-    var showAddLabEditor by remember { mutableStateOf(false) }
-    var editingReport by remember { mutableStateOf<LabReportWithMarkers?>(null) }
-    var trendMarkerCode by remember { mutableStateOf<String?>(null) }
-    var pendingDeleteReportId by remember { mutableStateOf<Long?>(null) }
+    var prepExpanded by rememberSaveable { mutableStateOf(false) }
+    var showAddLabEditor by rememberSaveable { mutableStateOf(false) }
+    var editingReportId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var trendMarkerCode by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeleteReportId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val editingReport = remember(state.labReports, editingReportId) {
+        val id = editingReportId ?: return@remember null
+        state.labReports.firstOrNull { it.report.id == id }
+    }
 
     val scanLabPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onScanLabUri(uri)
@@ -918,7 +1037,7 @@ private fun LabsAndCheckupTab(
                         }
                         OutlinedButton(
                             onClick = {
-                                editingReport = null
+                                editingReportId = null
                                 showAddLabEditor = true
                             },
                             shape = RoundedCornerShape(16.dp)
@@ -983,7 +1102,7 @@ private fun LabsAndCheckupTab(
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { editingReport = rwm }) {
+                                IconButton(onClick = { editingReportId = rwm.report.id }) {
                                     Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.health_labs_edit_title))
                                 }
                                 IconButton(onClick = { pendingDeleteReportId = rwm.report.id }) {
@@ -1058,13 +1177,13 @@ private fun LabsAndCheckupTab(
             } else null,
             onDismiss = {
                 showAddLabEditor = false
-                editingReport = null
+                editingReportId = null
                 if (pendingLabDraft != null) onDismissLabDraft()
             },
             onSave = { report, markers ->
                 onSaveReport(report, markers)
                 showAddLabEditor = false
-                editingReport = null
+                editingReportId = null
                 if (pendingLabDraft != null) onDismissLabDraft()
             }
         )
@@ -1174,14 +1293,14 @@ private fun LabReportEditorDialog(
         }
     }
 
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     // -1 = Filled only tab, 0..4 = LabPanelCategory index
-    var selectedTabIdx by remember(seedKey) {
+    var selectedTabIdx by rememberSaveable(seedKey) {
         val hasPreFilled = (editingReport?.markers?.isNotEmpty() == true) || (ocrDraft?.markers?.isNotEmpty() == true)
         mutableIntStateOf(if (hasPreFilled) -1 else 0)
     }
-    var rawTextExpanded by remember { mutableStateOf(false) }
-    var showDiscardConfirm by remember { mutableStateOf(false) }
+    var rawTextExpanded by rememberSaveable { mutableStateOf(false) }
+    var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
 
     val attachPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -1579,7 +1698,7 @@ private fun PainAndJournalTab(
     onDeleteEvent: (Long) -> Unit
 ) {
     var painZoneDialog by remember { mutableStateOf<BodyZone?>(null) }
-    var showAddEventDialog by remember { mutableStateOf(false) }
+    var showAddEventDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1868,7 +1987,6 @@ private fun PainAndJournalTab(
 @Composable
 private fun BodyHubTab(
     state: HealthUiState,
-    onOpenXiaomiScale: () -> Unit,
     onSelectMetric: (BodyCompositionMetric) -> Unit,
     onSelectRange: (BodyMetricRange) -> Unit,
     onToggleOverlay: () -> Unit,
@@ -1904,7 +2022,6 @@ private fun BodyHubTab(
         if (subMode == 0) {
             BodyAnalyticsTab(
                 state = state,
-                onOpenXiaomiScale = onOpenXiaomiScale,
                 onSelectMetric = onSelectMetric,
                 onSelectRange = onSelectRange,
                 onToggleOverlay = onToggleOverlay,
@@ -2028,14 +2145,13 @@ private fun StatInputRow(
 @Composable
 private fun BodyAnalyticsTab(
     state: HealthUiState,
-    onOpenXiaomiScale: () -> Unit,
     onSelectMetric: (BodyCompositionMetric) -> Unit,
     onSelectRange: (BodyMetricRange) -> Unit,
     onToggleOverlay: () -> Unit,
     onAddWeight: (Double) -> Unit,
     onToggleOutlier: (com.gymtracker.app.data.db.BodyWeightEntity) -> Unit
 ) {
-    var showAddDialog by remember { mutableStateOf(false) }
+    var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var selectedPoint by remember(state.selectedMetric, state.selectedRange) {
         mutableStateOf<MetricDataPoint?>(null)
     }
@@ -2177,17 +2293,12 @@ private fun BodyAnalyticsTab(
                             )
                         }
                     } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(stringResource(R.string.body_need_more_points), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            OutlinedButton(onClick = onOpenXiaomiScale, shape = RoundedCornerShape(18.dp)) {
-                                Icon(Icons.Default.MonitorWeight, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.scale_action_weigh_in))
-                            }
-                        }
+                        Text(
+                            text = stringResource(R.string.body_need_more_points),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
                     }
                 }
             }
@@ -2291,6 +2402,7 @@ private fun vitalsMetricLabelRes(vm: VitalsMetric): Int = when (vm) {
     VitalsMetric.DAILY_HR -> R.string.health_vitals_daily_hr
     VitalsMetric.RESTING_HR -> R.string.health_vitals_rhr
     VitalsMetric.SPO2_PCT -> R.string.health_vitals_spo2
+    VitalsMetric.RESPIRATORY_RATE -> R.string.health_vitals_resp_rate
     VitalsMetric.WRIST_TEMP_C -> R.string.health_vitals_temp
 }
 

@@ -4,19 +4,24 @@ import com.gymtracker.app.data.db.BodyPainLogEntity
 import com.gymtracker.app.data.db.BodyWeightEntity
 import com.gymtracker.app.data.db.DailyVitalsEntity
 import com.gymtracker.app.data.db.ExerciseType
+import com.gymtracker.app.data.db.LabReportWithMarkers
 import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.OneRmFormula
 import com.gymtracker.app.data.db.SetType
-import com.gymtracker.app.data.db.SupplementCategory
 import com.gymtracker.app.data.db.SupplementLogEntity
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import com.gymtracker.app.data.db.WorkoutFull
 import com.gymtracker.app.data.scale.ScaleReadingSnapshot
+import com.gymtracker.app.domain.holistic.HolisticHealthSnapshot
+import com.gymtracker.app.domain.holistic.HolisticHealthSnapshotBuilder
+import com.gymtracker.app.domain.holistic.StackOptimizationItem
+import com.gymtracker.app.domain.holistic.SupplementLabGapEngine
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -80,6 +85,29 @@ data class CorrelationInsight(
     val detailMetricB: Double? = null
 )
 
+enum class HabitConnectionKind {
+    SLEEP_NADIR_VS_STRENGTH,
+    CAFFEINE_VS_HR_NADIR,
+    RHR_VS_WORKOUT_HR,
+    BODY_COMP_VS_STRENGTH
+}
+
+/**
+ * Human-readable cross-module comparison with honest small-sample guard (< 5 paired days).
+ */
+data class HabitConnectionComparison(
+    val kind: HabitConnectionKind,
+    val isUnlocked: Boolean,
+    val pairedSamplesCount: Int,
+    val requiredSamples: Int = 5,
+    val direction: CorrelationDirection = CorrelationDirection.NEUTRAL,
+    val primaryDeltaPercent: Double? = null,
+    val titleEn: String,
+    val titleUk: String,
+    val summaryEn: String,
+    val summaryUk: String
+)
+
 data class TrainingInsightsSnapshot(
     val periodDays: Int,
     val startDate: LocalDate,
@@ -93,17 +121,25 @@ data class TrainingInsightsSnapshot(
     val plateaus: List<ExerciseTrendInsight>,
     val regressing: List<ExerciseTrendInsight>,
     val correlations: List<CorrelationInsight>,
-    val activePainZones: List<BodyPainLogEntity>
+    val activePainZones: List<BodyPainLogEntity>,
+    val holisticSnapshot: HolisticHealthSnapshot? = null,
+    val stackOptimizations: List<StackOptimizationItem> = emptyList(),
+    val habitConnections: List<HabitConnectionComparison> = emptyList(),
+    val avgSleepHrNadirPct: Double? = null,
+    val latestSleepDebt3dMinutes: Int? = null,
+    val overallStackAdherencePct: Int? = null,
+    val outOfOptimumLabsCount: Int = 0
 )
 
 /**
- * Pure offline training analytics engine:
- * 1. Weekly/Monthly effective muscle sets vs evidence-based MEV / MAV / MRV landmarks
- * 2. Progression & >=3-session plateau detector using e1RM trends
- * 3. Cross-module correlations (Sleep/RHR <-> gym, Pre-workout/Caffeine <-> gym & sleep, Xiaomi LBM/Fat% <-> relative strength)
+ * Pure offline training & cross-module analytics engine backed by [HolisticHealthSnapshot]
+ * and [SupplementLabGapEngine].
+ *
  * Notice: strictly excludes HRV in compliance with app sensor policy.
  */
 object TrainingInsightsEngine {
+
+    const val MIN_PAIRED_SAMPLES_FOR_HABIT_LINK = 5
 
     private data class VolumeLandmark(
         val mev: Int,
@@ -125,6 +161,81 @@ object TrainingInsightsEngine {
         RecoveryMuscleGroup.FOREARMS to VolumeLandmark(0, 4, 10, 16)
     )
 
+    fun analyzeFromHolistic(
+        holistic: HolisticHealthSnapshot,
+        completedWorkouts: List<WorkoutFull> = emptyList(),
+        vitals: List<DailyVitalsEntity> = emptyList(),
+        scaleReadings: Map<LocalDate, ScaleReadingSnapshot> = emptyMap(),
+        bodyWeights: List<BodyWeightEntity> = emptyList(),
+        supplementLogs: List<SupplementLogEntity> = emptyList(),
+        supplementStack: List<SupplementWithSchedules> = holistic.rawStackForSafety,
+        activePainLogs: List<BodyPainLogEntity> = emptyList(),
+        now: Instant = Instant.now(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): TrainingInsightsSnapshot {
+        val gapItems = SupplementLabGapEngine.evaluate(holistic)
+        val validWorkouts = completedWorkouts
+            .filter { !it.workout.isInProgress && !it.workout.excludedFromStats && it.workout.deletedAt == null }
+            .sortedBy { it.workout.startedAt }
+        val trendWindowStart = now.minus(90L, ChronoUnit.DAYS)
+        val trendWorkouts = validWorkouts.filter { !it.workout.startedAt.isBefore(trendWindowStart) }
+        val cleanVitals = vitals.filter { it.deletedAt == null }
+
+        val correlations = computeCorrelations(
+            workouts = trendWorkouts,
+            vitals = cleanVitals,
+            scaleReadings = scaleReadings,
+            bodyWeights = bodyWeights.filter { it.deletedAt == null && !it.flaggedOutlier },
+            supplementLogs = supplementLogs.filter { it.deletedAt == null },
+            supplementStack = supplementStack,
+            zoneId = zoneId
+        )
+
+        val habitConnections = computeHabitConnections(
+            holistic = holistic,
+            workouts = trendWorkouts,
+            vitals = cleanVitals,
+            correlations = correlations,
+            zoneId = zoneId
+        )
+
+        val muscleVolumes = holistic.training.muscleVolumes.map { mv ->
+            MuscleVolumeInsight(
+                group = mv.group,
+                effectiveSets = mv.effectiveSets,
+                mev = mv.mev,
+                mavLow = mv.mavLow,
+                mavHigh = mv.mavHigh,
+                mrv = mv.mrv,
+                status = mv.rawStatus,
+                tonnageKg = mv.tonnageKg
+            )
+        }
+
+        return TrainingInsightsSnapshot(
+            periodDays = holistic.periodDays,
+            startDate = holistic.startDate,
+            endDate = holistic.endDate,
+            workoutCount = holistic.training.workoutCount,
+            totalTonnageKg = holistic.training.totalTonnageKg,
+            totalWorkSets = holistic.training.totalWorkSets,
+            avgDurationMin = holistic.training.avgDurationMin,
+            muscleVolumes = muscleVolumes,
+            progressing = holistic.training.progressing,
+            plateaus = holistic.training.plateaus,
+            regressing = holistic.training.regressing,
+            correlations = correlations,
+            activePainZones = activePainLogs.filter { it.deletedAt == null }.sortedByDescending { it.painLevel1To10 },
+            holisticSnapshot = holistic,
+            stackOptimizations = gapItems,
+            habitConnections = habitConnections,
+            avgSleepHrNadirPct = holistic.sleepVitals.avgSleepHrNadirPct,
+            latestSleepDebt3dMinutes = holistic.sleepVitals.sleepDebt3dMinutes,
+            overallStackAdherencePct = holistic.stack.overallAdherencePercent,
+            outOfOptimumLabsCount = holistic.labsMedical.outOfOptimumCount
+        )
+    }
+
     fun analyze(
         completedWorkouts: List<WorkoutFull>,
         vitals: List<DailyVitalsEntity> = emptyList(),
@@ -133,204 +244,169 @@ object TrainingInsightsEngine {
         supplementLogs: List<SupplementLogEntity> = emptyList(),
         supplementStack: List<SupplementWithSchedules> = emptyList(),
         activePainLogs: List<BodyPainLogEntity> = emptyList(),
+        labReports: List<LabReportWithMarkers> = emptyList(),
+        holisticSnapshot: HolisticHealthSnapshot? = null,
         periodDays: Int = 7,
         now: Instant = Instant.now(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): TrainingInsightsSnapshot {
-        val safeDays = periodDays.coerceIn(7, 90)
-        val endDate = LocalDate.now(zoneId)
-        val startDate = endDate.minusDays((safeDays - 1).toLong())
-        val periodStartInstant = startDate.atStartOfDay(zoneId).toInstant()
-
-        val validWorkouts = completedWorkouts
-            .filter { !it.workout.isInProgress && !it.workout.excludedFromStats && it.workout.deletedAt == null }
-            .sortedBy { it.workout.startedAt }
-
-        val periodWorkouts = validWorkouts.filter { !it.workout.startedAt.isBefore(periodStartInstant) && !it.workout.startedAt.isAfter(now) }
-
-        val scaleFactor = safeDays / 7.0
-        val effSetsMap = RecoveryMuscleGroup.entries.associateWith { 0.0 }.toMutableMap()
-        val tonnageMap = RecoveryMuscleGroup.entries.associateWith { 0.0 }.toMutableMap()
-
-        var totalTonnage = 0.0
-        var totalWorkSets = 0
-        var totalDurationMin = 0
-
-        for (wf in periodWorkouts) {
-            val durMin = wf.metrics?.durationSec?.div(60)
-                ?: wf.workout.endedAt?.let { Duration.between(wf.workout.startedAt, it).toMinutes().toInt() }
-                ?: 45
-            totalDurationMin += durMin.coerceAtLeast(1)
-
-            for (we in wf.exercises) {
-                val ex = we.exercise
-                if (ex.type == ExerciseType.CARDIO || ex.primaryMuscle == Muscle.CARDIO) continue
-                val countedSets = we.sets.filter {
-                    it.setType != SetType.WARMUP && WorkoutSetFilter.isCompletedForStats(wf.workout, it)
-                }
-                if (countedSets.isEmpty()) continue
-
-                val setCount = countedSets.size
-                totalWorkSets += setCount
-                val vol = countedSets.sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
-                totalTonnage += vol
-
-                ex.primaryMuscle.toRecoveryGroup()?.let { pg ->
-                    effSetsMap[pg] = (effSetsMap[pg] ?: 0.0) + setCount.toDouble()
-                    tonnageMap[pg] = (tonnageMap[pg] ?: 0.0) + vol
-                }
-                ex.secondaryMuscles
-                    .asSequence()
-                    .filter { it != ex.primaryMuscle && it != Muscle.CARDIO }
-                    .mapNotNull { it.toRecoveryGroup() }
-                    .distinct()
-                    .filter { it != ex.primaryMuscle.toRecoveryGroup() }
-                    .forEach { sg ->
-                        effSetsMap[sg] = (effSetsMap[sg] ?: 0.0) + setCount * 0.5
-                        tonnageMap[sg] = (tonnageMap[sg] ?: 0.0) + vol * 0.45
-                    }
-            }
-        }
-
-        val muscleVolumes = RecoveryMuscleGroup.entries.map { grp ->
-            val base = weeklyLandmarks[grp] ?: VolumeLandmark(4, 8, 14, 20)
-            val mev = (base.mev * scaleFactor).roundToInt()
-            val mavLow = (base.mavLow * scaleFactor).roundToInt().coerceAtLeast(mev)
-            val mavHigh = (base.mavHigh * scaleFactor).roundToInt().coerceAtLeast(mavLow + 1)
-            val mrv = (base.mrv * scaleFactor).roundToInt().coerceAtLeast(mavHigh + 1)
-            val eff = ((effSetsMap[grp] ?: 0.0) * 10.0).roundToInt() / 10.0
-
-            val status = when {
-                eff < mev -> VolumeZoneStatus.BELOW_MEV
-                eff <= mavHigh -> VolumeZoneStatus.OPTIMAL_MAV
-                eff <= mrv -> VolumeZoneStatus.APPROACHING_MRV
-                else -> VolumeZoneStatus.ABOVE_MRV
-            }
-            MuscleVolumeInsight(
-                group = grp,
-                effectiveSets = eff,
-                mev = mev,
-                mavLow = mavLow,
-                mavHigh = mavHigh,
-                mrv = mrv,
-                status = status,
-                tonnageKg = OneRmEngine.roundToTwoDecimals(tonnageMap[grp] ?: 0.0)
-            )
-        }.sortedWith(
-            compareByDescending<MuscleVolumeInsight> { it.effectiveSets > 0.0 }
-                .thenByDescending { it.effectiveSets }
-        )
-
-        val trendWindowStart = now.minus(90L, ChronoUnit.DAYS)
-        val trendWorkouts = validWorkouts.filter { !it.workout.startedAt.isBefore(trendWindowStart) }
-        val (progressing, plateaus, regressing) = detectExerciseTrends(trendWorkouts)
-
-        val correlations = computeCorrelations(
-            workouts = trendWorkouts,
-            vitals = vitals.filter { it.deletedAt == null },
+        val holistic = holisticSnapshot ?: HolisticHealthSnapshotBuilder.build(
+            completedWorkouts = completedWorkouts,
+            vitals = vitals,
             scaleReadings = scaleReadings,
-            bodyWeights = bodyWeights.filter { it.deletedAt == null && !it.flaggedOutlier },
-            supplementLogs = supplementLogs.filter { it.deletedAt == null },
+            bodyWeights = bodyWeights,
             supplementStack = supplementStack,
+            supplementLogs = supplementLogs,
+            labReports = labReports,
+            painLogs = activePainLogs,
+            periodDays = periodDays,
+            now = now,
             zoneId = zoneId
         )
-
-        return TrainingInsightsSnapshot(
-            periodDays = safeDays,
-            startDate = startDate,
-            endDate = endDate,
-            workoutCount = periodWorkouts.size,
-            totalTonnageKg = OneRmEngine.roundToTwoDecimals(totalTonnage),
-            totalWorkSets = totalWorkSets,
-            avgDurationMin = if (periodWorkouts.isEmpty()) 0 else (totalDurationMin.toDouble() / periodWorkouts.size).roundToInt(),
-            muscleVolumes = muscleVolumes,
-            progressing = progressing,
-            plateaus = plateaus,
-            regressing = regressing,
-            correlations = correlations,
-            activePainZones = activePainLogs.filter { it.deletedAt == null }.sortedByDescending { it.painLevel1To10 }
+        return analyzeFromHolistic(
+            holistic = holistic,
+            completedWorkouts = completedWorkouts,
+            vitals = vitals,
+            scaleReadings = scaleReadings,
+            bodyWeights = bodyWeights,
+            supplementLogs = supplementLogs,
+            supplementStack = supplementStack,
+            activePainLogs = activePainLogs,
+            now = now,
+            zoneId = zoneId
         )
     }
 
-    private fun detectExerciseTrends(
-        workouts: List<WorkoutFull>
-    ): Triple<List<ExerciseTrendInsight>, List<ExerciseTrendInsight>, List<ExerciseTrendInsight>> {
-        data class SessionE1rm(
-            val startedAt: Instant,
-            val e1rm: Double,
-            val nameEn: String,
-            val nameUk: String
-        )
+    private fun computeHabitConnections(
+        holistic: HolisticHealthSnapshot,
+        workouts: List<WorkoutFull>,
+        vitals: List<DailyVitalsEntity>,
+        correlations: List<CorrelationInsight>,
+        zoneId: ZoneId
+    ): List<HabitConnectionComparison> {
+        val list = mutableListOf<HabitConnectionComparison>()
+        val vitalsByDate = vitals.associateBy { it.date }
 
-        val byExId = mutableMapOf<Long, MutableList<SessionE1rm>>()
+        fun workoutTonnage(wf: WorkoutFull): Double {
+            val metricVol = wf.metrics?.volumeKg
+            if (metricVol != null && metricVol > 0.0) return metricVol
+            return wf.exercises.sumOf { we ->
+                if (we.exercise.type != ExerciseType.WEIGHTED) 0.0
+                else we.sets
+                    .filter { it.setType != SetType.WARMUP && WorkoutSetFilter.isCompletedForStats(wf.workout, it) }
+                    .sumOf { (it.weightKg ?: 0.0) * (it.reps ?: 0) }
+            }
+        }
+
+        // 1. Sleep / Overnight HR Nadir <-> Gym Strength (Tonnage & Workout HR)
+        val restedWorkouts = mutableListOf<WorkoutFull>()
+        val strainedWorkouts = mutableListOf<WorkoutFull>()
+        var pairedSleepWorkouts = 0
         for (wf in workouts) {
-            for (we in wf.exercises) {
-                val ex = we.exercise
-                if (ex.type == ExerciseType.CARDIO) continue
-                val best = we.sets
-                    .filter {
-                        it.setType != SetType.WARMUP &&
-                            WorkoutSetFilter.isCompletedForStats(wf.workout, it) &&
-                            (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS
-                    }
-                    .mapNotNull {
-                        val effW = EffectiveLoadCalculator.effectiveWeightKg(ex.type, it.weightKg, 105.0)
-                        if (effW <= 0.0) null else OneRmEngine.calculate(effW, it.reps!!, OneRmFormula.EPLEY, it.rpe)?.e1rmKg
-                    }
-                    .maxOrNull() ?: continue
-                byExId.getOrPut(ex.id) { mutableListOf() }.add(
-                    SessionE1rm(wf.workout.startedAt, best, ex.nameEn, ex.nameUk)
-                )
+            if (workoutTonnage(wf) <= 0.0) continue
+            val d = wf.workout.startedAt.atZone(zoneId).toLocalDate()
+            val v = vitalsByDate[d] ?: continue
+            val sleepMin = v.sleepMinutes
+            val nadirPct = v.sleepHrNadirPct
+            if (sleepMin == null && nadirPct == null) continue
+            pairedSleepWorkouts++
+            val isStrained = (sleepMin != null && sleepMin < 390) || (nadirPct != null && nadirPct > 0.72)
+            val isRested = (sleepMin == null || sleepMin >= 420) && (nadirPct == null || nadirPct <= 0.65)
+            when {
+                isStrained -> strainedWorkouts += wf
+                isRested -> restedWorkouts += wf
             }
         }
 
-        val progressing = mutableListOf<ExerciseTrendInsight>()
-        val plateaus = mutableListOf<ExerciseTrendInsight>()
-        val regressing = mutableListOf<ExerciseTrendInsight>()
-
-        for ((exId, rawSessions) in byExId) {
-            val sessions = rawSessions.sortedBy { it.startedAt }
-            if (sessions.size < 3) continue
-            val recent = sessions.takeLast(5)
-            val latest = recent.last()
-            val prevWindow = recent.dropLast(1)
-            val prevAvg = prevWindow.map { it.e1rm }.average().coerceAtLeast(1.0)
-            val prevPeak = prevWindow.maxOf { it.e1rm }
-            val deltaPct = ((latest.e1rm - prevAvg) / prevAvg) * 100.0
-            val roundedDelta = (deltaPct * 10.0).roundToInt() / 10.0
-
-            val last3 = recent.takeLast(3)
-            val spread3Pct = ((last3.maxOf { it.e1rm } - last3.minOf { it.e1rm }) / last3.minOf { it.e1rm }.coerceAtLeast(1.0)) * 100.0
-
-            val status = when {
-                latest.e1rm >= prevAvg * 1.02 && (latest.e1rm - prevAvg) >= 0.5 -> ProgressionStatus.PROGRESSING
-                latest.e1rm <= prevPeak * 0.965 && (prevPeak - latest.e1rm) >= 1.0 -> ProgressionStatus.REGRESSING
-                last3.size >= 3 && spread3Pct <= 3.0 && latest.e1rm <= last3.first().e1rm * 1.015 -> ProgressionStatus.PLATEAU
-                else -> null
-            } ?: continue
-
-            val item = ExerciseTrendInsight(
-                exerciseId = exId,
-                nameEn = latest.nameEn,
-                nameUk = latest.nameUk,
-                latestE1rmKg = OneRmEngine.roundToTwoDecimals(latest.e1rm),
-                previousAvgE1rmKg = OneRmEngine.roundToTwoDecimals(prevAvg),
-                deltaPercent = roundedDelta,
-                sessionsCount = sessions.size,
-                status = status
+        if (pairedSleepWorkouts >= MIN_PAIRED_SAMPLES_FOR_HABIT_LINK && restedWorkouts.size >= 2 && strainedWorkouts.size >= 2) {
+            val restedVol = restedWorkouts.map { workoutTonnage(it) }.average().coerceAtLeast(1.0)
+            val strainedVol = strainedWorkouts.map { workoutTonnage(it) }.average()
+            val pctChange = ((strainedVol - restedVol) / restedVol) * 100.0
+            val restedHr = restedWorkouts.mapNotNull { it.metrics?.avgHr?.toDouble() }.takeIf { it.isNotEmpty() }?.average()
+            val strainedHr = strainedWorkouts.mapNotNull { it.metrics?.avgHr?.toDouble() }.takeIf { it.isNotEmpty() }?.average()
+            val hrDelta = if (restedHr != null && strainedHr != null) (strainedHr - restedHr).roundToInt() else null
+            val hrPartEn = hrDelta?.let { " and avg workout HR shifts ${if (it >= 0) "+" else ""}$it bpm" }.orEmpty()
+            val hrPartUk = hrDelta?.let { ", а середній пульс змінюється на ${if (it >= 0) "+" else ""}$it bpm" }.orEmpty()
+            val pctStr = String.format(Locale.US, "%+.0f%%", pctChange)
+            list += HabitConnectionComparison(
+                kind = HabitConnectionKind.SLEEP_NADIR_VS_STRENGTH,
+                isUnlocked = true,
+                pairedSamplesCount = pairedSleepWorkouts,
+                direction = if (pctChange <= -3.0) CorrelationDirection.NEGATIVE else CorrelationDirection.NEUTRAL,
+                primaryDeltaPercent = (pctChange * 10.0).roundToInt() / 10.0,
+                titleEn = "Sleep & HR Nadir <-> Strength",
+                titleUk = "Сон і Нічний ЧСС ↔ Сила в залі",
+                summaryEn = "After <6.5h sleep or late HR nadir: session tonnage changes $pctStr$hrPartEn ($pairedSleepWorkouts paired days).",
+                summaryUk = "Після сну <6.5 год або пізнього мінімуму ЧСС: тоннаж змінюється на $pctStr$hrPartUk ($pairedSleepWorkouts спільних днів)."
             )
-            when (status) {
-                ProgressionStatus.PROGRESSING -> progressing += item
-                ProgressionStatus.PLATEAU -> plateaus += item
-                ProgressionStatus.REGRESSING -> regressing += item
-            }
+        } else {
+            val needed = (MIN_PAIRED_SAMPLES_FOR_HABIT_LINK - pairedSleepWorkouts).coerceAtLeast(1)
+            list += HabitConnectionComparison(
+                kind = HabitConnectionKind.SLEEP_NADIR_VS_STRENGTH,
+                isUnlocked = false,
+                pairedSamplesCount = pairedSleepWorkouts,
+                titleEn = "Sleep & HR Nadir <-> Strength",
+                titleUk = "Сон і Нічний ЧСС ↔ Сила в залі",
+                summaryEn = "Need $needed more synced sleep+workout night(s) to unlock Sleep <-> Strength comparison.",
+                summaryUk = "Потрібно ще $needed синхронізован. ніч(очей) зі сном і тренуванням для зв'язку Сон ↔ Сила."
+            )
         }
 
-        return Triple(
-            progressing.sortedByDescending { it.deltaPercent }.take(8),
-            plateaus.sortedByDescending { it.sessionsCount }.take(8),
-            regressing.sortedBy { it.deltaPercent }.take(6)
-        )
+        // 2. Late Caffeine (>50 mg at bedtime) <-> HR Nadir / Sleep Efficiency
+        val lateCount = holistic.stack.lateCaffeineNightsCount
+        val lateNadir = holistic.stack.avgLateCaffeineNadirPct
+        val cleanNadir = holistic.stack.avgCleanCaffeineNadirPct
+        val pairedCafNights = vitals.count { it.sleepHrNadirPct != null || it.sleepEfficiencyPct != null }
+        if (pairedCafNights >= MIN_PAIRED_SAMPLES_FOR_HABIT_LINK && lateCount >= 2 && lateNadir != null && cleanNadir != null) {
+            val shiftPctPoints = ((lateNadir - cleanNadir) * 100.0).roundToInt()
+            val approxMinDelay = ((lateNadir - cleanNadir) * 450.0).roundToInt()
+            val effDelta = if (holistic.stack.avgLateCaffeineEfficiencyPct != null && holistic.stack.avgCleanCaffeineEfficiencyPct != null) {
+                holistic.stack.avgLateCaffeineEfficiencyPct - holistic.stack.avgCleanCaffeineEfficiencyPct
+            } else null
+            val effPartEn = effDelta?.let { String.format(Locale.US, " • efficiency %+.1f%%", it) }.orEmpty()
+            val effPartUk = effDelta?.let { String.format(Locale.US, " • ефективність %+.1f%%", it) }.orEmpty()
+            list += HabitConnectionComparison(
+                kind = HabitConnectionKind.CAFFEINE_VS_HR_NADIR,
+                isUnlocked = true,
+                pairedSamplesCount = pairedCafNights,
+                direction = if (shiftPctPoints >= 5) CorrelationDirection.NEGATIVE else CorrelationDirection.NEUTRAL,
+                primaryDeltaPercent = shiftPctPoints.toDouble(),
+                titleEn = "Late Caffeine <-> Overnight HR Nadir",
+                titleUk = "Пізній Кофеїн ↔ Нічний Мінімум ЧСС",
+                summaryEn = "Late caffeine (>50 mg at bed, $lateCount nights) -> HR nadir shifts ${if (approxMinDelay >= 0) "+" else ""}$approxMinDelay min$effPartEn.",
+                summaryUk = "Пізній кофеїн (>50 мг перед сном, $lateCount ноч.) -> мінімум ЧСС зміщується на ${if (approxMinDelay >= 0) "+" else ""}$approxMinDelay хв$effPartUk."
+            )
+        } else if (lateCount > 0 || holistic.stack.items.any { it.tag == IngredientTag.PRE_WORKOUT_CAFFEINE || it.tag == IngredientTag.CAFFEINE }) {
+            val needed = (MIN_PAIRED_SAMPLES_FOR_HABIT_LINK - pairedCafNights).coerceAtLeast(1)
+            list += HabitConnectionComparison(
+                kind = HabitConnectionKind.CAFFEINE_VS_HR_NADIR,
+                isUnlocked = false,
+                pairedSamplesCount = pairedCafNights,
+                titleEn = "Late Caffeine <-> Overnight HR Nadir",
+                titleUk = "Пізній Кофеїн ↔ Нічний Мінімум ЧСС",
+                summaryEn = "Need $needed more synced sleep night(s) with caffeine logs to measure HR nadir impact.",
+                summaryUk = "Потрібно ще $needed ноч. із даними сну та кофеїну, щоб виміряти вплив на нічний ЧСС."
+            )
+        }
+
+        // 3. Body Comp (Xiaomi LBM) <-> Relative Strength
+        correlations.firstOrNull { it.kind == CorrelationKind.BODY_COMP_VS_STRENGTH }?.let { bc ->
+            val pctStr = bc.primaryDeltaPercent?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "—"
+            val massStr = bc.secondaryDeltaValue?.let { String.format(Locale.US, "%+.1f", it) } ?: "—"
+            list += HabitConnectionComparison(
+                kind = HabitConnectionKind.BODY_COMP_VS_STRENGTH,
+                isUnlocked = true,
+                pairedSamplesCount = bc.sampleCountB,
+                direction = bc.direction,
+                primaryDeltaPercent = bc.primaryDeltaPercent,
+                titleEn = "Body Composition <-> Relative Strength",
+                titleUk = "Склад Тіла (LBM) ↔ Відносна Сила",
+                summaryEn = "Relative strength $pctStr alongside $massStr kg lean/body mass shift across ${bc.sampleCountA} tracked lift(s).",
+                summaryUk = "Відносна сила $pctStr на фоні зміни маси/LBM $massStr кг по ${bc.sampleCountA} вправах."
+            )
+        }
+
+        return list
     }
 
     private fun computeCorrelations(

@@ -62,6 +62,8 @@ import com.gymtracker.app.ui.theme.DeepMuscleBlue
 import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
+import com.gymtracker.app.ui.theme.LocalAppSemanticColors
+import com.gymtracker.app.ui.theme.MuscleInactive
 import com.gymtracker.app.ui.theme.MuscleOutline
 import kotlin.math.roundToInt
 
@@ -221,26 +223,43 @@ fun computeRoutineDayMuscleBreakdown(
     return intensity to breakdown
 }
 
-private val FocusInactiveFill = Color(0xFF343A45)
-private val RecoveryFreshFill = Color(0xFF6B7280)
-private val RecoveryLightBlue = Color(0xFF38BDF8)
-private val RecoveryAmber = Color(0xFFF59E0B)
-private val RecoveryInjuredRed = Color(0xFFEF4444)
-private val BodySilhouetteFill = Color(0xFF1E222A)
+private data class BodyMapPalette(
+    val focusInactiveFill: Color,
+    val recoveryFreshFill: Color,
+    val recoveryLightBlue: Color,
+    val recoveryAmber: Color,
+    val recoveryInjuredRed: Color,
+    val silhouetteFill: Color
+)
+
+@Composable
+private fun rememberBodyMapPalette(): BodyMapPalette {
+    val semantic = LocalAppSemanticColors.current
+    val onVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    return BodyMapPalette(
+        focusInactiveFill = MuscleInactive,
+        recoveryFreshFill = onVariant.copy(alpha = 0.72f),
+        recoveryLightBlue = semantic.sleepLight,
+        recoveryAmber = semantic.statusCaution,
+        recoveryInjuredRed = semantic.statusAlert,
+        silhouetteFill = semantic.cardElevated
+    )
+}
 
 private fun resolveMuscleColor(
     muscles: Array<out Muscle>,
     muscleIntensity: Map<Muscle, Float>,
     mode: BodyMapMode,
-    injuredMuscles: Set<Muscle>
+    injuredMuscles: Set<Muscle>,
+    palette: BodyMapPalette
 ): Color {
     if (mode == BodyMapMode.RECOVERY) {
-        if (muscles.any { it in injuredMuscles }) return RecoveryInjuredRed
+        if (muscles.any { it in injuredMuscles }) return palette.recoveryInjuredRed
         val maxFatigue = muscles.maxOfOrNull { muscleIntensity[it] ?: 0f } ?: 0f
         return when {
-            maxFatigue < 0.06f -> RecoveryFreshFill
-            maxFatigue < 0.35f -> RecoveryLightBlue
-            maxFatigue < 0.65f -> RecoveryAmber
+            maxFatigue < 0.06f -> palette.recoveryFreshFill
+            maxFatigue < 0.35f -> palette.recoveryLightBlue
+            maxFatigue < 0.65f -> palette.recoveryAmber
             else -> CoralEnergy
         }
     }
@@ -248,16 +267,16 @@ private fun resolveMuscleColor(
         val maxPain = muscles.maxOfOrNull { muscleIntensity[it] ?: 0f } ?: 0f
         return when {
             maxPain >= 0.70f -> CoralEnergy
-            maxPain >= 0.40f -> RecoveryAmber
+            maxPain >= 0.40f -> palette.recoveryAmber
             maxPain > 0.05f -> GoldPr
-            else -> FocusInactiveFill
+            else -> palette.focusInactiveFill
         }
     }
     val maxI = muscles.maxOfOrNull { muscleIntensity[it] ?: 0f } ?: 0f
     return when {
         maxI >= 0.65f -> ElectricBlue
         maxI >= 0.15f -> DeepMuscleBlue
-        else -> FocusInactiveFill
+        else -> palette.focusInactiveFill
     }
 }
 
@@ -269,6 +288,7 @@ fun BodyMapCanvas(
     injuredMuscles: Set<Muscle> = emptySet(),
     modifier: Modifier = Modifier
 ) {
+    val palette = rememberBodyMapPalette()
     Canvas(modifier = modifier) {
         val virtualW = if (showBack) 215f else 100f
         val virtualH = 190f
@@ -277,11 +297,11 @@ fun BodyMapCanvas(
         val yOffset = (size.height - virtualH * scale) / 2f
 
         fun colorFor(vararg muscles: Muscle): Color =
-            resolveMuscleColor(muscles, muscleIntensity, mode, injuredMuscles)
+            resolveMuscleColor(muscles, muscleIntensity, mode, injuredMuscles, palette)
 
-        drawFrontSilhouette(xOffset, yOffset, scale, ::colorFor)
+        drawFrontSilhouette(xOffset, yOffset, scale, palette.silhouetteFill, ::colorFor)
         if (showBack) {
-            drawBackSilhouette(xOffset + 115f * scale, yOffset, scale, ::colorFor)
+            drawBackSilhouette(xOffset + 115f * scale, yOffset, scale, palette.silhouetteFill, ::colorFor)
         }
     }
 }
@@ -291,6 +311,7 @@ fun MiniBodyMap(
     muscleIntensity: Map<Muscle, Float>,
     modifier: Modifier = Modifier
 ) {
+    val palette = rememberBodyMapPalette()
     val dominantBack = listOf(
         Muscle.BACK, Muscle.LATS, Muscle.LOWER_BACK, Muscle.REAR_DELTS, Muscle.TRICEPS, Muscle.GLUTES, Muscle.HAMSTRINGS
     ).any { (muscleIntensity[it] ?: 0f) >= 0.65f }
@@ -301,7 +322,7 @@ fun MiniBodyMap(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(CardElevated)
+            .background(palette.silhouetteFill)
             .padding(4.dp)
     ) {
         if (dominantBack && !hasFrontPrimary) {
@@ -309,8 +330,8 @@ fun MiniBodyMap(
                 val scale = minOf(size.width / 100f, size.height / 190f)
                 val xo = (size.width - 100f * scale) / 2f
                 val yo = (size.height - 190f * scale) / 2f
-                drawBackSilhouette(xo, yo, scale) { ms ->
-                    resolveMuscleColor(ms, muscleIntensity, BodyMapMode.FOCUS, emptySet())
+                drawBackSilhouette(xo, yo, scale, palette.silhouetteFill) { ms ->
+                    resolveMuscleColor(ms, muscleIntensity, BodyMapMode.FOCUS, emptySet(), palette)
                 }
             }
         } else {
@@ -347,24 +368,25 @@ fun MuscleCategoryCircle(
             contentAlignment = Alignment.Center
         ) {
             if (category == MuscleCategoryGroup.CARDIO) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val s = minOf(size.width, size.height) / 100f
-                    val xo = (size.width - 100f * s) / 2f
-                    val yo = (size.height - 100f * s) / 2f
-                    val cx = xo + 50f * s
-                    val cy = yo + 52f * s
+                    val palette = rememberBodyMapPalette()
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val s = minOf(size.width, size.height) / 100f
+                        val xo = (size.width - 100f * s) / 2f
+                        val yo = (size.height - 100f * s) / 2f
+                        val cx = xo + 50f * s
+                        val cy = yo + 52f * s
 
-                    // Stylized subtle upper torso backdrop inside circle
-                    val torso = Path().apply {
-                        moveTo(xo + 14f * s, yo + 98f * s)
-                        cubicTo(xo + 15f * s, yo + 55f * s, xo + 19f * s, yo + 34f * s, xo + 37f * s, yo + 26f * s)
-                        lineTo(xo + 41f * s, yo + 10f * s)
-                        lineTo(xo + 59f * s, yo + 10f * s)
-                        lineTo(xo + 63f * s, yo + 26f * s)
-                        cubicTo(xo + 81f * s, yo + 34f * s, xo + 85f * s, yo + 55f * s, xo + 86f * s, yo + 98f * s)
-                        close()
-                    }
-                    drawPath(torso, BodySilhouetteFill)
+                        // Stylized subtle upper torso backdrop inside circle
+                        val torso = Path().apply {
+                            moveTo(xo + 14f * s, yo + 98f * s)
+                            cubicTo(xo + 15f * s, yo + 55f * s, xo + 19f * s, yo + 34f * s, xo + 37f * s, yo + 26f * s)
+                            lineTo(xo + 41f * s, yo + 10f * s)
+                            lineTo(xo + 59f * s, yo + 10f * s)
+                            lineTo(xo + 63f * s, yo + 26f * s)
+                            cubicTo(xo + 81f * s, yo + 34f * s, xo + 85f * s, yo + 55f * s, xo + 86f * s, yo + 98f * s)
+                            close()
+                        }
+                        drawPath(torso, palette.silhouetteFill)
 
                     val leftLung = Path().apply {
                         moveTo(cx - 4f * s, cy - 19f * s)
@@ -403,18 +425,19 @@ fun MuscleCategoryCircle(
                     )
                 }
             } else {
+                val palette = rememberBodyMapPalette()
                 val showBoth = category == MuscleCategoryGroup.ALL
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     fun c(vararg ms: Muscle): Color {
                         val hit = ms.any { it in intensity }
-                        return if (hit) ElectricBlue else FocusInactiveFill
+                        return if (hit) ElectricBlue else palette.focusInactiveFill
                     }
                     if (showBoth) {
                         val s = minOf(size.width * 0.88f / 215f, size.height * 0.88f / 190f)
                         val xo = (size.width - 215f * s) / 2f
                         val yo = (size.height - 190f * s) / 2f
-                        drawFrontSilhouette(xo, yo, s, ::c)
-                        drawBackSilhouette(xo + 115f * s, yo, s, ::c)
+                        drawFrontSilhouette(xo, yo, s, palette.silhouetteFill, ::c)
+                        drawBackSilhouette(xo + 115f * s, yo, s, palette.silhouetteFill, ::c)
                     } else {
                         // Zoomed close-up matching Jefit's 3x4 muscle circle framing
                         val (virtualSpanW, focusY, isBack) = when (category.focusView) {
@@ -433,8 +456,8 @@ fun MuscleCategoryCircle(
                         val s = size.width / virtualSpanW
                         val xo = (size.width - 100f * s) / 2f
                         val yo = (size.height / 2f) - focusY * s
-                        if (isBack) drawBackSilhouette(xo, yo, s, ::c)
-                        else drawFrontSilhouette(xo, yo, s, ::c)
+                        if (isBack) drawBackSilhouette(xo, yo, s, palette.silhouetteFill, ::c)
+                        else drawFrontSilhouette(xo, yo, s, palette.silhouetteFill, ::c)
                     }
                 }
             }
@@ -628,11 +651,12 @@ private fun DrawScope.drawSymmetricMuscle(
 private fun DrawScope.drawHumanBaseSilhouette(
     xo: Float,
     yo: Float,
-    s: Float
+    s: Float,
+    silhouetteFill: Color
 ) {
     val p = PathPts(xo, yo, s)
     // Head + jaw
-    drawOval(BodySilhouetteFill, topLeft = Offset(p.x(41.5f), p.y(4f)), size = Size(17f * s, 20f * s))
+    drawOval(silhouetteFill, topLeft = Offset(p.x(41.5f), p.y(4f)), size = Size(17f * s, 20f * s))
 
     // Smooth torso, arms, hands, legs & feet silhouette
     fun drawHalf(mirrorX: Boolean) {
@@ -666,7 +690,7 @@ private fun DrawScope.drawHumanBaseSilhouette(
             lineTo(mx(50f), fy(89f))
             close()
         }
-        drawPath(half, BodySilhouetteFill)
+        drawPath(half, silhouetteFill)
     }
     drawHalf(false)
     drawHalf(true)
@@ -676,9 +700,10 @@ private fun DrawScope.drawFrontSilhouette(
     xo: Float,
     yo: Float,
     s: Float,
+    silhouetteFill: Color,
     colorFor: (Array<out Muscle>) -> Color
 ) {
-    drawHumanBaseSilhouette(xo, yo, s)
+    drawHumanBaseSilhouette(xo, yo, s, silhouetteFill)
 
     // Neck traps flare
     val traps = colorFor(arrayOf(Muscle.TRAPS))
@@ -792,9 +817,10 @@ private fun DrawScope.drawBackSilhouette(
     xo: Float,
     yo: Float,
     s: Float,
+    silhouetteFill: Color,
     colorFor: (Array<out Muscle>) -> Color
 ) {
-    drawHumanBaseSilhouette(xo, yo, s)
+    drawHumanBaseSilhouette(xo, yo, s, silhouetteFill)
 
     // Trapezium diamond
     val traps = colorFor(arrayOf(Muscle.TRAPS))

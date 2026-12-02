@@ -35,6 +35,7 @@ import com.gymtracker.app.domain.CaffeineSleepStatus
 import com.gymtracker.app.domain.MuscleRecoveryEngine
 import com.gymtracker.app.domain.RecoveryMuscleGroup
 import com.gymtracker.app.ui.navigation.Routes
+import com.gymtracker.app.ui.widget.WidgetColors
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -51,6 +52,7 @@ private data class ReadinessWidgetData(
     val stepsLabel: String,
     val sleepValue: String,
     val sleepLabel: String,
+    val sleepDateIso: String?,
     val recoveryValue: String,
     val recoveryLabel: String,
     val caffeineValue: String,
@@ -66,15 +68,19 @@ class ReadinessWatchWidget : GlanceAppWidget() {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_OPEN_ROUTE, Routes.TODAY)
         }
+        val openSleepIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_ROUTE, Routes.sleepDetail(data.sleepDateIso))
+        }
 
         provideContent {
-            val bg = Color(0xFF16181D)
-            val tileBg = Color(0xFF20242D)
-            val blue = Color(0xFF2F7CF6)
-            val green = Color(0xFF33B870)
-            val gold = Color(0xFFF5B301)
-            val textPrimary = Color(0xFFF3F5F8)
-            val textMuted = Color(0xFF9AA3B2)
+            val bg = WidgetColors.background
+            val tileBg = WidgetColors.tileSurface
+            val blue = WidgetColors.accentBlue
+            val green = WidgetColors.statusGood
+            val gold = WidgetColors.statusCaution
+            val textPrimary = WidgetColors.textPrimary
+            val textMuted = WidgetColors.textMuted
 
             Column(
                 modifier = GlanceModifier
@@ -99,7 +105,8 @@ class ReadinessWatchWidget : GlanceAppWidget() {
                             .defaultWeight()
                             .background(tileBg)
                             .cornerRadius(10.dp)
-                            .padding(8.dp),
+                            .padding(8.dp)
+                            .clickable(actionStartActivity(openSleepIntent)),
                         horizontalAlignment = Alignment.Start
                     ) {
                         Text(
@@ -117,7 +124,8 @@ class ReadinessWatchWidget : GlanceAppWidget() {
                             .defaultWeight()
                             .background(tileBg)
                             .cornerRadius(10.dp)
-                            .padding(8.dp),
+                            .padding(8.dp)
+                            .clickable(actionStartActivity(openSleepIntent)),
                         horizontalAlignment = Alignment.Start
                     ) {
                         Text(
@@ -137,7 +145,8 @@ class ReadinessWatchWidget : GlanceAppWidget() {
                             .defaultWeight()
                             .background(tileBg)
                             .cornerRadius(10.dp)
-                            .padding(8.dp),
+                            .padding(8.dp)
+                            .clickable(actionStartActivity(openSleepIntent)),
                         horizontalAlignment = Alignment.Start
                     ) {
                         Text(
@@ -155,7 +164,8 @@ class ReadinessWatchWidget : GlanceAppWidget() {
                             .defaultWeight()
                             .background(tileBg)
                             .cornerRadius(10.dp)
-                            .padding(8.dp),
+                            .padding(8.dp)
+                            .clickable(actionStartActivity(openSleepIntent)),
                         horizontalAlignment = Alignment.Start
                     ) {
                         Text(
@@ -194,13 +204,22 @@ class ReadinessWatchWidget : GlanceAppWidget() {
             val d = runCatching { LocalDate.parse(iso) }.getOrNull() ?: today
             grp to d
         }.toMap()
+        val todayActSleep = todayV?.let {
+            (it.sleepDeepMinutes ?: 0) + (it.sleepLightMinutes ?: 0) + (it.sleepRemMinutes ?: 0)
+        } ?: 0
+        val todayRestPct = if (todayActSleep > 0 && todayV?.sleepDeepMinutes != null && todayV.sleepRemMinutes != null) {
+            (todayV.sleepDeepMinutes + todayV.sleepRemMinutes) * 100.0 / todayActSleep
+        } else null
         val rec = MuscleRecoveryEngine.computeRecoveryState(
             completedWorkouts = completed,
             now = now,
             injuredMuscles = injuredMap,
             sleepMinutesLastNight = todayV?.sleepMinutes,
             formula = prefs.preferredFormula,
-            bodyweightKg = prefs.defaultBodyWeightKg
+            bodyweightKg = prefs.defaultBodyWeightKg,
+            sleepEfficiencyPct = todayV?.sleepEfficiencyPct,
+            restorativeSharePct = todayRestPct,
+            spo2Odi3 = todayV?.spo2Odi3
         )
 
         val logs = db.supplementDao().observeLogsSince(now.minusSeconds(36L * 3600L)).first()
@@ -223,13 +242,20 @@ class ReadinessWatchWidget : GlanceAppWidget() {
         val sleepStr = todayV?.sleepMinutes?.let {
             String.format(Locale.US, "%.1fh", it / 60.0)
         } ?: "—"
+        val sleepSub = todayV?.sleepEfficiencyPct?.let { eff ->
+            val deepPart = if (todayActSleep > 0 && todayV.sleepDeepMinutes != null) {
+                " • D ${(todayV.sleepDeepMinutes * 100.0 / todayActSleep).roundToInt()}%"
+            } else ""
+            "${context.getString(R.string.today_sleep)} • ${eff.roundToInt()}%$deepPart"
+        } ?: context.getString(R.string.today_sleep)
 
         return ReadinessWidgetData(
             title = context.getString(R.string.widget_readiness_title),
             stepsValue = todayV?.steps?.toString() ?: "—",
             stepsLabel = context.getString(R.string.today_steps),
             sleepValue = sleepStr,
-            sleepLabel = context.getString(R.string.today_sleep),
+            sleepLabel = sleepSub,
+            sleepDateIso = todayV?.date?.toString(),
             recoveryValue = "${rec.overallReadinessPercent}%",
             recoveryLabel = context.getString(R.string.insights_kpi_readiness),
             caffeineValue = "${caf.projectedMgAtBedtime.roundToInt()} mg",

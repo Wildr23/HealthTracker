@@ -77,8 +77,8 @@ data class HealthUiState(
     val dailyHrByDate: Map<LocalDate, DailyHrCacheEntry> = emptyMap(),
     val hrMax: Int = 185,
     val readiness: DailyReadinessSnapshot = DailyReadinessSnapshot(
-        score0To100 = 80,
-        status = ReadinessStatus.GOOD,
+        score0To100 = null,
+        status = ReadinessStatus.UNAVAILABLE,
         latestSleepMinutes = null,
         avgSleep7dMinutes = null,
         latestRhr = null,
@@ -118,6 +118,10 @@ data class HealthUiState(
     val pendingOcrRouteTab: Int? = null,
     val labImportMessage: String? = null,
     val rxAddedBannerVisible: Boolean = false,
+    val isRunningDeepMedicalAi: Boolean = false,
+    val deepMedicalAnalysisMarkdown: String? = null,
+    val deepMedicalAnalysisModel: String? = null,
+    val deepMedicalAnalysisError: String? = null,
     val bodyWeights: List<BodyWeightEntity> = emptyList(),
     val latestStats: BodyWeightEntity? = null,
     val heightCm: Int = 182,
@@ -181,6 +185,7 @@ class HealthViewModel @Inject constructor(
     private val pendingOcrRouteTabFlow = MutableStateFlow<Int?>(null)
     private val labImportMsgFlow = MutableStateFlow<String?>(null)
     private val rxAddedFlag = MutableStateFlow(false)
+    private val deepMedicalAiFlow = MutableStateFlow(DeepMedicalAiBundle())
 
     private val labOcrFlow = combine(
         pendingLabDraftFlow,
@@ -197,9 +202,11 @@ class HealthViewModel @Inject constructor(
         pendingOcrDraftFlow,
         pendingOcrPathFlow,
         pendingOcrErrFlow,
-        combine(rxAddedFlag, labOcrFlow, emrUnlockedFlow) { added, labOcr, unlocked -> Triple(added, labOcr, unlocked) }
-    ) { scanning, draft, path, err, (added, labOcr, unlocked) ->
-        OcrUiBundle(scanning, draft, path, err, added, labOcr, unlocked)
+        combine(rxAddedFlag, labOcrFlow, emrUnlockedFlow, deepMedicalAiFlow) { added, labOcr, unlocked, deepAi ->
+            OcrExtraQuad(added, labOcr, unlocked, deepAi)
+        }
+    ) { scanning, draft, path, err, quad ->
+        OcrUiBundle(scanning, draft, path, err, quad.added, quad.labOcr, quad.unlocked, quad.deepAi)
     }
 
     private val vitalsLiveHrFlow = combine(
@@ -362,6 +369,10 @@ class HealthViewModel @Inject constructor(
             pendingOcrRouteTab = hp.ocr.labOcr.routeTab,
             labImportMessage = hp.ocr.labOcr.importMsg,
             rxAddedBannerVisible = hp.ocr.rxAdded,
+            isRunningDeepMedicalAi = hp.ocr.deepMedicalAi.isRunning,
+            deepMedicalAnalysisMarkdown = hp.ocr.deepMedicalAi.markdown,
+            deepMedicalAnalysisModel = hp.ocr.deepMedicalAi.modelUsed,
+            deepMedicalAnalysisError = hp.ocr.deepMedicalAi.error,
             bodyWeights = list,
             latestStats = valid,
             heightCm = prefs.heightCm,
@@ -666,7 +677,7 @@ class HealthViewModel @Inject constructor(
         viewModelScope.launch {
             ocrScanning.value = true
             pendingOcrErrFlow.value = null
-            aiCoachRepository.extractTextWithGeminiVision(path)
+            aiCoachRepository.extractTextWithGeminiVision(path, useFlagship = true)
                 .onSuccess { visionText ->
                     pendingLabDraftFlow.value = LabDocumentTextParser.parseSingleReport(visionText)
                 }
@@ -682,7 +693,7 @@ class HealthViewModel @Inject constructor(
         viewModelScope.launch {
             ocrScanning.value = true
             pendingOcrErrFlow.value = null
-            aiCoachRepository.extractTextWithGeminiVision(path)
+            aiCoachRepository.extractTextWithGeminiVision(path, useFlagship = true)
                 .onSuccess { visionText ->
                     pendingOcrDraftFlow.value = PrescriptionTextParser.parse(visionText)
                 }
@@ -936,6 +947,45 @@ class HealthViewModel @Inject constructor(
         val importMsg: String?
     )
 
+    fun runDeepMedicalAnalysis(isUk: Boolean) {
+        if (deepMedicalAiFlow.value.isRunning) return
+        viewModelScope.launch {
+            deepMedicalAiFlow.value = DeepMedicalAiBundle(isRunning = true)
+            aiCoachRepository.generateDeepMedicalAnalysis(isUk)
+                .onSuccess { res ->
+                    deepMedicalAiFlow.value = DeepMedicalAiBundle(
+                        isRunning = false,
+                        markdown = res.markdown,
+                        modelUsed = res.modelUsed
+                    )
+                }
+                .onFailure { err ->
+                    deepMedicalAiFlow.value = DeepMedicalAiBundle(
+                        isRunning = false,
+                        error = err.message ?: "Medical AI error"
+                    )
+                }
+        }
+    }
+
+    fun dismissDeepMedicalAnalysis() {
+        deepMedicalAiFlow.value = DeepMedicalAiBundle()
+    }
+
+    private data class DeepMedicalAiBundle(
+        val isRunning: Boolean = false,
+        val markdown: String? = null,
+        val modelUsed: String? = null,
+        val error: String? = null
+    )
+
+    private data class OcrExtraQuad(
+        val added: Boolean,
+        val labOcr: LabOcrBundle,
+        val unlocked: Boolean,
+        val deepAi: DeepMedicalAiBundle
+    )
+
     private data class OcrUiBundle(
         val scanning: Boolean,
         val draft: ParsedVisitDraft?,
@@ -943,7 +993,8 @@ class HealthViewModel @Inject constructor(
         val error: String?,
         val rxAdded: Boolean,
         val labOcr: LabOcrBundle,
-        val emrUnlocked: Boolean
+        val emrUnlocked: Boolean,
+        val deepMedicalAi: DeepMedicalAiBundle
     )
 
     private data class HealthPlusBundle(

@@ -107,7 +107,17 @@ data class AppSemanticColors(
     val hairlineBorder: Color,
     val tooltipBg: Color,
     val tooltipText: Color,
-    val chartGrid: Color
+    val chartGrid: Color,
+    val sleepDeep: Color,
+    val sleepRem: Color,
+    val sleepLight: Color,
+    val sleepAwake: Color,
+    val sleepHrLine: Color,
+    val sleepRrLine: Color,
+    val sleepSpo2Drop: Color,
+    val statusGood: Color,
+    val statusCaution: Color,
+    val statusAlert: Color
 )
 
 private val DarkSemanticColors = AppSemanticColors(
@@ -118,7 +128,17 @@ private val DarkSemanticColors = AppSemanticColors(
     hairlineBorder = HairlineBorder,
     tooltipBg = CardElevated,
     tooltipText = Color(0xFFF3F4F6),
-    chartGrid = HairlineBorder
+    chartGrid = HairlineBorder,
+    sleepDeep = Color(0xFF5B6EF5),
+    sleepRem = Color(0xFF2DD4BF),
+    sleepLight = Color(0xFF38BDF8),
+    sleepAwake = Color(0xFFFB7185),
+    sleepHrLine = Color(0xFFF5B301),
+    sleepRrLine = Color(0xFF33B870),
+    sleepSpo2Drop = Color(0xFFFF5A5F),
+    statusGood = EmeraldRest,
+    statusCaution = GoldPr,
+    statusAlert = CoralEnergy
 )
 
 private val LightSemanticColors = AppSemanticColors(
@@ -129,7 +149,17 @@ private val LightSemanticColors = AppSemanticColors(
     hairlineBorder = Color(0xFFD1D5DB),
     tooltipBg = Color(0xFF0F172A),
     tooltipText = Color.White,
-    chartGrid = Color(0xFFD1D5DB)
+    chartGrid = Color(0xFFD1D5DB),
+    sleepDeep = Color(0xFF3730A3),
+    sleepRem = Color(0xFF0F766E),
+    sleepLight = Color(0xFF0284C7),
+    sleepAwake = Color(0xFFDC2626),
+    sleepHrLine = Color(0xFFB45309),
+    sleepRrLine = Color(0xFF15803D),
+    sleepSpo2Drop = Color(0xFFDC2626),
+    statusGood = Color(0xFF15803D),
+    statusCaution = Color(0xFFB45309),
+    statusAlert = Color(0xFFDC2626)
 )
 
 val LocalAppSemanticColors = staticCompositionLocalOf { DarkSemanticColors }

@@ -7,12 +7,15 @@ import com.gymtracker.app.data.db.LabReportWithMarkers
 import com.gymtracker.app.data.db.ReportPeriodType
 import com.gymtracker.app.data.db.RoutineDayWithExercises
 import com.gymtracker.app.data.db.SupplementWithSchedules
+import com.gymtracker.app.domain.holistic.HolisticHealthSnapshot
+import com.gymtracker.app.domain.holistic.HolisticLabStatus
+import com.gymtracker.app.domain.holistic.StackOptimizationItem
+import com.gymtracker.app.domain.holistic.SupplementLabGapEngine
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -32,7 +35,8 @@ data class PreWorkoutBriefingDraft(
 
 /**
  * Builds strictly anonymized JSON payloads for Gemini AI (zero PII: no names, emails,
- * clinic/doctor names, or free-text personal/medical notes) plus rich offline fallbacks.
+ * clinic/doctor names, attachment paths, or free-text personal/medical notes; zero HRV)
+ * sourced from [HolisticHealthSnapshot] and [SupplementLabGapEngine].
  */
 object AiPayloadBuilder {
 
@@ -50,32 +54,88 @@ object AiPayloadBuilder {
         heightCm: Int,
         weightKg: Double,
         fatPercent: Double?,
-        lbmKg: Double?
+        lbmKg: Double?,
+        holisticSnapshot: HolisticHealthSnapshot? = snapshot.holisticSnapshot,
+        stackOptimizations: List<StackOptimizationItem> = snapshot.stackOptimizations
     ): String {
         val recentVitals = vitals.filter {
             !it.date.isBefore(snapshot.startDate) && !it.date.isAfter(snapshot.endDate) && it.deletedAt == null
         }
+        val holisticVitals = holisticSnapshot?.sleepVitals
         val avgSleepHours = recentVitals.mapNotNull { it.sleepMinutes?.div(60.0) }
             .takeIf { it.isNotEmpty() }?.average()?.let { (it * 10.0).roundToInt() / 10.0 }
+            ?: holisticVitals?.avgSleepMinutes?.let { (it / 6.0).roundToInt() / 10.0 }
         val avgRhr = recentVitals.mapNotNull { it.restingHr?.toDouble() }
             .takeIf { it.isNotEmpty() }?.average()?.roundToInt()
+            ?: holisticVitals?.avgRhr
         val avgSpo2 = recentVitals.mapNotNull { it.spo2Avg }
             .takeIf { it.isNotEmpty() }?.average()?.let { (it * 10.0).roundToInt() / 10.0 }
+            ?: holisticVitals?.avgSpo2
+        val minNightSpo2 = recentVitals.mapNotNull { it.spo2MinNight }.minOrNull()
+            ?.let { (it * 10.0).roundToInt() / 10.0 }
+            ?: holisticVitals?.spo2MinNight
+        val avgRespRate = recentVitals.mapNotNull { it.respiratoryRateAvg }
+            .takeIf { it.isNotEmpty() }?.average()?.let { (it * 10.0).roundToInt() / 10.0 }
+            ?: holisticVitals?.avgRespRate
         val avgSteps = recentVitals.mapNotNull { it.steps?.toDouble() }
             .takeIf { it.isNotEmpty() }?.average()?.roundToInt()
+            ?: holisticVitals?.avgDailySteps
 
-        val flaggedLabs = labs.firstOrNull()?.markers
-            ?.filter { it.deletedAt == null }
-            ?.mapNotNull { m ->
-                val zone = LabReferenceCatalog.evaluateZone(
-                    value = m.value,
-                    labMin = m.labRefMin,
-                    labMax = m.labRefMax,
-                    optMin = m.athleteOptMin,
-                    optMax = m.athleteOptMax
-                )
-                if (zone == MarkerZone.OPTIMAL) null else Triple(m.markerCode, m.value, m.unit to zone.name)
-            }.orEmpty()
+        val archRows = recentVitals.filter {
+            it.sleepDeepMinutes != null && it.sleepLightMinutes != null && it.sleepRemMinutes != null
+        }
+        val avgDeepPct = archRows.mapNotNull { r ->
+            val act = (r.sleepDeepMinutes ?: 0) + (r.sleepLightMinutes ?: 0) + (r.sleepRemMinutes ?: 0)
+            if (act > 0) (r.sleepDeepMinutes ?: 0) * 100.0 / act else null
+        }.takeIf { it.isNotEmpty() }?.average()?.let { (it * 10.0).roundToInt() / 10.0 }
+            ?: holisticVitals?.avgDeepPct
+        val avgRemPct = archRows.mapNotNull { r ->
+            val act = (r.sleepDeepMinutes ?: 0) + (r.sleepLightMinutes ?: 0) + (r.sleepRemMinutes ?: 0)
+            if (act > 0) (r.sleepRemMinutes ?: 0) * 100.0 / act else null
+        }.takeIf { it.isNotEmpty() }?.average()?.let { (it * 10.0).roundToInt() / 10.0 }
+            ?: holisticVitals?.avgRemPct
+        val avgEfficiencyPct = recentVitals.mapNotNull { it.sleepEfficiencyPct }
+            .takeIf { it.isNotEmpty() }?.average()?.let { (it * 10.0).roundToInt() / 10.0 }
+            ?: holisticVitals?.avgSleepEfficiencyPct
+        val avgOdi3 = recentVitals.mapNotNull { it.spo2Odi3 }
+            .takeIf { it.isNotEmpty() }?.average()?.let { (it * 10.0).roundToInt() / 10.0 }
+            ?: holisticVitals?.avgOdi3
+        val latestStagesSource = recentVitals.lastOrNull { it.sleepStagesSource != null }?.sleepStagesSource
+            ?: holisticVitals?.latestSleepStagesSource
+        val avgFragmentCount = recentVitals.mapNotNull { it.sleepFragmentCount?.toDouble() }
+            .takeIf { it.isNotEmpty() }?.average()?.let { (it * 10.0).roundToInt() / 10.0 }
+            ?: holisticVitals?.avgSleepFragmentCount
+        val sleepDebt3dMinutes = holisticVitals?.sleepDebt3dMinutes
+            ?: recentVitals.lastOrNull { it.sleepDebt3dMinutes != null }?.sleepDebt3dMinutes
+        val avgHrNadirPct = holisticVitals?.avgSleepHrNadirPct
+            ?: recentVitals.mapNotNull { it.sleepHrNadirPct }.takeIf { it.isNotEmpty() }?.average()?.let { (it * 1000.0).roundToInt() / 1000.0 }
+        val avgHrMinNight = holisticVitals?.avgSleepHrMinNight
+            ?: recentVitals.mapNotNull { it.sleepHrMinNight }.takeIf { it.isNotEmpty() }?.average()?.let { (it * 10.0).roundToInt() / 10.0 }
+
+        val effectiveGapItems = stackOptimizations.ifEmpty {
+            holisticSnapshot?.let { SupplementLabGapEngine.evaluate(it) }.orEmpty()
+        }
+
+        val holisticFlaggedLabs = holisticSnapshot?.labsMedical?.markers
+            ?.filter { it.status != HolisticLabStatus.OPTIMAL }
+            .orEmpty()
+        val legacyFlaggedLabs = if (holisticFlaggedLabs.isEmpty()) {
+            labs.firstOrNull()?.markers
+                ?.filter { it.deletedAt == null }
+                ?.mapNotNull { m ->
+                    val zone = LabReferenceCatalog.evaluateZone(
+                        value = m.value,
+                        labMin = m.labRefMin,
+                        labMax = m.labRefMax,
+                        optMin = m.athleteOptMin,
+                        optMax = m.athleteOptMax
+                    )
+                    if (zone == MarkerZone.OPTIMAL) null else Triple(m.markerCode, m.value, m.unit to zone.name)
+                }.orEmpty()
+        } else emptyList()
+
+        val resolvedLbm = lbmKg ?: holisticSnapshot?.bodyComp?.latestLbmKg
+        val resolvedFat = fatPercent ?: holisticSnapshot?.bodyComp?.latestFatPercent
 
         val payload = buildJsonObject {
             put("periodType", JsonPrimitive(periodType.name))
@@ -86,8 +146,12 @@ object AiPayloadBuilder {
                 put("sex", JsonPrimitive(if (isMale) "M" else "F"))
                 put("heightCm", JsonPrimitive(heightCm))
                 put("weightKg", JsonPrimitive(OneRmEngine.roundToTwoDecimals(weightKg)))
-                fatPercent?.let { put("fatPercent", JsonPrimitive((it * 10.0).roundToInt() / 10.0)) }
-                lbmKg?.let { put("leanBodyMassKg", JsonPrimitive((it * 10.0).roundToInt() / 10.0)) }
+                resolvedFat?.let { put("fatPercent", JsonPrimitive((it * 10.0).roundToInt() / 10.0)) }
+                resolvedLbm?.let { put("leanBodyMassKg", JsonPrimitive((it * 10.0).roundToInt() / 10.0)) }
+                holisticSnapshot?.bodyComp?.weightDelta30dKg?.let { put("weightDelta30dKg", JsonPrimitive(it)) }
+                holisticSnapshot?.bodyComp?.lbmDelta30dKg?.let { put("lbmDelta30dKg", JsonPrimitive(it)) }
+                holisticSnapshot?.bodyComp?.avgRelativeStrengthPerKg?.let { put("avgRelativeStrengthPerKg", JsonPrimitive(it)) }
+                holisticSnapshot?.bodyComp?.avgRelativeStrengthPerLbm?.let { put("avgRelativeStrengthPerLbm", JsonPrimitive(it)) }
             })
             put("trainingSummary", buildJsonObject {
                 put("workouts", JsonPrimitive(snapshot.workoutCount))
@@ -95,12 +159,22 @@ object AiPayloadBuilder {
                 put("totalWorkSets", JsonPrimitive(snapshot.totalWorkSets))
                 put("avgDurationMin", JsonPrimitive(snapshot.avgDurationMin))
                 put("overallRecoveryPercent", JsonPrimitive(recovery.overallReadinessPercent))
+                holisticSnapshot?.training?.mesocycle?.let { meso ->
+                    if (meso.enabled) {
+                        put("mesocyclePhase", JsonPrimitive(meso.phase.name))
+                        put("mesocycleWeek", JsonPrimitive(meso.weekNumber))
+                        put("mesocycleTotalWeeks", JsonPrimitive(meso.totalWeeks))
+                    }
+                }
+                holisticSnapshot?.training?.recentPrs?.size?.let { put("recentPrCount", JsonPrimitive(it)) }
             })
             put("muscleVolumes", buildJsonArray {
+                val plainByGroup = holisticSnapshot?.training?.muscleVolumes?.associateBy { it.group }.orEmpty()
                 snapshot.muscleVolumes.filter { it.effectiveSets > 0.0 || it.mev > 0 }.forEach { mv ->
                     add(buildJsonObject {
                         put("group", JsonPrimitive(mv.group.name))
                         put("effectiveSets", JsonPrimitive(mv.effectiveSets))
+                        plainByGroup[mv.group]?.plainStatus?.let { put("plainStatus", JsonPrimitive(it.name)) }
                         put("mev", JsonPrimitive(mv.mev))
                         put("mavLow", JsonPrimitive(mv.mavLow))
                         put("mavHigh", JsonPrimitive(mv.mavHigh))
@@ -128,11 +202,40 @@ object AiPayloadBuilder {
                     })
                 }
             })
+            if (holisticSnapshot != null && holisticSnapshot.training.exerciseGoals.isNotEmpty()) {
+                put("exerciseGoals", buildJsonArray {
+                    holisticSnapshot.training.exerciseGoals.forEach { g ->
+                        add(buildJsonObject {
+                            put("exercise", JsonPrimitive(g.nameEn))
+                            g.currentBestE1rmKg?.let { put("currentE1rmKg", JsonPrimitive(it)) }
+                            put("targetWeightKg", JsonPrimitive(g.targetWeightKg))
+                            g.progressPercent?.let { put("progressPercent", JsonPrimitive(it)) }
+                            put("isPriorityLift", JsonPrimitive(g.isPriorityLift))
+                        })
+                    }
+                })
+            }
             put("vitalsSummary", buildJsonObject {
                 avgSleepHours?.let { put("avgSleepHours", JsonPrimitive(it)) }
+                sleepDebt3dMinutes?.let { put("sleepDebt3dMinutes", JsonPrimitive(it)) }
+                avgHrNadirPct?.let { put("sleepHrNadirPct", JsonPrimitive(it)) }
+                avgHrMinNight?.let { put("sleepHrMinNight", JsonPrimitive(it)) }
                 avgRhr?.let { put("avgRestingHrBpm", JsonPrimitive(it)) }
+                holisticVitals?.baselineRhr14d?.let { put("rhrBaseline14d", JsonPrimitive(it)) }
+                holisticVitals?.rhrDeltaVsBaseline?.let { put("rhrDeltaVsBaseline", JsonPrimitive(it)) }
                 avgSpo2?.let { put("avgSpo2Percent", JsonPrimitive(it)) }
+                minNightSpo2?.let { put("spo2MinNight", JsonPrimitive(it)) }
+                avgRespRate?.let { put("avgRespRate", JsonPrimitive(it)) }
+                holisticVitals?.baselineRespRate14d?.let { put("respRateBaseline14d", JsonPrimitive(it)) }
+                holisticVitals?.respRateDeltaVsBaseline?.let { put("respRateDeltaVsBaseline", JsonPrimitive(it)) }
+                avgDeepPct?.let { put("deepPct", JsonPrimitive(it)) }
+                avgRemPct?.let { put("remPct", JsonPrimitive(it)) }
+                avgEfficiencyPct?.let { put("efficiencyPct", JsonPrimitive(it)) }
+                avgOdi3?.let { put("odi3", JsonPrimitive(it)) }
+                latestStagesSource?.let { put("sleepStagesSource", JsonPrimitive(it)) }
+                avgFragmentCount?.let { put("fragmentCount", JsonPrimitive(it)) }
                 avgSteps?.let { put("avgDailySteps", JsonPrimitive(it)) }
+                holisticVitals?.gymDecision?.let { put("gymReadinessDecision", JsonPrimitive(it.name)) }
             })
             put("activePainZones", buildJsonArray {
                 snapshot.activePainZones.forEach { p ->
@@ -147,16 +250,68 @@ object AiPayloadBuilder {
                     add(JsonPrimitive(cat))
                 }
             })
+            if (holisticSnapshot != null) {
+                put("stackAdherence", buildJsonArray {
+                    holisticSnapshot.stack.items.forEach { item ->
+                        add(buildJsonObject {
+                            put("category", JsonPrimitive(item.category.name))
+                            put("tag", JsonPrimitive(item.tag.name))
+                            put("adherencePercent", JsonPrimitive(item.adherencePercent))
+                            put("takenDays", JsonPrimitive(item.takenDays))
+                            put("scheduledDays", JsonPrimitive(item.scheduledDays))
+                            put("avgDailyDoseNormalized", JsonPrimitive(item.avgDailyDoseNormalized))
+                            put("unit", JsonPrimitive(item.normalizedUnit.name))
+                            put("missedDayStreak", JsonPrimitive(item.missedDayStreak))
+                            put("isLowStock", JsonPrimitive(item.isLowStock))
+                        })
+                    }
+                })
+                put("caffeineSummary", buildJsonObject {
+                    put("lateCaffeineNightsCount", JsonPrimitive(holisticSnapshot.stack.lateCaffeineNightsCount))
+                    holisticSnapshot.stack.avgLateCaffeineNadirPct?.let { put("avgLateCaffeineNadirPct", JsonPrimitive(it)) }
+                    holisticSnapshot.stack.avgCleanCaffeineNadirPct?.let { put("avgCleanCaffeineNadirPct", JsonPrimitive(it)) }
+                    holisticSnapshot.stack.avgLateCaffeineEfficiencyPct?.let { put("avgLateCaffeineEfficiencyPct", JsonPrimitive(it)) }
+                    holisticSnapshot.stack.avgCleanCaffeineEfficiencyPct?.let { put("avgCleanCaffeineEfficiencyPct", JsonPrimitive(it)) }
+                })
+            }
             put("flaggedLabMarkers", buildJsonArray {
-                flaggedLabs.forEach { (code, value, unitAndZone) ->
-                    add(buildJsonObject {
-                        put("code", JsonPrimitive(code))
-                        put("value", JsonPrimitive(value))
-                        put("unit", JsonPrimitive(unitAndZone.first))
-                        put("status", JsonPrimitive(unitAndZone.second))
-                    })
+                if (holisticFlaggedLabs.isNotEmpty()) {
+                    holisticFlaggedLabs.forEach { m ->
+                        add(buildJsonObject {
+                            put("code", JsonPrimitive(m.code))
+                            put("value", JsonPrimitive(m.value))
+                            put("unit", JsonPrimitive(m.canonicalUnit))
+                            put("status", JsonPrimitive(m.status.name))
+                            put("exactZone", JsonPrimitive(m.exactZone.name))
+                            put("isStale6m", JsonPrimitive(m.isStale6m))
+                        })
+                    }
+                } else {
+                    legacyFlaggedLabs.forEach { (code, value, unitAndZone) ->
+                        add(buildJsonObject {
+                            put("code", JsonPrimitive(code))
+                            put("value", JsonPrimitive(value))
+                            put("unit", JsonPrimitive(unitAndZone.first))
+                            put("status", JsonPrimitive(unitAndZone.second))
+                        })
+                    }
                 }
             })
+            if (effectiveGapItems.isNotEmpty()) {
+                put("stackOptimizations", buildJsonArray {
+                    effectiveGapItems.forEach { item ->
+                        add(buildJsonObject {
+                            put("id", JsonPrimitive(item.id))
+                            put("type", JsonPrimitive(item.type.name))
+                            item.targetTag?.let { put("targetTag", JsonPrimitive(it.name)) }
+                            put("safetyBadge", JsonPrimitive(item.safetyBadge.name))
+                            put("actionType", JsonPrimitive(item.actionType.name))
+                            item.suggestedDose?.let { put("suggestedDose", JsonPrimitive(it)) }
+                            item.suggestedUnit?.let { put("suggestedUnit", JsonPrimitive(it.name)) }
+                        })
+                    }
+                })
+            }
         }
         return compactJson.encodeToString(payload)
     }
@@ -166,21 +321,57 @@ object AiPayloadBuilder {
         recovery: MuscleRecoverySnapshot,
         latestVitals: DailyVitalsEntity?,
         activePainLogs: List<BodyPainLogEntity>,
-        exerciseBestE1rms: Map<Long, Double>
+        exerciseBestE1rms: Map<Long, Double>,
+        holisticSnapshot: HolisticHealthSnapshot? = null
     ): String {
         val dayReadiness = day?.let { MuscleRecoveryEngine.readinessForRoutineDay(it, recovery) }
             ?: recovery.overallReadinessPercent
         val recByGroup = recovery.items.associateBy { it.group }
+        val sv = holisticSnapshot?.sleepVitals
         val payload = buildJsonObject {
             put("routineDayName", JsonPrimitive(day?.day?.name ?: "Freestyle"))
             put("dayReadinessPercent", JsonPrimitive(dayReadiness))
             put("overallReadinessPercent", JsonPrimitive(recovery.overallReadinessPercent))
+            sv?.gymDecision?.let { put("gymReadinessDecision", JsonPrimitive(it.name)) }
             latestVitals?.let { v ->
+                val actualSleep = (v.sleepDeepMinutes ?: 0) + (v.sleepLightMinutes ?: 0) + (v.sleepRemMinutes ?: 0)
+                val deepPct = if (actualSleep > 0 && v.sleepDeepMinutes != null) {
+                    (v.sleepDeepMinutes * 1000.0 / actualSleep).roundToInt() / 10.0
+                } else null
+                val remPct = if (actualSleep > 0 && v.sleepRemMinutes != null) {
+                    (v.sleepRemMinutes * 1000.0 / actualSleep).roundToInt() / 10.0
+                } else null
                 put("latestVitals", buildJsonObject {
                     v.sleepMinutes?.let { put("sleepHours", JsonPrimitive((it / 6.0).roundToInt() / 10.0)) }
+                    (v.sleepDebt3dMinutes ?: sv?.sleepDebt3dMinutes)?.let { put("sleepDebt3dMinutes", JsonPrimitive(it)) }
+                    (v.sleepHrNadirPct ?: sv?.latestSleepHrNadirPct)?.let { put("sleepHrNadirPct", JsonPrimitive((it * 1000.0).roundToInt() / 1000.0)) }
+                    (v.sleepHrMinNight ?: sv?.latestSleepHrMinNight)?.let { put("sleepHrMinNight", JsonPrimitive((it * 10.0).roundToInt() / 10.0)) }
                     v.restingHr?.let { put("restingHrBpm", JsonPrimitive(it)) }
+                    sv?.rhrDeltaVsBaseline?.let { put("rhrDeltaVsBaseline", JsonPrimitive(it)) }
                     v.spo2Avg?.let { put("spo2Percent", JsonPrimitive((it * 10.0).roundToInt() / 10.0)) }
+                    v.spo2MinNight?.let { put("spo2MinNight", JsonPrimitive((it * 10.0).roundToInt() / 10.0)) }
+                    v.respiratoryRateAvg?.let { put("avgRespRate", JsonPrimitive((it * 10.0).roundToInt() / 10.0)) }
+                    sv?.respRateDeltaVsBaseline?.let { put("respRateDeltaVsBaseline", JsonPrimitive(it)) }
+                    deepPct?.let { put("deepPct", JsonPrimitive(it)) }
+                    remPct?.let { put("remPct", JsonPrimitive(it)) }
+                    v.sleepEfficiencyPct?.let { put("efficiencyPct", JsonPrimitive((it * 10.0).roundToInt() / 10.0)) }
+                    v.spo2Odi3?.let { put("odi3", JsonPrimitive((it * 10.0).roundToInt() / 10.0)) }
+                    v.sleepStagesSource?.let { put("sleepStagesSource", JsonPrimitive(it)) }
+                    v.sleepFragmentCount?.let { put("fragmentCount", JsonPrimitive(it)) }
                 })
+            }
+            if (holisticSnapshot != null) {
+                holisticSnapshot.bodyComp.latestLbmKg?.let { put("leanBodyMassKg", JsonPrimitive(it)) }
+                put("lateCaffeineNightsCount", JsonPrimitive(holisticSnapshot.stack.lateCaffeineNightsCount))
+                holisticSnapshot.stack.overallAdherencePercent?.let { put("stackAdherencePercent", JsonPrimitive(it)) }
+                val flaggedCodes = holisticSnapshot.labsMedical.markers
+                    .filter { it.status != HolisticLabStatus.OPTIMAL }
+                    .map { "${it.code}:${it.status.name}" }
+                if (flaggedCodes.isNotEmpty()) {
+                    put("flaggedLabCodes", buildJsonArray {
+                        flaggedCodes.forEach { add(JsonPrimitive(it)) }
+                    })
+                }
             }
             put("activePainZones", buildJsonArray {
                 activePainLogs.filter { it.deletedAt == null }.forEach { p ->
@@ -321,7 +512,9 @@ object AiPayloadBuilder {
             ?: recovery.overallReadinessPercent
         val sleepMin = latestVitals?.sleepMinutes
         val significantPain = activePainLogs.filter { it.deletedAt == null && it.painLevel1To10 >= 4 }
-        val isDeloadRecommended = readiness < 60 || (sleepMin != null && sleepMin < 330)
+        val isDeloadRecommended = readiness < 60 || (sleepMin != null && sleepMin < 330) ||
+            (latestVitals?.sleepDebt3dMinutes ?: 0) >= 180 ||
+            (latestVitals?.sleepHrNadirPct ?: 0.0) > 0.78
 
         val readinessTag = when {
             isDeloadRecommended -> if (isUk) "Легший режим / Deload ($readiness%)" else "Light / Deload ($readiness%)"
@@ -340,6 +533,14 @@ object AiPayloadBuilder {
                 else "Sleep ${hStr}h — green light to push +1 rep or +2.5 kg on top sets."
             }
         }
+        latestVitals?.sleepHrNadirPct?.takeIf { it > 0.72 }?.let { nadir ->
+            val pct = (nadir * 100.0).roundToInt()
+            bullets += if (isUk) {
+                "Пізній мінімум нічного ЧСС ($pct% ночі) — додай розминку і знизь навантаження на 10%, якщо штанга відчувається важкою."
+            } else {
+                "Late overnight HR nadir ($pct% of night) — extend warm-up and trim load 10% if weights feel heavy."
+            }
+        }
 
         val painMuscles = significantPain.flatMap { it.bodyZone.affectedMuscles() }.toSet()
         day?.exercises?.sortedBy { it.dayExercise.orderIndex }?.forEach { de ->
@@ -353,7 +554,7 @@ object AiPayloadBuilder {
                 } else {
                     "$name: overlaps painful zone — warm up slowly and reduce working load by 15–20% or swap."
                 }
-            } else if (de.exercise.type == ExerciseType.WEIGHTED && bestE1 != null && bullets.size < 5) {
+            } else if (de.exercise.type != ExerciseType.CARDIO && bestE1 != null && bullets.size < 5) {
                 val pctFactor = if (isDeloadRecommended) 0.70 else 0.78
                 val target8 = (kotlin.math.round((bestE1 * pctFactor) / 2.5) * 2.5).coerceAtLeast(2.5)
                 bullets += if (isUk) {

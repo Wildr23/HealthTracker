@@ -29,6 +29,7 @@ import com.gymtracker.app.MainActivity
 import com.gymtracker.app.R
 import com.gymtracker.app.domain.PrEngine
 import com.gymtracker.app.ui.navigation.Routes
+import com.gymtracker.app.ui.widget.WidgetColors
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -53,10 +54,10 @@ class BodyWeightWidget : GlanceAppWidget() {
         }
 
         provideContent {
-            val bg = Color(0xFF16181D)
-            val blue = Color(0xFF2F7CF6)
-            val textPrimary = Color(0xFFF3F5F8)
-            val textMuted = Color(0xFF9AA3B2)
+            val bg = WidgetColors.background
+            val blue = WidgetColors.accentBlue
+            val textPrimary = WidgetColors.textPrimary
+            val textMuted = WidgetColors.textMuted
 
             Column(
                 modifier = GlanceModifier

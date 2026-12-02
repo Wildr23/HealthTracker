@@ -170,6 +170,11 @@ class TrainingInsightsEngineTest {
         assertTrue("Expected SLEEP_VS_PERFORMANCE correlation", sleepCorr != null)
         assertEquals(CorrelationDirection.POSITIVE, sleepCorr!!.direction)
         assertTrue((sleepCorr.primaryDeltaPercent ?: 0.0) > 30.0)
+        // Only 4 paired days (< 5) -> habitConnections must enforce honest small-sample guard!
+        val habitLink = snap.habitConnections.firstOrNull { it.kind == HabitConnectionKind.SLEEP_NADIR_VS_STRENGTH }
+        assertTrue("Expected SLEEP_NADIR_VS_STRENGTH habit link", habitLink != null)
+        assertTrue("4 paired days must remain locked under <5 guard", !habitLink!!.isUnlocked)
+        assertEquals(4, habitLink.pairedSamplesCount)
     }
 
     private fun makeWorkout(

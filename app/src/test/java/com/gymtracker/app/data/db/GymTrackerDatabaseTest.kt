@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -337,17 +338,167 @@ class GymTrackerDatabaseTest {
         helper.close()
 
         val migratedDb = Room.databaseBuilder(context, GymTrackerDatabase::class.java, dbName)
-            .addMigrations(GymTrackerDatabase.MIGRATION_1_2)
+            .addMigrations(
+                GymTrackerDatabase.MIGRATION_1_2,
+                GymTrackerDatabase.MIGRATION_2_3,
+                GymTrackerDatabase.MIGRATION_3_4,
+                GymTrackerDatabase.MIGRATION_4_5
+            )
             .allowMainThreadQueries()
             .build()
         try {
             val workouts = migratedDb.workoutDao().getAllWorkoutsOnce()
             assertEquals(1, workouts.size)
             assertEquals("Chest Day", workouts.first().title)
+            migratedDb.workoutDao().updateAiRecapJson(42L, """{"verdict":"ok"}""")
+            assertEquals("""{"verdict":"ok"}""", migratedDb.workoutDao().getWorkoutById(42L)?.aiRecapJson)
             assertTrue(migratedDb.medicalRecordDao().getAllCasesOnce().isEmpty())
         } finally {
             migratedDb.close()
             context.deleteDatabase(dbName)
         }
+    }
+
+    @Test
+    fun `lossless v2 to v3 migration preserves exercises workouts daily vitals and EMR`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val schemaFile = listOf(
+            File("schemas/com.gymtracker.app.data.db.GymTrackerDatabase/2.json"),
+            File("app/schemas/com.gymtracker.app.data.db.GymTrackerDatabase/2.json")
+        ).first { it.exists() }
+        val rootJson = Json.parseToJsonElement(schemaFile.readText()).jsonObject["database"]!!.jsonObject
+        val v2Entities = rootJson["entities"]!!.jsonArray
+        val dbName = "migration_2_3_test.db"
+        context.deleteDatabase(dbName)
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(2) {
+                    override fun onCreate(db2: SupportSQLiteDatabase) {
+                        for (ent in v2Entities) {
+                            val obj = ent.jsonObject
+                            val tableName = obj["tableName"]!!.jsonPrimitive.content
+                            val createSql = obj["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", tableName)
+                            db2.execSQL(createSql)
+                            obj["indices"]?.jsonArray?.forEach { idx ->
+                                val idxSql = idx.jsonObject["createSql"]!!.jsonPrimitive.content
+                                    .replace("\${TABLE_NAME}", tableName)
+                                db2.execSQL(idxSql)
+                            }
+                        }
+                        db2.execSQL(
+                            "INSERT INTO `exercises` (`id`,`slug`,`nameEn`,`nameUk`,`type`,`primaryMuscle`,`secondaryMuscles`,`calorieTier`,`jefitEid`,`jefitNameMatch`,`isArchived`,`remoteId`,`updatedAt`,`deletedAt`,`syncState`) VALUES (10, 'bench-press', 'Bench Press', 'Жим лежачи', 'WEIGHTED', 'CHEST', 'TRICEPS', 'TIER_2_UPPER_COMPOUND', 1, 'Bench Press', 0, 'ex-10', 1700000000000, NULL, 'SYNCED')"
+                        )
+                        db2.execSQL(
+                            "INSERT INTO `workouts` (`id`,`startedAt`,`endedAt`,`routineDayId`,`title`,`source`,`externalId`,`notes`,`tookPreWorkout`,`excludedFromStats`,`isInProgress`,`hcStatus`,`remoteId`,`updatedAt`,`deletedAt`,`syncState`) VALUES (77, 1700000000000, 1700003600000, NULL, 'Push Day', 'APP', NULL, 'Strong session', 0, 0, 0, 'NOT_ATTEMPTED', 'w-77', 1700003600000, NULL, 'SYNCED')"
+                        )
+                        db2.execSQL(
+                            "INSERT INTO `daily_vitals` (`id`,`date`,`sleepMinutes`,`restingHr`,`hrvMs`,`spo2Avg`,`wristTempDeltaC`,`vascularAge`,`stressScore`,`steps`,`activeKcal`,`remoteId`,`updatedAt`,`deletedAt`,`syncState`) VALUES (5, '2026-11-20', 445, 52, NULL, 97.5, NULL, NULL, NULL, 8500, 420.0, 'dv-5', 1700003600000, NULL, 'SYNCED')"
+                        )
+                        db2.execSQL(
+                            "INSERT INTO `medical_cases` (`id`,`title`,`status`,`diagnosisCode`,`startDate`,`endDate`,`followUpDate`,`summaryNotes`,`remoteId`,`updatedAt`,`deletedAt`,`syncState`) VALUES (3, 'Right Knee Check', 'ACTIVE', NULL, '2026-11-01', NULL, NULL, 'Checkup', 'mc-3', 1700003600000, NULL, 'SYNCED')"
+                        )
+                    }
+
+                    override fun onUpgrade(db2: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        helper.writableDatabase.close()
+        helper.close()
+
+        val migratedDb = Room.databaseBuilder(context, GymTrackerDatabase::class.java, dbName)
+            .addMigrations(
+                GymTrackerDatabase.MIGRATION_1_2,
+                GymTrackerDatabase.MIGRATION_2_3,
+                GymTrackerDatabase.MIGRATION_3_4,
+                GymTrackerDatabase.MIGRATION_4_5
+            )
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val ex = migratedDb.exerciseDao().getById(10L)!!
+            assertEquals("bench-press", ex.slug)
+            assertNull(ex.techniqueJsonUk)
+            assertNull(ex.techniqueJsonEn)
+
+            val w = migratedDb.workoutDao().getWorkoutById(77L)!!
+            assertEquals("Push Day", w.title)
+            assertNull(w.aiPlanJson)
+            assertNull(w.aiRecapJson)
+
+            val dv = migratedDb.dailyVitalsDao().findByDate(LocalDate.of(2026, 11, 20))!!
+            assertEquals(445, dv.sleepMinutes)
+            assertEquals(52, dv.restingHr)
+            assertNull(dv.respiratoryRateAvg)
+            assertNull(dv.spo2MinNight)
+
+            val cases = migratedDb.medicalRecordDao().getAllCasesOnce()
+            assertEquals(1, cases.size)
+            assertEquals("Right Knee Check", cases.first().title)
+        } finally {
+            migratedDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun `parent workout exercise and set upserts update in place without cascade deleting logged sets or metrics`() = runTest {
+        seeder.ensureSeeded()
+        val ex = db.exerciseDao().getAllOnce().first()
+        val now = Instant.parse("2026-12-01T10:00:00Z")
+        val workoutId = db.workoutDao().insertWorkout(
+            WorkoutEntity(
+                startedAt = now,
+                endedAt = now.plusSeconds(3600),
+                title = "Push",
+                source = DataSource.APP
+            )
+        )
+        val weId = db.workoutDao().insertWorkoutExercise(
+            WorkoutExerciseEntity(
+                workoutId = workoutId,
+                exerciseId = ex.id,
+                orderIndex = 0,
+                note = "Initial note"
+            )
+        )
+        val setId = db.workoutDao().insertWorkoutSet(
+            WorkoutSetEntity(
+                workoutExerciseId = weId,
+                setIndex = 0,
+                weightKg = 100.0,
+                reps = 8,
+                completedAt = now.plusSeconds(600)
+            )
+        )
+        db.metricsDao().upsertExerciseBlockMetrics(
+            listOf(ExerciseBlockMetricsEntity(workoutExerciseId = weId, avgHr = 128, maxHr = 152))
+        )
+        db.metricsDao().upsertSetMetrics(
+            listOf(SetMetricsEntity(setId = setId, peakHr = 148, e1rmEpley = 126.7))
+        )
+
+        // Conflict on existing WorkoutExerciseEntity PK MUST update in place and preserve child WorkoutSetEntity & block metrics!
+        val updatedWe = db.workoutDao().getAllWorkoutExercisesOnce().first { it.id == weId }
+            .copy(note = "Updated note", supersetGroup = 1)
+        val returnedWeId = db.workoutDao().insertWorkoutExercise(updatedWe)
+        assertEquals(weId, returnedWeId)
+
+        val fullAfterWeUpsert = db.workoutDao().getWorkoutFullOnce(workoutId)!!
+        assertEquals(1, fullAfterWeUpsert.exercises.size)
+        assertEquals("Updated note", fullAfterWeUpsert.exercises.first().workoutExercise.note)
+        assertEquals(1, fullAfterWeUpsert.exercises.first().sets.size)
+        assertEquals(setId, fullAfterWeUpsert.exercises.first().sets.first().id)
+        assertEquals(128, fullAfterWeUpsert.exercises.first().blockMetrics?.avgHr)
+
+        // Conflict on existing WorkoutSetEntity PK MUST update in place and preserve child SetMetricsEntity!
+        val updatedSet = fullAfterWeUpsert.exercises.first().sets.first().copy(weightKg = 105.0)
+        val returnedSetId = db.workoutDao().insertWorkoutSet(updatedSet)
+        assertEquals(setId, returnedSetId)
+        val setMetricsAfter = db.metricsDao().getSetMetricsForWorkoutOnce(workoutId)
+        assertEquals(1, setMetricsAfter.size)
+        assertEquals(148, setMetricsAfter.first().peakHr)
     }
 }
