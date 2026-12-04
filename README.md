@@ -1,4 +1,4 @@
-# Health Tracker (`v2.0.1`)
+# Health Tracker (`v2.1.0`)
 
 All-in-one Android fitness & health intelligence app (`com.gymtracker.app`), **offline-first** by design with optional **Gemini AI** coaching/analysis and **Supabase** incremental cloud sync. Built for daily strength training, OnePlus Watch 3 (`OHealth` via Health Connect), Xiaomi Smart Scale (`XMTZC05HM` BLE), supplement/medication tracking, and personal Blood Labs & EMR.
 
@@ -8,22 +8,22 @@ All-in-one Android fitness & health intelligence app (`com.gymtracker.app`), **o
 
 | Tab | Focus & Key Capabilities |
 |---|---|
-| **1. Today** | Daily cockpit combining unified **Readiness** + `GymReadinessDecision` ("Should I lift heavy today?"), overnight **Sleep** summary, **Planned Workout** + Pre-Workout AI Briefing, **Stack** adherence progress, and **OHealth** daily activity. |
+| **1. Today** | Daily cockpit combining unified **Readiness** + `GymReadinessDecision` ("Should I lift heavy today?"), overnight **Sleep** summary, **Planned Workout** + Pre-Workout AI Briefing (with `PreWorkoutFuelingEngine`), **Nutrition** summary card, **Stack** adherence progress, and **OHealth** daily activity. |
 | **2. Gym** | Custom Routine Builder & Jefit CSV import, active workout tracker (supersets, bodyweight load, PR/1RM `1–30` reps), anatomical muscle recovery, and Jefit-style visual **Training Goals** (`ExerciseGoalConfig`) synced with 4-phase **Training Periodization** (`Ramp-Up` → `Accumulation` → `Intensification` → `Deload`). |
-| **3. Stack** | Supplements & medications schedule, multi-dose adherence tracking, **Caffeine Guard** (bedtime half-life projection), barcode & AI bottle scanning (`VISION_OCR`), web-grounded research, and 30+ interaction/prescription safety checks. |
+| **3. Stack & Food** | **Food** sub-tab (04:00 logical waking day, macro/fiber logging, AI meal & food-label OCR with Samsung HEIC/SAF decoding, saved catalog, `AdaptiveEnergyEngine` TDEE harmonization, and smart meal/stack recommendations) alongside **Stack** (supplements & medications schedule, multi-dose adherence, **Caffeine Guard**, bottle OCR, web-grounded research, and 30+ safety checks). |
 | **4. Health** | **OHealth** telemetry via Health Connect (HR, Resting HR, Respiratory Rate, SpO₂), offline-first **Sleep Architecture** (HMM sleep staging, nocturnal HR nadir curve, and 3-day sleep debt), **Xiaomi Scale** BLE body composition + Health Connect write-back, and biometric-locked **Blood Labs & EMR** (42+ biomarkers, offline PDF/Tesseract OCR). |
-| **5. Insights** | Unified 5-pillar `HolisticHealthSnapshot` (`Training`, `Sleep & Vitals`, `Body Composition`, `Supplement Stack`, `Blood Labs & EMR`), deterministic `SupplementLabGapEngine`, cross-module habit connections, and structured **Gemini v2** Weekly/Monthly reports with full offline fallback. |
+| **5. Insights** | Unified holistic `HolisticHealthSnapshot` (`Training`, `Sleep & Vitals`, `Body Composition`, `Nutrition & Energy`, `Supplement Stack`, `Blood Labs & EMR`), deterministic `SupplementLabGapEngine`, cross-module habit connections (including late meals vs HR nadir & calories vs weight trend), and structured **Gemini v2** Weekly/Monthly reports with full offline fallback. |
 
 ---
 
 ## Tech Stack & Engineering Guardrails
 
 - **Core Stack:** Kotlin `2.1.0`, Jetpack Compose (Material 3, Compose BOM `2025.05.00`), Dagger Hilt `2.55`, Room `2.7.0`, DataStore, WorkManager, Android Health Connect `1.1.0`, Jetpack Glance `1.1.1` home screen widgets, and Supabase Postgres + RLS incremental cloud sync (`minSdk = 34`, `targetSdk = 35`, `compileSdk = 36`).
-- **Lossless Room Migrations (`version = 5`):** Explicit, tested additive migrations (`MIGRATION_1_2` through `MIGRATION_4_5`) with exported schemas in `app/schemas/` — `fallbackToDestructiveMigration` is strictly forbidden.
+- **Lossless Room Migrations (`version = 6`):** Explicit, tested additive migrations (`MIGRATION_1_2` through `MIGRATION_5_6`) with exported schemas in `app/schemas/` — `fallbackToDestructiveMigration` is strictly forbidden.
 - **Strict Zero-HRV Policy:** Zero references, permissions, strings, or tests using `HeartRateVariabilityRmssdRecord` / `READ_HEART_RATE_VARIABILITY`. Readiness and sleep analytics rely exclusively on direct, reliable watch signals (overnight HR nadir timing, 3-day sleep debt, 14-day RHR & RR baselines, SpO₂).
 - **Zero-PII AI Payloads:** User names, clinics, doctors, addresses, and local attachment paths are never sent to Gemini.
 - **Hard Clinical Boundary for `AiCoachMood`:** Coaching tone moods apply exclusively to gym motivation and workout recaps; readiness advice, supplement/lab interpretations, EMR analysis, and numeric targets remain 100% objective and clinical.
-- **Localization & Verification:** 100% English (`values/`) and Ukrainian (`values-uk/`) string parity with explicit `Locale` formatting, backed by **138 unit tests**.
+- **Localization & Verification:** 100% English (`values/`) and Ukrainian (`values-uk/`) string parity with explicit `Locale` formatting, backed by **173 unit tests**.
 
 ---
 
@@ -32,15 +32,15 @@ All-in-one Android fitness & health intelligence app (`com.gymtracker.app`), **o
 ```text
 .
 ├── app/
-│   ├── schemas/                  # Exported Room database schemas (v1–v5)
+│   ├── schemas/                  # Exported Room database schemas (v1–v6)
 │   └── src/
 │       ├── main/java/com/gymtracker/app/
 │       │   ├── data/             # Room DB/DAOs, repositories, Health Connect, BLE scale, Supabase sync, Gemini AI client/router
-│       │   ├── domain/           # Readiness, Sleep HMM, Periodization, Safety, HolisticHealthSnapshot, SupplementLabGapEngine
+│       │   ├── domain/           # Readiness, Sleep HMM, Periodization, Safety, AdaptiveEnergy, PreWorkoutFueling, HolisticHealthSnapshot
 │       │   ├── ui/               # 5-tab Jetpack Compose screens, ViewModels, charts, theme, navigation
 │       │   ├── widget/           # Jetpack Glance home screen widgets (Stack, Readiness/Watch, Weight)
 │       │   └── work/             # WorkManager jobs (incremental sync, backfill, scale watchdog)
-│       └── test/                 # 138 JVM & Robolectric unit/migration tests
+│       └── test/                 # 173 JVM & Robolectric unit/migration tests
 ├── supabase/
 │   └── schema.sql                # Postgres tables & RLS policies for cloud sync
 ├── docs/                         # Documentation index & archived specs/audits
