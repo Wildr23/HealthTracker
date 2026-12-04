@@ -5,10 +5,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalConfiguration
 import com.gymtracker.app.R
 import com.gymtracker.app.data.db.ExerciseEntity
+import com.gymtracker.app.data.db.FoodLogSource
 import com.gymtracker.app.data.db.HcStatus
+import com.gymtracker.app.data.db.MealType
 import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.PrType
 import com.gymtracker.app.data.db.SetType
+import com.gymtracker.app.data.prefs.NutritionGoalMode
+import com.gymtracker.app.domain.AdaptiveConfidence
+import com.gymtracker.app.domain.AdaptiveEnergyStatus
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -71,6 +76,48 @@ fun SetType.labelRes(): Int = when (this) {
     SetType.WARMUP -> R.string.set_type_warmup
     SetType.DROP -> R.string.set_type_drop
     SetType.FAILURE -> R.string.set_type_failure
+}
+
+@StringRes
+fun MealType.labelRes(): Int = when (this) {
+    MealType.BREAKFAST -> R.string.nutrition_meal_breakfast
+    MealType.LUNCH -> R.string.nutrition_meal_lunch
+    MealType.DINNER -> R.string.nutrition_meal_dinner
+    MealType.SNACK -> R.string.nutrition_meal_snack
+}
+
+@StringRes
+fun FoodLogSource.labelRes(): Int = when (this) {
+    FoodLogSource.AI_TEXT -> R.string.nutrition_source_ai_text
+    FoodLogSource.AI_VISION -> R.string.nutrition_source_ai_vision
+    FoodLogSource.CATALOG -> R.string.nutrition_source_catalog
+    FoodLogSource.MANUAL -> R.string.nutrition_source_manual
+}
+
+@StringRes
+fun NutritionGoalMode.labelRes(): Int = when (this) {
+    NutritionGoalMode.CUT -> R.string.nutrition_goal_mode_cut
+    NutritionGoalMode.RECOMP -> R.string.nutrition_goal_mode_recomp
+    NutritionGoalMode.MAINTAIN -> R.string.nutrition_goal_mode_maintain
+    NutritionGoalMode.BULK -> R.string.nutrition_goal_mode_bulk
+}
+
+@StringRes
+fun AdaptiveEnergyStatus.labelRes(): Int = when (this) {
+    AdaptiveEnergyStatus.INSUFFICIENT_DATA -> R.string.nutrition_adaptive_status_insufficient
+    AdaptiveEnergyStatus.ON_TRACK -> R.string.nutrition_adaptive_status_on_track
+    AdaptiveEnergyStatus.PLATEAU -> R.string.nutrition_adaptive_status_plateau
+    AdaptiveEnergyStatus.RAPID_LOSS_LBM_RISK -> R.string.nutrition_adaptive_status_rapid_loss
+    AdaptiveEnergyStatus.LOSING_TOO_SLOW -> R.string.nutrition_adaptive_status_losing_slow
+    AdaptiveEnergyStatus.GAINING_TOO_FAST -> R.string.nutrition_adaptive_status_gaining_fast
+    AdaptiveEnergyStatus.GAINING_TOO_SLOW -> R.string.nutrition_adaptive_status_gaining_slow
+}
+
+@StringRes
+fun AdaptiveConfidence.labelRes(): Int = when (this) {
+    AdaptiveConfidence.INSUFFICIENT_DATA -> R.string.nutrition_confidence_insufficient
+    AdaptiveConfidence.MEDIUM -> R.string.nutrition_confidence_medium
+    AdaptiveConfidence.HIGH -> R.string.nutrition_confidence_high
 }
 
 fun formatInstantShort(instant: Instant): String {

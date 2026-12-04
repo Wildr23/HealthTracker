@@ -146,6 +146,7 @@ import com.gymtracker.app.domain.holistic.StackOptimizationItem
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.components.CaffeineDecayChart
+import com.gymtracker.app.ui.nutrition.NutritionTab
 import com.gymtracker.app.ui.scale.ScaleBadgePill
 import com.gymtracker.app.ui.theme.CardElevated
 import com.gymtracker.app.ui.theme.CoralEnergy
@@ -186,6 +187,7 @@ fun StackScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var stackSubSection by rememberSaveable { mutableIntStateOf(0) }
     var selectedDayOffset by rememberSaveable { mutableIntStateOf(0) }
     var editingItemId by rememberSaveable { mutableStateOf<Long?>(null) }
     var prefillEntry by remember { mutableStateOf<SupplementReferenceEntry?>(null) }
@@ -238,6 +240,8 @@ fun StackScreen(
                     )
                 )
             }
+            selectedTab = 1
+            stackSubSection = 0
             editingItemId = null
             showAddSheet = true
             onPrefillConsumed()
@@ -344,12 +348,12 @@ fun StackScreen(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text(stringResource(R.string.stack_tab_today), maxLines = 1) }
+                    text = { Text(stringResource(R.string.stack_tab_food), maxLines = 1) }
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text(stringResource(R.string.stack_tab_inventory), maxLines = 1) }
+                    text = { Text(stringResource(R.string.stack_tab_stack), maxLines = 1) }
                 )
                 Tab(
                     selected = selectedTab == 2,
@@ -358,8 +362,26 @@ fun StackScreen(
                 )
             }
 
-            // Unified single header action bar (+ Add, Scan Bottle, Web Search, Guide)
-            if (selectedTab != 2) {
+            // Stack sub-section toggle (Today | My Stack) + unified header action bar
+            if (selectedTab == 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = stackSubSection == 0,
+                        onClick = { stackSubSection = 0 },
+                        label = { Text(stringResource(R.string.stack_tab_today), maxLines = 1) }
+                    )
+                    FilterChip(
+                        selected = stackSubSection == 1,
+                        onClick = { stackSubSection = 1 },
+                        label = { Text(stringResource(R.string.stack_tab_inventory), maxLines = 1) }
+                    )
+                }
+
                 val bottlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     if (uri != null) viewModel.scanSupplementBottleUri(uri, isUk)
                 }
@@ -586,63 +608,67 @@ fun StackScreen(
             }
 
             when (selectedTab) {
-                0 -> StackTodayTab(
-                    state = state,
-                    isUk = isUk,
-                    selectedDayOffset = selectedDayOffset,
-                    onSelectDayOffset = { offset ->
-                        selectedDayOffset = offset.coerceIn(StackViewModel.MIN_DAY_OFFSET, 0)
-                    },
-                    hasNotifPerm = hasNotifPerm,
-                    canExactAlarm = canExactAlarm,
-                    onRequestNotifPerm = openNotifPermission,
-                    onOpenExactAlarmSettings = openExactAlarmSettings,
-                    onOpenCompatGuide = { showCompatGuide = true },
-                    onSeedStarterStack = { viewModel.seedDefaultStack() },
-                    onOpenAddManual = {
-                        editingItemId = null
-                        prefillEntry = null
-                        showAddSheet = true
-                    },
-                    onToggleDose = { viewModel.toggleDose(it) },
-                    onOpenDoseTimePicker = { timeTargetDose = it },
-                    onTakeAllSlot = { grp, en, uk -> viewModel.takeAllInSlot(grp, en, uk) },
-                    onEditItem = { sw ->
-                        editingItemId = sw.item.id
-                        prefillEntry = null
-                        showAddSheet = true
-                    },
-                    onQuickCaffeine = { mg, en, uk -> viewModel.logQuickCaffeine(mg, en, uk) },
-                    onOpenCustomCaffeine = { showCustomCaffeineDialog = true },
-                    onEditCaffeineLog = { caffeineDialogTarget = it },
-                    onRestockClick = { restockTarget = it },
-                    onOpenBedtimePicker = { showBedtimeDialog = true },
-                    onApplyCreatineSplit = { viewModel.applyCreatineSplitRecommendation() }
-                )
-                1 -> StackInventoryTab(
-                    state = state,
-                    isUk = isUk,
-                    onToggleReminders = { enabled ->
-                        if (enabled && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            return@StackInventoryTab
-                        }
-                        viewModel.setRemindersEnabled(enabled)
-                    },
-                    onTestPush = {
-                        if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            viewModel.scheduleTestReminder()
-                        }
-                    },
-                    onEditItem = { shelf ->
-                        editingItemId = shelf.withSchedules.item.id
-                        prefillEntry = null
-                        showAddSheet = true
-                    },
-                    onRestockItem = { restockTarget = it }
-                )
+                0 -> NutritionTab(snackbarHostState = snackbarHostState)
+                1 -> if (stackSubSection == 0) {
+                    StackTodayTab(
+                        state = state,
+                        isUk = isUk,
+                        selectedDayOffset = selectedDayOffset,
+                        onSelectDayOffset = { offset ->
+                            selectedDayOffset = offset.coerceIn(StackViewModel.MIN_DAY_OFFSET, 0)
+                        },
+                        hasNotifPerm = hasNotifPerm,
+                        canExactAlarm = canExactAlarm,
+                        onRequestNotifPerm = openNotifPermission,
+                        onOpenExactAlarmSettings = openExactAlarmSettings,
+                        onOpenCompatGuide = { showCompatGuide = true },
+                        onSeedStarterStack = { viewModel.seedDefaultStack() },
+                        onOpenAddManual = {
+                            editingItemId = null
+                            prefillEntry = null
+                            showAddSheet = true
+                        },
+                        onToggleDose = { viewModel.toggleDose(it) },
+                        onOpenDoseTimePicker = { timeTargetDose = it },
+                        onTakeAllSlot = { grp, en, uk -> viewModel.takeAllInSlot(grp, en, uk) },
+                        onEditItem = { sw ->
+                            editingItemId = sw.item.id
+                            prefillEntry = null
+                            showAddSheet = true
+                        },
+                        onQuickCaffeine = { mg, en, uk -> viewModel.logQuickCaffeine(mg, en, uk) },
+                        onOpenCustomCaffeine = { showCustomCaffeineDialog = true },
+                        onEditCaffeineLog = { caffeineDialogTarget = it },
+                        onRestockClick = { restockTarget = it },
+                        onOpenBedtimePicker = { showBedtimeDialog = true },
+                        onApplyCreatineSplit = { viewModel.applyCreatineSplitRecommendation() }
+                    )
+                } else {
+                    StackInventoryTab(
+                        state = state,
+                        isUk = isUk,
+                        onToggleReminders = { enabled ->
+                            if (enabled && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                return@StackInventoryTab
+                            }
+                            viewModel.setRemindersEnabled(enabled)
+                        },
+                        onTestPush = {
+                            if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                viewModel.scheduleTestReminder()
+                            }
+                        },
+                        onEditItem = { shelf ->
+                            editingItemId = shelf.withSchedules.item.id
+                            prefillEntry = null
+                            showAddSheet = true
+                        },
+                        onRestockItem = { restockTarget = it }
+                    )
+                }
                 else -> StackHistoryTab(
                     state = state,
                     isUk = isUk,
