@@ -1,5 +1,6 @@
 package com.gymtracker.app.data.ai
 
+import android.util.Log
 import com.gymtracker.app.data.db.FoodLogSource
 import com.gymtracker.app.data.db.MealType
 import com.gymtracker.app.data.db.SavedFoodDao
@@ -80,12 +81,16 @@ class FoodAiParser @Inject constructor(
                 defaultMealType = defaultMealType
             )
             if (parsed.isNotEmpty()) {
+                Log.d(TAG, "parseText succeeded via ${routed.modelUsed}: ${parsed.size} item(s)")
                 return FoodParseResult(
                     items = parsed,
                     usedOfflineFallback = false,
                     modelUsed = routed.modelUsed
                 )
             }
+            Log.w(TAG, "parseText JSON parsed 0 items from ${routed.modelUsed}; snippet=${routed.text.take(200)}")
+        } else {
+            Log.w(TAG, "parseText router failed: ${aiResult.exceptionOrNull()?.message}")
         }
 
         // Offline / error fallback via fuzzy search over personal saved_foods catalog
@@ -123,6 +128,10 @@ class FoodAiParser @Inject constructor(
             }
         }
 
+        val totalBytes = imageParts.sumOf { it.second.size }
+        val mimes = imageParts.joinToString(",") { it.first }
+        Log.d(TAG, "parseVision calling AiModelRouter(VISION_OCR): parts=${imageParts.size}, mimes=$mimes, bytes=$totalBytes")
+
         val aiResult = aiModelRouter.generateVision(
             role = AiTaskRole.VISION_OCR,
             imageParts = imageParts,
@@ -130,6 +139,7 @@ class FoodAiParser @Inject constructor(
             jsonMode = true
         )
 
+        var parseFailureReason: String? = null
         if (aiResult.isSuccess) {
             val routed = aiResult.getOrThrow()
             val parsed = parseAiJson(
@@ -138,12 +148,19 @@ class FoodAiParser @Inject constructor(
                 defaultMealType = defaultMealType
             )
             if (parsed.isNotEmpty()) {
+                Log.d(TAG, "parseVision succeeded via ${routed.modelUsed}: ${parsed.size} item(s)")
                 return FoodParseResult(
                     items = parsed,
                     usedOfflineFallback = false,
                     modelUsed = routed.modelUsed
                 )
             }
+            parseFailureReason = "AI (${routed.modelUsed}) returned no food items"
+            Log.w(TAG, "parseVision JSON parsed 0 items from ${routed.modelUsed}; snippet=${routed.text.take(240)}")
+        } else {
+            val errMsg = aiResult.exceptionOrNull()?.message ?: "Vision AI request failed"
+            parseFailureReason = errMsg
+            Log.w(TAG, "parseVision router failed: $errMsg")
         }
 
         if (!userHint.isNullOrBlank()) {
@@ -156,19 +173,21 @@ class FoodAiParser @Inject constructor(
             return FoodParseResult(
                 items = fallbackItems,
                 usedOfflineFallback = true,
-                warning = aiResult.exceptionOrNull()?.message
+                warning = parseFailureReason
             )
         }
 
         return FoodParseResult(
             items = emptyList(),
             usedOfflineFallback = true,
-            warning = aiResult.exceptionOrNull()?.message ?: "Could not parse food from image"
+            warning = parseFailureReason ?: "Could not parse food from image"
         )
     }
 
     companion object {
+        private const val TAG = "FoodAiParser"
         private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
+        private val NUMBER_TOKEN_REGEX = Regex("""-?\d+(?:[.,]\d+)?""")
 
         private val SEGMENT_SPLIT_REGEX = Regex("""[,;+\n]|\s+(?:і|та|and)\s+""", RegexOption.IGNORE_CASE)
         private val GRAMS_REGEX = Regex("""(\d+(?:[.,]\d+)?)\s*(?:g|gr|grams|г|гр|мл|ml)\b""", RegexOption.IGNORE_CASE)
@@ -198,10 +217,19 @@ Rules:
 - grams must be > 0.
 - Keep kcal consistent with 4*protein_g + 4*carbs_g + 9*fat_g (within ~15%)."""
 
-        private const val VISION_INSTRUCTION = """Analyze the provided food photo or nutrition facts label (Ukrainian or English).
-If it is a plated meal, identify each distinct food item and estimate portion grams and macros.
-If it is a packaged nutrition label, extract the product name and macros for the serving size (or 100g if serving size is not stated).
-Return ONLY valid JSON matching this exact schema:
+        private const val VISION_INSTRUCTION = """You are a precise sports nutrition vision parser supporting Ukrainian and English.
+Analyze the provided image carefully and handle BOTH cases:
+Case A — Cooked meal / plate / bowl / food photo:
+- Identify every distinct food item visible and estimate realistic cooked/as-eaten weight in grams and macronutrients.
+
+Case B — Packaged food product (front-of-package OR nutrition facts / КБЖУ / Поживна цінність label):
+- Extract the product name (in the label's language, Ukrainian or English).
+- If a per-100g nutrition table (КБЖУ / на 100 г / per 100g) is visible, read exact kcal, protein_g, fat_g, carbs_g, fiber_g.
+- If a net weight / package weight or serving size is also clearly visible, scale macros to that weight and set "grams" to that weight.
+- If ONLY a per-100g table is visible and total net weight is NOT shown, set "grams": 100.0 and return the exact per-100g values (NEVER fail or return empty just because total grams is missing).
+- If only the front of the package is visible without a nutrition table, identify the packaged food product and estimate realistic macros for the visible net weight (or 100.0g if unknown).
+
+Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
 {
   "items": [
     {
@@ -216,7 +244,10 @@ Return ONLY valid JSON matching this exact schema:
       "confidence": 0.85
     }
   ]
-}"""
+}
+Rules:
+- All numeric fields must be non-negative JSON numbers (default fiber_g to 0.0 if absent).
+- grams must be > 0 (default to 100.0 if unknown)."""
 
         /**
          * Pure-Kotlin parser for Gemini JSON responses (tolerates markdown fences, bare arrays,
@@ -227,35 +258,46 @@ Return ONLY valid JSON matching this exact schema:
             source: FoodLogSource = FoodLogSource.AI_TEXT,
             defaultMealType: MealType? = null
         ): List<ParsedFoodItem> {
-            val cleaned = rawText.trim()
-                .removePrefix("```json")
-                .removePrefix("```")
-                .removeSuffix("```")
-                .trim()
+            val cleaned = stripMarkdownFences(rawText)
             if (cleaned.isBlank()) return emptyList()
 
             val element = runCatching {
                 val candidate = extractJsonContainer(cleaned)
                 lenientJson.parseToJsonElement(candidate)
+            }.onFailure { err ->
+                Log.w(TAG, "parseAiJson failed to parse JSON: ${err.message}")
             }.getOrNull() ?: return emptyList()
 
-            val array: JsonArray = when (element) {
-                is JsonArray -> element
-                is JsonObject -> element["items"] as? JsonArray
-                    ?: element["foods"] as? JsonArray
-                    ?: return emptyList()
-                else -> return emptyList()
+            val nodes: List<JsonObject> = when (element) {
+                is JsonArray -> element.mapNotNull { it as? JsonObject }
+                is JsonObject -> {
+                    val arr = element["items"] as? JsonArray ?: element["foods"] as? JsonArray
+                    when {
+                        arr != null -> arr.mapNotNull { it as? JsonObject }
+                        element.str("name") != null || element.str("product_name") != null || element.str("title") != null -> listOf(element)
+                        else -> emptyList()
+                    }
+                }
+                else -> emptyList()
             }
 
-            return array.mapNotNull { node ->
-                val obj = node as? JsonObject ?: return@mapNotNull null
-                val name = obj.str("name")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val grams = (obj.dbl("grams") ?: obj.dbl("weight_g") ?: 100.0).coerceAtLeast(1.0)
-                val protein = (obj.dbl("protein_g") ?: obj.dbl("proteinG") ?: obj.dbl("protein") ?: 0.0).coerceAtLeast(0.0)
-                val fat = (obj.dbl("fat_g") ?: obj.dbl("fatG") ?: obj.dbl("fat") ?: 0.0).coerceAtLeast(0.0)
-                val carbs = (obj.dbl("carbs_g") ?: obj.dbl("carbsG") ?: obj.dbl("carbs") ?: 0.0).coerceAtLeast(0.0)
-                val fiber = (obj.dbl("fiber_g") ?: obj.dbl("fiberG") ?: obj.dbl("fiber") ?: 0.0).coerceAtLeast(0.0)
-                val rawKcal = obj.dbl("kcal") ?: obj.dbl("calories")
+            return nodes.mapNotNull { obj ->
+                val name = (obj.str("name") ?: obj.str("product_name") ?: obj.str("title"))
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val grams = (obj.dbl("grams") ?: obj.dbl("weight_g") ?: obj.dbl("serving_g") ?: obj.dbl("net_weight_g"))
+                    ?.takeIf { it > 0.0 }
+                    ?: 100.0
+                val protein = (obj.dbl("protein_g") ?: obj.dbl("proteinG") ?: obj.dbl("protein") ?: obj.dbl("protein_per_100g") ?: 0.0)
+                    .coerceAtLeast(0.0)
+                val fat = (obj.dbl("fat_g") ?: obj.dbl("fatG") ?: obj.dbl("fat") ?: obj.dbl("fat_per_100g") ?: 0.0)
+                    .coerceAtLeast(0.0)
+                val carbs = (obj.dbl("carbs_g") ?: obj.dbl("carbsG") ?: obj.dbl("carbs") ?: obj.dbl("carbs_per_100g") ?: 0.0)
+                    .coerceAtLeast(0.0)
+                val fiber = (obj.dbl("fiber_g") ?: obj.dbl("fiberG") ?: obj.dbl("fiber") ?: obj.dbl("fiber_per_100g") ?: 0.0)
+                    .coerceAtLeast(0.0)
+                val rawKcal = obj.dbl("kcal") ?: obj.dbl("calories") ?: obj.dbl("kcal_per_100g")
                 val kcal = (rawKcal ?: (protein * 4.0 + carbs * 4.0 + fat * 9.0)).coerceAtLeast(0.0)
                 val mealType = (obj.str("meal_type") ?: obj.str("mealType"))
                     ?.uppercase()
@@ -428,11 +470,23 @@ Return ONLY valid JSON matching this exact schema:
             }
         }
 
+        private fun stripMarkdownFences(rawText: String): String {
+            val trimmed = rawText.trim()
+            val fenceRegex = Regex("""```(?:json)?\s*([\s\S]*?)```""", RegexOption.IGNORE_CASE)
+            val fencedMatch = fenceRegex.find(trimmed)
+            return (fencedMatch?.groupValues?.getOrNull(1) ?: trimmed).trim()
+        }
+
         private fun JsonObject.str(key: String): String? =
             (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull
 
-        private fun JsonObject.dbl(key: String): Double? =
-            (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.doubleOrNull
+        private fun JsonObject.dbl(key: String): Double? {
+            val prim = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull } ?: return null
+            prim.doubleOrNull?.let { return it }
+            val raw = prim.contentOrNull?.trim().orEmpty()
+            if (raw.isBlank()) return null
+            return NUMBER_TOKEN_REGEX.find(raw)?.value?.replace(',', '.')?.toDoubleOrNull()
+        }
 
         private fun round1(v: Double): Double = (v * 10.0).roundToInt() / 10.0
         private fun round2(v: Double): Double = (v * 100.0).roundToInt() / 100.0

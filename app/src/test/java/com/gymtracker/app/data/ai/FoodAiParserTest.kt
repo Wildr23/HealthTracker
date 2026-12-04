@@ -134,4 +134,124 @@ class FoodAiParserTest {
         assertEquals(160.0, oats.first().grams, 0.01)
         assertTrue(oats.first().kcal > 570.0)
     }
+
+    @Test
+    fun `parseAiJson handles per-100g nutrition label JSON without net weight and numeric strings`() {
+        val raw = """
+            {
+              "items": [
+                {
+                  "name": "Сир кисломолочний 5%",
+                  "grams": null,
+                  "kcal": "121 ккал",
+                  "protein_g": "16,5 г",
+                  "fat_g": "5.0",
+                  "carbs_g": "1,8"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val items = FoodAiParser.parseAiJson(
+            rawText = raw,
+            source = FoodLogSource.AI_VISION,
+            defaultMealType = MealType.BREAKFAST
+        )
+
+        assertEquals(1, items.size)
+        val item = items.first()
+        assertEquals("Сир кисломолочний 5%", item.name)
+        assertEquals(100.0, item.grams, 0.01)
+        assertEquals(121.0, item.kcal, 0.01)
+        assertEquals(16.5, item.proteinG, 0.01)
+        assertEquals(5.0, item.fatG, 0.01)
+        assertEquals(1.8, item.carbsG, 0.01)
+        assertEquals(0.0, item.fiberG, 0.01)
+        assertEquals(FoodLogSource.AI_VISION, item.source)
+        assertEquals(MealType.BREAKFAST, item.mealType)
+    }
+
+    @Test
+    fun `parseAiJson handles multi-item plated meal vision JSON`() {
+        val raw = """
+            {
+              "items": [
+                {
+                  "name": "Grilled Salmon",
+                  "grams": 180,
+                  "kcal": 374,
+                  "protein_g": 36.0,
+                  "fat_g": 24.0,
+                  "carbs_g": 0.0,
+                  "fiber_g": 0.0
+                },
+                {
+                  "name": "Steamed Rice",
+                  "grams": 160,
+                  "kcal": 208,
+                  "protein_g": 4.3,
+                  "fat_g": 0.4,
+                  "carbs_g": 45.0,
+                  "fiber_g": 0.6
+                },
+                {
+                  "name": "Avocado Salad",
+                  "grams": 90,
+                  "kcal": 120,
+                  "protein_g": 1.8,
+                  "fat_g": 10.5,
+                  "carbs_g": 6.2,
+                  "fiber_g": 4.5
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val items = FoodAiParser.parseAiJson(
+            rawText = raw,
+            source = FoodLogSource.AI_VISION,
+            defaultMealType = MealType.DINNER
+        )
+
+        assertEquals(3, items.size)
+        assertEquals("Grilled Salmon", items[0].name)
+        assertEquals(180.0, items[0].grams, 0.01)
+        assertEquals("Steamed Rice", items[1].name)
+        assertEquals("Avocado Salad", items[2].name)
+        assertEquals(4.5, items[2].fiberG, 0.01)
+        assertTrue(items.all { it.source == FoodLogSource.AI_VISION && it.mealType == MealType.DINNER })
+    }
+
+    @Test
+    fun `parseAiJson strips markdown fences with surrounding prose and accepts single-item object`() {
+        val raw = """
+            Here is the nutrition label breakdown:
+            ```json
+            {
+              "product_name": "Протеїновий батончик",
+              "grams": 0,
+              "kcal_per_100g": 365,
+              "protein_per_100g": 32.0,
+              "fat_per_100g": 12.5,
+              "carbs_per_100g": 29.0
+            }
+            ```
+            Hope this helps!
+        """.trimIndent()
+
+        val items = FoodAiParser.parseAiJson(
+            rawText = raw,
+            source = FoodLogSource.AI_VISION,
+            defaultMealType = MealType.SNACK
+        )
+
+        assertEquals(1, items.size)
+        assertEquals("Протеїновий батончик", items[0].name)
+        assertEquals(100.0, items[0].grams, 0.01)
+        assertEquals(365.0, items[0].kcal, 0.01)
+        assertEquals(32.0, items[0].proteinG, 0.01)
+        assertEquals(12.5, items[0].fatG, 0.01)
+        assertEquals(29.0, items[0].carbsG, 0.01)
+        assertEquals(0.0, items[0].fiberG, 0.01)
+    }
 }

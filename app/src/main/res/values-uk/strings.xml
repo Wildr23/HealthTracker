@@ -1161,7 +1161,8 @@
     <string name="nutrition_btn_manual_add">Вручну</string>
     <string name="nutrition_no_api_key_hint">Немає ключа Gemini — доступний офлайн-каталог та ручне додавання</string>
     <string name="nutrition_parse_empty_error">Не вдалося розпізнати страви. Уточни опис або додай вручну.</string>
-    <string name="nutrition_parse_image_read_error">Не вдалося прочитати вибране фото.</string>
+    <string name="nutrition_parse_image_read_error">Не вдалося декодувати вибране фото.</string>
+    <string name="nutrition_parse_ai_error">Помилка ШІ-розпізнавання. Перевір інтернет або ключ Gemini.</string>
     <string name="nutrition_parse_offline_banner">Офлайн-пошук: знайдено у твоїх збережених продуктах</string>
     <string name="nutrition_parse_model_badge">ШІ • %1$s</string>
     <string name="nutrition_preview_title">Перевірка та збереження</string>

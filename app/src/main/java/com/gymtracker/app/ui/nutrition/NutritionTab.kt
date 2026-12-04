@@ -800,12 +800,24 @@ private fun QuickFoodInputCard(
                 val baseMsg = when (kind) {
                     NutritionErrorKind.PARSE_EMPTY -> stringResource(R.string.nutrition_parse_empty_error)
                     NutritionErrorKind.IMAGE_READ_FAILED -> stringResource(R.string.nutrition_parse_image_read_error)
+                    NutritionErrorKind.AI_NETWORK_ERROR -> stringResource(R.string.nutrition_parse_ai_error)
                 }
-                Text(
-                    text = baseMsg,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CoralEnergy
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = baseMsg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CoralEnergy
+                    )
+                    state.parseErrorDetail?.takeIf { it.isNotBlank() }?.let { detail ->
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CoralEnergy.copy(alpha = 0.8f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }

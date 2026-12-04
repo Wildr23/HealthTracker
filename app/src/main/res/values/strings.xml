@@ -1155,7 +1155,8 @@
     <string name="nutrition_btn_manual_add">Manual</string>
     <string name="nutrition_no_api_key_hint">No Gemini key — offline catalog search &amp; manual add are available</string>
     <string name="nutrition_parse_empty_error">Could not recognize food items. Try refining the text or add manually.</string>
-    <string name="nutrition_parse_image_read_error">Could not read the selected image.</string>
+    <string name="nutrition_parse_image_read_error">Could not decode the selected photo.</string>
+    <string name="nutrition_parse_ai_error">AI recognition error. Check connection or Gemini API key.</string>
     <string name="nutrition_parse_offline_banner">Offline fallback: matched from your saved foods</string>
     <string name="nutrition_parse_model_badge">AI • %1$s</string>
     <string name="nutrition_preview_title">Review &amp; Save</string>

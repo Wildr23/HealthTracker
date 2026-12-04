@@ -1,6 +1,7 @@
 package com.gymtracker.app.ui.nutrition
 
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gymtracker.app.data.ai.FoodAiParser
@@ -39,7 +40,8 @@ import kotlin.math.roundToInt
 
 enum class NutritionErrorKind {
     PARSE_EMPTY,
-    IMAGE_READ_FAILED
+    IMAGE_READ_FAILED,
+    AI_NETWORK_ERROR
 }
 
 data class NutritionDraftItem(
@@ -262,14 +264,23 @@ class NutritionViewModel @Inject constructor(
                     input = trimmed,
                     defaultMealType = cur.selectedMealType
                 )
+            }.onFailure { err ->
+                Log.w(TAG, "calculateFromText threw: ${err.message}", err)
             }.getOrNull()
 
             if (result == null || result.items.isEmpty()) {
+                val warn = result?.warning
+                val kind = if (isAiOrNetworkError(warn)) {
+                    NutritionErrorKind.AI_NETWORK_ERROR
+                } else {
+                    NutritionErrorKind.PARSE_EMPTY
+                }
+                Log.w(TAG, "calculateFromText failed kind=$kind detail=$warn")
                 inputStateFlow.update {
                     it.copy(
                         isParsingText = false,
-                        parseErrorKind = NutritionErrorKind.PARSE_EMPTY,
-                        parseErrorDetail = result?.warning
+                        parseErrorKind = kind,
+                        parseErrorDetail = conciseDetail(warn)
                     )
                 }
                 return@launch
@@ -300,38 +311,53 @@ class NutritionViewModel @Inject constructor(
             inputStateFlow.update {
                 it.copy(isScanningPhoto = true, parseErrorKind = null, parseErrorDetail = null)
             }
-            val imagePart = photoEncoder.encodeUriToJpeg(uri)
-            if (imagePart == null) {
+            Log.d(TAG, "scanFoodPhoto started uri=$uri")
+            val encoded = photoEncoder.encodeUriToJpeg(uri)
+            if (encoded is FoodPhotoEncodeResult.Failure) {
+                Log.w(TAG, "scanFoodPhoto decode failed: ${encoded.reason}")
                 inputStateFlow.update {
                     it.copy(
                         isScanningPhoto = false,
                         parseErrorKind = NutritionErrorKind.IMAGE_READ_FAILED,
-                        parseErrorDetail = null
+                        parseErrorDetail = conciseDetail(encoded.reason)
                     )
                 }
                 return@launch
             }
+
+            val success = encoded as FoodPhotoEncodeResult.Success
+            Log.d(TAG, "scanFoodPhoto decoded ${success.width}x${success.height} (${success.bytes.size} bytes), calling FoodAiParser.parseVision")
 
             val hint = cur.quickInputText.trim().takeIf { it.isNotBlank() }
             val result = runCatching {
                 foodAiParser.parseVision(
-                    imageParts = listOf(imagePart),
+                    imageParts = listOf(success.mimeType to success.bytes),
                     userHint = hint,
                     defaultMealType = cur.selectedMealType
                 )
+            }.onFailure { err ->
+                Log.w(TAG, "scanFoodPhoto parseVision threw: ${err.message}", err)
             }.getOrNull()
 
             if (result == null || result.items.isEmpty()) {
+                val warn = result?.warning
+                val kind = if (isAiOrNetworkError(warn)) {
+                    NutritionErrorKind.AI_NETWORK_ERROR
+                } else {
+                    NutritionErrorKind.PARSE_EMPTY
+                }
+                Log.w(TAG, "scanFoodPhoto failed kind=$kind detail=$warn")
                 inputStateFlow.update {
                     it.copy(
                         isScanningPhoto = false,
-                        parseErrorKind = NutritionErrorKind.PARSE_EMPTY,
-                        parseErrorDetail = result?.warning
+                        parseErrorKind = kind,
+                        parseErrorDetail = conciseDetail(warn)
                     )
                 }
                 return@launch
             }
 
+            Log.d(TAG, "scanFoodPhoto recognized ${result.items.size} item(s) via ${result.modelUsed ?: "offline"}")
             val drafts = result.items.map {
                 NutritionDraftItem.fromParsed(it, cur.selectedMealType)
             }
@@ -592,7 +618,26 @@ class NutritionViewModel @Inject constructor(
     )
 
     companion object {
+        private const val TAG = "NutritionViewModel"
         const val MIN_DAY_OFFSET: Int = -30
+
+        private fun isAiOrNetworkError(warning: String?): Boolean {
+            if (warning.isNullOrBlank()) return false
+            val low = warning.lowercase()
+            return low.contains("http") ||
+                low.contains("api key") ||
+                low.contains("gemini") ||
+                low.contains("timeout") ||
+                low.contains("timed out") ||
+                low.contains("unknownhost") ||
+                low.contains("connect") ||
+                low.contains("i/o error") ||
+                low.contains("socket") ||
+                low.contains("failed for role")
+        }
+
+        private fun conciseDetail(raw: String?): String? =
+            raw?.trim()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotBlank() }?.take(140)
 
         fun defaultMealTypeForTime(time: LocalTime): MealType = when {
             time.hour in 4..10 -> MealType.BREAKFAST
