@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FitnessCenter
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.AssistChip
@@ -88,6 +90,7 @@ fun TodayScreen(
     onOpenWorkoutSummary: (Long) -> Unit,
     onOpenWatchActivity: () -> Unit = {},
     onOpenStack: () -> Unit = {},
+    onOpenFood: () -> Unit = {},
     onOpenSleepDetail: (String?) -> Unit = {},
     syncTrigger: Int = 0,
     viewModel: TodayViewModel = hiltViewModel()
@@ -499,6 +502,163 @@ fun TodayScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // 3b. Compact Today's Nutrition Summary Card (-> Food sub-tab)
+        item(key = "today_nutrition_summary") {
+            val targetKcal = state.nutritionTargetKcal.coerceAtLeast(1)
+            val consumedKcal = state.nutritionConsumedKcal
+            val remKcal = (targetKcal - consumedKcal).coerceAtLeast(0)
+            val kcalProg = (consumedKcal.toFloat() / targetKcal.toFloat()).coerceIn(0f, 1f)
+            val isOverKcal = consumedKcal > targetKcal
+
+            val targetProtein = state.nutritionTargetProteinG.coerceAtLeast(1)
+            val consumedProtein = state.nutritionConsumedProteinG.roundToInt()
+            val remProtein = (targetProtein - consumedProtein).coerceAtLeast(0)
+            val proteinProg = (state.nutritionConsumedProteinG / targetProtein.toDouble()).toFloat().coerceIn(0f, 1f)
+
+            val kcalUnit = stringResource(R.string.nutrition_kcal_unit)
+            val gUnit = stringResource(R.string.nutrition_g_unit)
+            val pShort = stringResource(R.string.nutrition_macro_protein).take(1)
+            val fShort = stringResource(R.string.nutrition_macro_fat).take(1)
+            val cShort = stringResource(R.string.nutrition_macro_carbs).take(1)
+
+            ObsidianCard(
+                onClick = onOpenFood,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Restaurant,
+                            contentDescription = null,
+                            tint = semantic.statusGood,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.today_nutrition_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            onClick = onOpenFood
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.today_nutrition_add_food),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.today_nutrition_kcal_label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "$consumedKcal / $targetKcal $kcalUnit",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isOverKcal) semantic.statusAlert else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { kcalProg },
+                                color = if (isOverKcal) semantic.statusAlert else MaterialTheme.colorScheme.primary,
+                                trackColor = semantic.cardElevated,
+                                gapSize = 0.dp,
+                                drawStopIndicator = {},
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.nutrition_macro_protein),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "$consumedProtein / $targetProtein $gUnit",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { proteinProg },
+                                color = semantic.statusGood,
+                                trackColor = semantic.cardElevated,
+                                gapSize = 0.dp,
+                                drawStopIndicator = {},
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(
+                            R.string.today_nutrition_remaining_line,
+                            remKcal,
+                            "$pShort ${remProtein}$gUnit",
+                            "$fShort ${state.nutritionRemainingFatG.roundToInt()}$gUnit",
+                            "$cShort ${state.nutritionRemainingCarbsG.roundToInt()}$gUnit"
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

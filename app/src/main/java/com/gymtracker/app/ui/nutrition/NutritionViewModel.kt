@@ -10,12 +10,17 @@ import com.gymtracker.app.data.db.FoodLogEntity
 import com.gymtracker.app.data.db.FoodLogSource
 import com.gymtracker.app.data.db.MealType
 import com.gymtracker.app.data.db.SavedFoodEntity
+import com.gymtracker.app.data.db.WorkoutDao
 import com.gymtracker.app.data.prefs.NutritionGoalMode
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.DailyNutritionSummary
 import com.gymtracker.app.data.repo.NutritionRepository
 import com.gymtracker.app.domain.AdaptiveEnergyRecommendation
+import com.gymtracker.app.domain.MealRecommendationEngine
+import com.gymtracker.app.domain.MealRecommendationInput
+import com.gymtracker.app.domain.MealRecommendationPlan
+import com.gymtracker.app.domain.MealSuggestion
 import com.gymtracker.app.domain.StackDayClock
 import com.gymtracker.app.domain.StackProteinContribution
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -131,7 +136,12 @@ data class NutritionUiState(
     val previewModelUsed: String? = null,
     val showPreviewSheet: Boolean = false,
     val adaptiveEnergy: AdaptiveEnergyRecommendation? = null,
-    val isLoadingAdaptiveEnergy: Boolean = false
+    val isLoadingAdaptiveEnergy: Boolean = false,
+    val isTrainingDay: Boolean = false,
+    val mealRecommendationPlan: MealRecommendationPlan? = null,
+    val aiMealIdeas: List<MealSuggestion> = emptyList(),
+    val isLoadingAiMealIdeas: Boolean = false,
+    val aiMealIdeasError: String? = null
 )
 
 sealed interface NutritionSnackbarEvent {
@@ -147,13 +157,15 @@ class NutritionViewModel @Inject constructor(
     private val nutritionRepository: NutritionRepository,
     private val foodAiParser: FoodAiParser,
     private val prefsRepo: UserPreferencesRepository,
-    private val photoEncoder: FoodPhotoEncoder
+    private val photoEncoder: FoodPhotoEncoder,
+    private val workoutDao: WorkoutDao
 ) : ViewModel() {
 
     private val clockTick = MutableStateFlow(0L)
     private val selectedDayOffsetFlow = MutableStateFlow(0)
     private val inputStateFlow = MutableStateFlow(InputState())
     private val adaptiveStateFlow = MutableStateFlow(AdaptiveState())
+    private val aiIdeasStateFlow = MutableStateFlow(AiMealIdeasState())
 
     private val _events = MutableSharedFlow<NutritionSnackbarEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
@@ -170,13 +182,42 @@ class NutritionViewModel @Inject constructor(
         nutritionRepository.observeDailySummary(sel.selectedDate)
     }
 
+    private val trainingDayFlow = combine(
+        dateTriggerFlow,
+        workoutDao.observeActiveWorkout(),
+        workoutDao.observeCompletedWorkoutsFull()
+    ) { dateSel, active, completed ->
+        val zone = ZoneId.systemDefault()
+        val targetDate = dateSel.selectedDate
+        val activeOnDate = active != null &&
+            StackDayClock.logicalDateFor(active.workout.startedAt, zone) == targetDate
+        val completedOnDate = completed.any { wf ->
+            !wf.workout.excludedFromStats &&
+                StackDayClock.logicalDateFor(wf.workout.startedAt, zone) == targetDate
+        }
+        activeOnDate || completedOnDate
+    }
+
+    private val auxStateFlow = combine(
+        inputStateFlow,
+        adaptiveStateFlow,
+        aiIdeasStateFlow,
+        trainingDayFlow
+    ) { input, adaptive, aiIdeas, isTrainingDay ->
+        AuxBundle(input, adaptive, aiIdeas, isTrainingDay)
+    }
+
     val uiState: StateFlow<NutritionUiState> = combine(
         dateTriggerFlow,
         dailySummaryFlow,
         nutritionRepository.observeSavedFoods(),
         prefsRepo.preferences,
-        combine(inputStateFlow, adaptiveStateFlow) { input, adaptive -> input to adaptive }
-    ) { dateSel, summary, savedFoods, prefs, (input, adaptive) ->
+        auxStateFlow
+    ) { dateSel, summary, savedFoods, prefs, aux ->
+        val input = aux.input
+        val adaptive = aux.adaptive
+        val aiIdeas = aux.aiIdeas
+        val isTrainingDay = aux.isTrainingDay
         val mealOrder = listOf(MealType.BREAKFAST, MealType.LUNCH, MealType.DINNER, MealType.SNACK)
         val grouped = mealOrder.associateWith { meal ->
             summary.foodLogs.filter { it.mealType == meal }
@@ -185,6 +226,21 @@ class NutritionViewModel @Inject constructor(
         val distribution = mealOrder.associateWith { meal ->
             summary.foodLogs.filter { it.mealType == meal }.sumOf { it.kcal }
         }
+
+        val mealPlan = MealRecommendationEngine.recommend(
+            MealRecommendationInput(
+                remainingKcal = prefs.targetKcal - summary.totalKcal,
+                remainingProteinG = prefs.targetProteinG - summary.totalProteinG,
+                remainingFatG = prefs.targetFatG - summary.totalFatG,
+                remainingCarbsG = prefs.targetCarbsG - summary.totalCarbsG,
+                remainingFiberG = prefs.targetFiberG - summary.totalFiberG,
+                targetKcal = prefs.targetKcal,
+                targetProteinG = prefs.targetProteinG,
+                currentTime = LocalTime.now(),
+                isTrainingDay = isTrainingDay,
+                savedFoods = savedFoods
+            )
+        )
 
         NutritionUiState(
             logicalToday = dateSel.logicalToday,
@@ -214,7 +270,12 @@ class NutritionViewModel @Inject constructor(
             previewModelUsed = input.previewModelUsed,
             showPreviewSheet = input.showPreviewSheet,
             adaptiveEnergy = adaptive.recommendation,
-            isLoadingAdaptiveEnergy = adaptive.isLoading
+            isLoadingAdaptiveEnergy = adaptive.isLoading,
+            isTrainingDay = isTrainingDay,
+            mealRecommendationPlan = mealPlan,
+            aiMealIdeas = aiIdeas.ideas,
+            isLoadingAiMealIdeas = aiIdeas.isLoading,
+            aiMealIdeasError = aiIdeas.error
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NutritionUiState())
 
@@ -585,6 +646,114 @@ class NutritionViewModel @Inject constructor(
         }
     }
 
+    fun generateAiMealIdeas(isUk: Boolean) {
+        if (aiIdeasStateFlow.value.isLoading) return
+        val st = uiState.value
+        val plan = st.mealRecommendationPlan
+        val nextSlot = plan?.nextMealSlot ?: MealRecommendationEngine.inferNextMealSlot(LocalTime.now())
+        val isLateNight = plan?.isLateNight ?: MealRecommendationEngine.isLateNight(LocalTime.now())
+
+        viewModelScope.launch {
+            aiIdeasStateFlow.update { it.copy(isLoading = true, error = null) }
+            foodAiParser.suggestMealsWithAi(
+                remainingKcal = st.targetKcal - st.summary.totalKcal,
+                remainingProteinG = st.targetProteinG - st.summary.totalProteinG,
+                remainingFatG = st.targetFatG - st.summary.totalFatG,
+                remainingCarbsG = st.targetCarbsG - st.summary.totalCarbsG,
+                remainingFiberG = st.targetFiberG - st.summary.totalFiberG,
+                nextMealSlot = nextSlot,
+                isTrainingDay = st.isTrainingDay,
+                isLateNight = isLateNight,
+                isUk = isUk
+            ).onSuccess { ideas ->
+                aiIdeasStateFlow.value = AiMealIdeasState(
+                    ideas = ideas,
+                    isLoading = false,
+                    error = null
+                )
+            }.onFailure { err ->
+                aiIdeasStateFlow.update {
+                    it.copy(
+                        isLoading = false,
+                        error = conciseDetail(err.message)
+                    )
+                }
+            }
+        }
+    }
+
+    fun openMealSuggestionInPreview(suggestion: MealSuggestion, isUk: Boolean) {
+        val localizedName = if (isUk) suggestion.nameUk else suggestion.nameEn
+        val source = when {
+            suggestion.fromCatalog -> FoodLogSource.CATALOG
+            suggestion.isAiIdea -> FoodLogSource.AI_TEXT
+            else -> FoodLogSource.MANUAL
+        }
+        val draft = NutritionDraftItem(
+            name = localizedName,
+            grams = suggestion.grams,
+            kcal = suggestion.kcal,
+            proteinG = suggestion.proteinG,
+            fatG = suggestion.fatG,
+            carbsG = suggestion.carbsG,
+            fiberG = suggestion.fiberG,
+            mealType = suggestion.mealType,
+            source = source,
+            matchedSavedFoodId = suggestion.savedFoodId
+        )
+        inputStateFlow.update {
+            it.copy(
+                selectedMealType = suggestion.mealType,
+                previewDrafts = listOf(draft),
+                previewUsedOfflineFallback = !suggestion.isAiIdea,
+                previewModelUsed = null,
+                showPreviewSheet = true,
+                parseErrorKind = null,
+                parseErrorDetail = null
+            )
+        }
+    }
+
+    fun logMealSuggestionDirectly(suggestion: MealSuggestion, isUk: Boolean) {
+        val savedId = suggestion.savedFoodId
+        if (savedId != null) {
+            logFromSavedFood(
+                savedFoodId = savedId,
+                grams = suggestion.grams,
+                mealType = suggestion.mealType
+            )
+            return
+        }
+        val localizedName = if (isUk) suggestion.nameUk else suggestion.nameEn
+        val targetDate = uiState.value.selectedDate
+        val source = if (suggestion.isAiIdea) FoodLogSource.AI_TEXT else FoodLogSource.MANUAL
+        viewModelScope.launch {
+            val inserted = nutritionRepository.logFoodItems(
+                items = listOf(
+                    ParsedFoodItem(
+                        name = localizedName,
+                        grams = suggestion.grams.coerceAtLeast(1.0),
+                        kcal = suggestion.kcal.coerceAtLeast(0.0),
+                        proteinG = suggestion.proteinG.coerceAtLeast(0.0),
+                        fatG = suggestion.fatG.coerceAtLeast(0.0),
+                        carbsG = suggestion.carbsG.coerceAtLeast(0.0),
+                        fiberG = suggestion.fiberG.coerceAtLeast(0.0),
+                        mealType = suggestion.mealType,
+                        source = source
+                    )
+                ),
+                logicalDate = targetDate,
+                defaultMealType = suggestion.mealType,
+                loggedAt = resolvedLoggedAt(targetDate),
+                upsertToCatalog = true
+            )
+            if (inserted.isNotEmpty()) {
+                _events.tryEmit(NutritionSnackbarEvent.LoggedItems(inserted.size))
+                refreshAdaptiveEnergy()
+            }
+        }
+    }
+
     private fun resolvedLoggedAt(logicalDate: LocalDate): Instant =
         StackDayClock.defaultTakenAtForLogicalDate(
             selectedLogicalDate = logicalDate,
@@ -615,6 +784,19 @@ class NutritionViewModel @Inject constructor(
     private data class AdaptiveState(
         val recommendation: AdaptiveEnergyRecommendation? = null,
         val isLoading: Boolean = false
+    )
+
+    private data class AiMealIdeasState(
+        val ideas: List<MealSuggestion> = emptyList(),
+        val isLoading: Boolean = false,
+        val error: String? = null
+    )
+
+    private data class AuxBundle(
+        val input: InputState,
+        val adaptive: AdaptiveState,
+        val aiIdeas: AiMealIdeasState,
+        val isTrainingDay: Boolean
     )
 
     companion object {

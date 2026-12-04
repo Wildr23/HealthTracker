@@ -14,6 +14,9 @@ import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.prefs.NutritionGoalMode
 import com.gymtracker.app.domain.AdaptiveConfidence
 import com.gymtracker.app.domain.AdaptiveEnergyStatus
+import com.gymtracker.app.domain.MealHeadlineKind
+import com.gymtracker.app.domain.MealSuggestionTag
+import com.gymtracker.app.domain.StackRecommendationCategory
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -118,6 +121,33 @@ fun AdaptiveConfidence.labelRes(): Int = when (this) {
     AdaptiveConfidence.INSUFFICIENT_DATA -> R.string.nutrition_confidence_insufficient
     AdaptiveConfidence.MEDIUM -> R.string.nutrition_confidence_medium
     AdaptiveConfidence.HIGH -> R.string.nutrition_confidence_high
+}
+
+@StringRes
+fun MealHeadlineKind.labelRes(): Int = when (this) {
+    MealHeadlineKind.DAY_ON_TARGET -> R.string.nutrition_rec_headline_on_target
+    MealHeadlineKind.PROTEIN_PRIORITY -> R.string.nutrition_rec_headline_protein
+    MealHeadlineKind.LATE_NIGHT_LIGHT -> R.string.nutrition_rec_headline_late_night
+    MealHeadlineKind.TRAINING_FUEL -> R.string.nutrition_rec_headline_training
+    MealHeadlineKind.BALANCED_FILL -> R.string.nutrition_rec_headline_balanced
+}
+
+@StringRes
+fun MealSuggestionTag.labelRes(): Int = when (this) {
+    MealSuggestionTag.HIGH_PROTEIN -> R.string.nutrition_rec_tag_high_protein
+    MealSuggestionTag.TRAINING_CARBS -> R.string.nutrition_rec_tag_training_carbs
+    MealSuggestionTag.SLOW_PROTEIN -> R.string.nutrition_rec_tag_slow_protein
+    MealSuggestionTag.LIGHT_SNACK -> R.string.nutrition_rec_tag_light_snack
+    MealSuggestionTag.FIBER_BOOST -> R.string.nutrition_rec_tag_fiber
+    MealSuggestionTag.FROM_CATALOG -> R.string.nutrition_rec_tag_catalog
+    MealSuggestionTag.AI_IDEA -> R.string.nutrition_rec_tag_ai
+}
+
+@StringRes
+fun StackRecommendationCategory.labelRes(): Int = when (this) {
+    StackRecommendationCategory.ADD_CONSIDER -> R.string.stack_insights_cat_add
+    StackRecommendationCategory.ADJUST_TIMING_DOSE -> R.string.stack_insights_cat_adjust
+    StackRecommendationCategory.FIX_ADHERENCE_FOOD_FIRST -> R.string.stack_insights_cat_adherence_food
 }
 
 fun formatInstantShort(instant: Instant): String {

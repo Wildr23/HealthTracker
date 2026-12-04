@@ -138,6 +138,8 @@ import com.gymtracker.app.domain.IngredientTag
 import com.gymtracker.app.domain.InteractionKind
 import com.gymtracker.app.domain.PersonalizedStackAdvice
 import com.gymtracker.app.domain.StackInteraction
+import com.gymtracker.app.domain.StackRecommendationCard
+import com.gymtracker.app.domain.StackRecommendationCategory
 import com.gymtracker.app.domain.StackTimeSlot
 import com.gymtracker.app.domain.SupplementInteractionEngine
 import com.gymtracker.app.domain.SupplementRecommendation
@@ -145,6 +147,7 @@ import com.gymtracker.app.domain.SupplementReferenceEntry
 import com.gymtracker.app.domain.holistic.StackOptimizationItem
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.isUkrainianLocale
+import com.gymtracker.app.ui.common.labelRes
 import com.gymtracker.app.ui.components.CaffeineDecayChart
 import com.gymtracker.app.ui.nutrition.NutritionTab
 import com.gymtracker.app.ui.scale.ScaleBadgePill
@@ -178,6 +181,8 @@ private data class ScheduleDraft(
 fun StackScreen(
     prefillOptimization: StackOptimizationItem? = null,
     onPrefillConsumed: () -> Unit = {},
+    requestedTab: Int? = null,
+    onRequestedTabConsumed: () -> Unit = {},
     viewModel: StackViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -208,6 +213,14 @@ fun StackScreen(
 
     LaunchedEffect(selectedDayOffset) {
         viewModel.setSelectedDayOffset(selectedDayOffset)
+    }
+
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            selectedTab = requestedTab.coerceIn(0, 2)
+            if (selectedTab == 1) stackSubSection = 0
+            onRequestedTabConsumed()
+        }
     }
 
     LaunchedEffect(prefillOptimization) {
@@ -1592,10 +1605,10 @@ private fun StackTodayTab(
             }
         }
 
-        if (state.smartAdvices.isNotEmpty()) {
-            item {
-                SmartAdvicesCollapsibleCard(
-                    advices = state.smartAdvices,
+        if (state.stackRecommendations.isNotEmpty()) {
+            item(key = "stack_insights_card") {
+                StackInsightsCollapsibleCard(
+                    recommendations = state.stackRecommendations,
                     isUk = isUk,
                     onApplyCreatineSplit = onApplyCreatineSplit
                 )
@@ -3034,6 +3047,144 @@ private fun triggerLabelRes(t: SupplementTrigger): Int = when (t) {
     SupplementTrigger.BEFORE_WORKOUT -> R.string.supp_trig_before_gym
     SupplementTrigger.AFTER_WORKOUT -> R.string.supp_trig_after_gym
     SupplementTrigger.BEDTIME -> R.string.supp_trig_bedtime
+}
+
+@Composable
+private fun StackInsightsCollapsibleCard(
+    recommendations: List<StackRecommendationCard>,
+    isUk: Boolean,
+    onApplyCreatineSplit: () -> Unit
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val highCount = recommendations.count { it.priority == AdvicePriority.HIGH }
+    val accent = when {
+        highCount > 0 -> CoralEnergy
+        recommendations.any { it.priority == AdvicePriority.MEDIUM } -> GoldPr
+        else -> ElectricBlue
+    }
+
+    ObsidianCard(highlightedBorder = if (highCount > 0) CoralEnergy else null, modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.stack_insights_card_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!expanded) {
+                        val preview = recommendations.first()
+                        Text(
+                            text = if (isUk) preview.titleUk else preview.titleEn,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = accent.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = "${recommendations.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    recommendations.forEach { rec ->
+                        val catColor = when (rec.category) {
+                            StackRecommendationCategory.ADD_CONSIDER -> ElectricBlue
+                            StackRecommendationCategory.ADJUST_TIMING_DOSE -> GoldPr
+                            StackRecommendationCategory.FIX_ADHERENCE_FOOD_FIRST -> EmeraldRest
+                        }
+                        val titleColor = when (rec.priority) {
+                            AdvicePriority.HIGH -> CoralEnergy
+                            AdvicePriority.MEDIUM -> GoldPr
+                            AdvicePriority.INFO -> ElectricBlue
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = CardElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = catColor.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = stringResource(rec.category.labelRes()),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = catColor,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isUk) rec.titleUk else rec.titleEn,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = titleColor
+                                )
+                                Text(
+                                    text = if (isUk) rec.summaryUk else rec.summaryEn,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.stack_smart_advice_why,
+                                        if (isUk) rec.evidenceUk else rec.evidenceEn
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (rec.canApplyCreatineSplit) {
+                                    OutlinedButton(
+                                        onClick = onApplyCreatineSplit,
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text(stringResource(R.string.stack_apply_creatine_btn))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.stack_smart_disclaimer),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

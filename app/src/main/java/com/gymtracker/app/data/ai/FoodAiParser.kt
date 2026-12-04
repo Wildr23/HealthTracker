@@ -5,6 +5,8 @@ import com.gymtracker.app.data.db.FoodLogSource
 import com.gymtracker.app.data.db.MealType
 import com.gymtracker.app.data.db.SavedFoodDao
 import com.gymtracker.app.data.db.SavedFoodEntity
+import com.gymtracker.app.domain.MealSuggestion
+import com.gymtracker.app.domain.MealSuggestionTag
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -184,6 +186,53 @@ class FoodAiParser @Inject constructor(
         )
     }
 
+    suspend fun suggestMealsWithAi(
+        remainingKcal: Double,
+        remainingProteinG: Double,
+        remainingFatG: Double,
+        remainingCarbsG: Double,
+        remainingFiberG: Double,
+        nextMealSlot: MealType,
+        isTrainingDay: Boolean,
+        isLateNight: Boolean,
+        isUk: Boolean
+    ): Result<List<MealSuggestion>> = runCatching {
+        val lang = if (isUk) "Ukrainian" else "English"
+        val userPrompt = buildString {
+            appendLine("Suggest 3 concrete meal or snack ideas in $lang tailored to these remaining daily macros:")
+            appendLine("- Remaining kcal: ${remainingKcal.coerceAtLeast(0.0).roundToInt()} kcal")
+            appendLine("- Remaining protein: ${remainingProteinG.coerceAtLeast(0.0).roundToInt()} g")
+            appendLine("- Remaining fat: ${remainingFatG.coerceAtLeast(0.0).roundToInt()} g")
+            appendLine("- Remaining carbs: ${remainingCarbsG.coerceAtLeast(0.0).roundToInt()} g")
+            appendLine("- Remaining fiber: ${remainingFiberG.coerceAtLeast(0.0).roundToInt()} g")
+            appendLine("- Meal slot: ${nextMealSlot.name}")
+            appendLine("- Training day: $isTrainingDay")
+            appendLine("- Late night (>=21:00): $isLateNight")
+            if (isLateNight) {
+                appendLine("Keep options light, easy to digest, or slow-protein focused (<=320 kcal each).")
+            }
+        }
+
+        val routed = aiModelRouter.generateText(
+            role = AiTaskRole.FAST_TEXT,
+            systemPrompt = MEAL_IDEAS_SYSTEM_PROMPT,
+            userPrompt = userPrompt,
+            jsonMode = true,
+            temperature = 0.45,
+            maxOutputTokens = 1024
+        ).getOrThrow()
+
+        val ideas = parseAiMealIdeasJson(
+            rawText = routed.text,
+            defaultMealType = nextMealSlot,
+            isUk = isUk
+        )
+        if (ideas.isEmpty()) {
+            error("AI returned no meal ideas")
+        }
+        ideas.take(3)
+    }
+
     companion object {
         private const val TAG = "FoodAiParser"
         private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -248,6 +297,91 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no commen
 Rules:
 - All numeric fields must be non-negative JSON numbers (default fiber_g to 0.0 if absent).
 - grams must be > 0 (default to 100.0 if unknown)."""
+
+        private const val MEAL_IDEAS_SYSTEM_PROMPT = """You are a practical sports nutrition assistant supporting Ukrainian and English.
+Suggest 2 to 3 realistic, easy-to-prepare single-serving meals or snacks that fit the user's remaining macros and meal slot.
+Keep strictly objective wellness tone, no medical advice.
+Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
+{
+  "ideas": [
+    {
+      "name": "string (concise meal name in requested language)",
+      "reason": "string (short 1-sentence reason in requested language)",
+      "grams": 220.0,
+      "kcal": 340.0,
+      "protein_g": 34.0,
+      "fat_g": 8.0,
+      "carbs_g": 32.0,
+      "fiber_g": 4.0
+    }
+  ]
+}
+Rules:
+- All numeric fields must be non-negative JSON numbers.
+- grams must be > 0.
+- Keep kcal consistent with 4*protein_g + 4*carbs_g + 9*fat_g."""
+
+        fun parseAiMealIdeasJson(
+            rawText: String,
+            defaultMealType: MealType,
+            isUk: Boolean
+        ): List<MealSuggestion> {
+            val cleaned = stripMarkdownFences(rawText)
+            if (cleaned.isBlank()) return emptyList()
+
+            val element = runCatching {
+                val candidate = extractJsonContainer(cleaned)
+                lenientJson.parseToJsonElement(candidate)
+            }.getOrNull() ?: return emptyList()
+
+            val nodes: List<JsonObject> = when (element) {
+                is JsonArray -> element.mapNotNull { it as? JsonObject }
+                is JsonObject -> {
+                    val arr = element["ideas"] as? JsonArray
+                        ?: element["items"] as? JsonArray
+                        ?: element["meals"] as? JsonArray
+                    arr?.mapNotNull { it as? JsonObject }.orEmpty()
+                }
+                else -> emptyList()
+            }
+
+            return nodes.mapIndexedNotNull { idx, obj ->
+                val name = (obj.str("name") ?: obj.str("title"))?.trim()?.takeIf { it.isNotBlank() }
+                    ?: return@mapIndexedNotNull null
+                val reason = (obj.str("reason") ?: obj.str("note") ?: obj.str("description"))?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: if (isUk) "Підібрано під залишок дня" else "Tailored to remaining daily macros"
+                val grams = (obj.dbl("grams") ?: obj.dbl("weight_g") ?: 180.0).coerceAtLeast(10.0)
+                val protein = (obj.dbl("protein_g") ?: obj.dbl("proteinG") ?: obj.dbl("protein") ?: 0.0).coerceAtLeast(0.0)
+                val fat = (obj.dbl("fat_g") ?: obj.dbl("fatG") ?: obj.dbl("fat") ?: 0.0).coerceAtLeast(0.0)
+                val carbs = (obj.dbl("carbs_g") ?: obj.dbl("carbsG") ?: obj.dbl("carbs") ?: 0.0).coerceAtLeast(0.0)
+                val fiber = (obj.dbl("fiber_g") ?: obj.dbl("fiberG") ?: obj.dbl("fiber") ?: 0.0).coerceAtLeast(0.0)
+                val rawKcal = obj.dbl("kcal") ?: obj.dbl("calories")
+                val kcal = (rawKcal ?: (protein * 4.0 + carbs * 4.0 + fat * 9.0)).coerceAtLeast(0.0)
+
+                MealSuggestion(
+                    id = "ai_idea_$idx",
+                    nameUk = name,
+                    nameEn = name,
+                    reasonUk = reason,
+                    reasonEn = reason,
+                    grams = round1(grams),
+                    kcal = round1(kcal),
+                    proteinG = round1(protein),
+                    fatG = round1(fat),
+                    carbsG = round1(carbs),
+                    fiberG = round1(fiber),
+                    mealType = defaultMealType,
+                    fromCatalog = false,
+                    savedFoodId = null,
+                    isAiIdea = true,
+                    tags = buildList {
+                        add(MealSuggestionTag.AI_IDEA)
+                        if (protein >= 20.0) add(MealSuggestionTag.HIGH_PROTEIN)
+                    }
+                )
+            }
+        }
 
         /**
          * Pure-Kotlin parser for Gemini JSON responses (tolerates markdown fences, bare arrays,

@@ -19,6 +19,7 @@ import com.gymtracker.app.data.repo.DailyHrCacheEntry
 import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.LabsRepository
 import com.gymtracker.app.data.repo.MedicalRecordsRepository
+import com.gymtracker.app.data.repo.NutritionRepository
 import com.gymtracker.app.data.repo.ParsedSupplementBottleDraft
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.VitalsRepository
@@ -36,6 +37,9 @@ import com.gymtracker.app.domain.PersonalizedStackAdvice
 import com.gymtracker.app.domain.ReadinessEngine
 import com.gymtracker.app.domain.StackDayClock
 import com.gymtracker.app.domain.StackInteraction
+import com.gymtracker.app.domain.StackRecommendationCard
+import com.gymtracker.app.domain.StackRecommendationEngine
+import com.gymtracker.app.domain.StackRecommendationInput
 import com.gymtracker.app.domain.StackTimeSlot
 import com.gymtracker.app.domain.SupplementInteractionEngine
 import com.gymtracker.app.domain.SupplementRecommendation
@@ -106,6 +110,7 @@ data class StackUiState(
     val todayCaffeineLogs: List<StackLogEntryUi> = emptyList(),
     val interactions: List<StackInteraction> = emptyList(),
     val smartAdvices: List<PersonalizedStackAdvice> = emptyList(),
+    val stackRecommendations: List<StackRecommendationCard> = emptyList(),
     val activeConflictCount: Int = 0,
     val caffeineAnalysis: CaffeineAnalysis? = null,
     val takenTodayCount: Int = 0,
@@ -152,7 +157,8 @@ class StackViewModel @Inject constructor(
     private val medicalRecordsRepository: MedicalRecordsRepository,
     bodyWeightDao: BodyWeightDao,
     scaleReadingsRepository: ScaleReadingsRepository,
-    workoutDao: WorkoutDao
+    workoutDao: WorkoutDao,
+    nutritionRepository: NutritionRepository
 ) : ViewModel() {
 
     private val clockTick = MutableStateFlow(0L)
@@ -201,9 +207,10 @@ class StackViewModel @Inject constructor(
         supplementRepository.observeLogsSince(
             LocalDate.now().minusDays(15).atStartOfDay(ZoneId.systemDefault()).toInstant()
         ),
-        prefsRepo.preferences
-    ) { allActive, logs14d, prefs ->
-        Triple(allActive, logs14d, prefs)
+        prefsRepo.preferences,
+        nutritionRepository.observeDailySummary(StackDayClock.logicalToday())
+    ) { allActive, logs14d, prefs, todayNutrition ->
+        CoreStackBundle(allActive, logs14d, prefs, todayNutrition)
     }
 
     val uiState: StateFlow<StackUiState> = combine(
@@ -212,7 +219,11 @@ class StackViewModel @Inject constructor(
         nextReminderFlow,
         viewTriggerFlow,
         aiStackFlow
-    ) { (allActive, logs14d, prefs), ctx, nextRem, (_, rawDayOffset), aiSt ->
+    ) { core, ctx, nextRem, (_, rawDayOffset), aiSt ->
+        val allActive = core.allActive
+        val logs14d = core.logs14d
+        val prefs = core.prefs
+        val todayNutrition = core.todayNutrition
         val zone = ZoneId.systemDefault()
         val now = Instant.now()
         val calendarToday = LocalDate.now(zone)
@@ -397,6 +408,32 @@ class StackViewModel @Inject constructor(
             emrPrescriptions = ctx.prescriptions
         )
 
+        val stackRecommendations = StackRecommendationEngine.evaluate(
+            StackRecommendationInput(
+                weightKg = weightKg,
+                bodyFatPercent = fatPct,
+                leanBodyMassKg = lbmKg,
+                stack = visibleStack,
+                vitals = ctx.vitals,
+                readiness = readiness,
+                latestLabs = ctx.labs,
+                healthEvents = ctx.events,
+                activePainLogs = ctx.pain,
+                lastWorkoutAt = lastWorkoutAt,
+                emrPrescriptions = ctx.prescriptions,
+                adherence14dPercent = adherence,
+                hasScheduledStackItems = visibleStack.any { it.schedules.any { sc -> sc.deletedAt == null && sc.enabled } },
+                caffeineAnalysis = cafAnalysis,
+                dailyFoodProteinG = todayNutrition.foodProteinG,
+                dailyTotalProteinG = todayNutrition.totalProteinG,
+                targetProteinG = prefs.targetProteinG,
+                dailyFiberG = todayNutrition.totalFiberG,
+                targetFiberG = prefs.targetFiberG,
+                hasNutritionData = todayNutrition.foodLogs.isNotEmpty(),
+                now = now
+            )
+        )
+
         StackUiState(
             slotGroups = slotGroups,
             shelfItems = shelfItems,
@@ -405,6 +442,7 @@ class StackViewModel @Inject constructor(
             todayCaffeineLogs = todayCafEntries,
             interactions = interactions,
             smartAdvices = smartAdvices,
+            stackRecommendations = stackRecommendations,
             activeConflictCount = interactions.count { it.kind == InteractionKind.CONFLICT },
             caffeineAnalysis = cafAnalysis,
             takenTodayCount = allDoses.count { it.takenTodayLogId != null },
@@ -709,6 +747,13 @@ class StackViewModel @Inject constructor(
     fun dismissWebSearchResult() {
         aiStackFlow.value = aiStackFlow.value.copy(webSearchResult = null, webSearchError = null)
     }
+
+    private data class CoreStackBundle(
+        val allActive: List<SupplementWithSchedules>,
+        val logs14d: List<SupplementLogEntity>,
+        val prefs: UserPreferences,
+        val todayNutrition: com.gymtracker.app.data.repo.DailyNutritionSummary
+    )
 
     private data class StackAiState(
         val isScanningBottle: Boolean = false,

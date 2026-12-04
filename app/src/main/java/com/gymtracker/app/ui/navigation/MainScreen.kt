@@ -93,6 +93,7 @@ fun GymTrackerApp(
     var healthSyncTrigger by rememberSaveable { mutableIntStateOf(0) }
     var requestedGymTab by rememberSaveable { mutableStateOf<Int?>(null) }
     var requestedHealthTab by rememberSaveable { mutableStateOf<Int?>(null) }
+    var requestedStackTab by rememberSaveable { mutableStateOf<Int?>(null) }
     var pendingStackPrefill by remember { mutableStateOf<StackOptimizationItem?>(null) }
 
     fun navigateTopTab(route: String) {
@@ -192,7 +193,14 @@ fun GymTrackerApp(
                     onOpenWorkoutSummary = { wId -> navController.navigate(Routes.workoutSummary(wId)) },
                     onOpenWatchActivity = { navController.navigate(Routes.WATCH_ACTIVITY) },
                     onOpenSleepDetail = { dateIso -> navController.navigate(Routes.sleepDetail(dateIso)) },
-                    onOpenStack = { navigateTopTab(Routes.STACK) },
+                    onOpenStack = {
+                        requestedStackTab = 1
+                        navigateTopTab(Routes.STACK)
+                    },
+                    onOpenFood = {
+                        requestedStackTab = 0
+                        navigateTopTab(Routes.STACK)
+                    },
                     syncTrigger = todaySyncTrigger
                 )
             }
@@ -218,7 +226,9 @@ fun GymTrackerApp(
             composable(Routes.STACK) {
                 StackScreen(
                     prefillOptimization = pendingStackPrefill,
-                    onPrefillConsumed = { pendingStackPrefill = null }
+                    onPrefillConsumed = { pendingStackPrefill = null },
+                    requestedTab = requestedStackTab,
+                    onRequestedTabConsumed = { requestedStackTab = null }
                 )
             }
             composable(Routes.HEALTH) {

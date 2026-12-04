@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -76,6 +77,9 @@ import com.gymtracker.app.R
 import com.gymtracker.app.data.db.FoodLogEntity
 import com.gymtracker.app.data.db.MealType
 import com.gymtracker.app.domain.AdaptiveEnergyStatus
+import com.gymtracker.app.domain.MealRecommendationPlan
+import com.gymtracker.app.domain.MealSuggestion
+import com.gymtracker.app.domain.MealSuggestionTag
 import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.common.labelRes
 import com.gymtracker.app.ui.theme.BlueWatch
@@ -104,6 +108,7 @@ fun NutritionTab(
     var showManualAddDialog by rememberSaveable { mutableStateOf(false) }
     var editingLog by remember { mutableStateOf<FoodLogEntity?>(null) }
     var showGoalsDialog by rememberSaveable { mutableStateOf(false) }
+    var mealIdeasExpanded by rememberSaveable { mutableStateOf(false) }
     var tdeeExpanded by rememberSaveable { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -156,6 +161,25 @@ fun NutritionTab(
         // 2. Daily Macro Summary Card (Kcal, P/F/C/Fiber, Meal Distribution, From Stack read-only badge)
         item(key = "nutrition_summary_card") {
             DailyMacroSummaryCard(state = state)
+        }
+
+        // 2b. Compact Collapsible Smart Meal Recommendations Card ("What to eat next" / "Чим добрати день")
+        state.mealRecommendationPlan?.let { plan ->
+            item(key = "nutrition_meal_recommendations") {
+                SmartMealRecommendationsCard(
+                    plan = plan,
+                    aiIdeas = state.aiMealIdeas,
+                    isLoadingAi = state.isLoadingAiMealIdeas,
+                    aiError = state.aiMealIdeasError,
+                    hasGeminiKey = state.hasGeminiKey,
+                    isUk = isUk,
+                    expanded = mealIdeasExpanded,
+                    onToggleExpand = { mealIdeasExpanded = !mealIdeasExpanded },
+                    onMoreIdeasAi = { viewModel.generateAiMealIdeas(isUk) },
+                    onLogDirect = { viewModel.logMealSuggestionDirectly(it, isUk) },
+                    onOpenPreview = { viewModel.openMealSuggestionInPreview(it, isUk) }
+                )
+            }
         }
 
         // 3. Quick Input Card ("What did you eat?")
@@ -1227,6 +1251,284 @@ private fun TdeeStatBox(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SmartMealRecommendationsCard(
+    plan: MealRecommendationPlan,
+    aiIdeas: List<MealSuggestion>,
+    isLoadingAi: Boolean,
+    aiError: String?,
+    hasGeminiKey: Boolean,
+    isUk: Boolean,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onMoreIdeasAi: () -> Unit,
+    onLogDirect: (MealSuggestion) -> Unit,
+    onOpenPreview: (MealSuggestion) -> Unit
+) {
+    val gUnit = stringResource(R.string.nutrition_g_unit)
+    val kcalUnit = stringResource(R.string.nutrition_kcal_unit)
+
+    ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleExpand() },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Restaurant,
+                        contentDescription = null,
+                        tint = EmeraldRest,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.nutrition_rec_card_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = ElectricBlue.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = stringResource(plan.nextMealSlot.labelRes()),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ElectricBlue,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(plan.headlineKind.labelRes()),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+
+                    plan.suggestions.forEach { suggestion ->
+                        MealSuggestionRow(
+                            suggestion = suggestion,
+                            isUk = isUk,
+                            gUnit = gUnit,
+                            kcalUnit = kcalUnit,
+                            onLogDirect = { onLogDirect(suggestion) },
+                            onOpenPreview = { onOpenPreview(suggestion) }
+                        )
+                    }
+
+                    if (aiIdeas.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                        Text(
+                            text = stringResource(R.string.nutrition_rec_ai_section_title),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = GoldPr
+                        )
+                        aiIdeas.forEach { idea ->
+                            MealSuggestionRow(
+                                suggestion = idea,
+                                isUk = isUk,
+                                gUnit = gUnit,
+                                kcalUnit = kcalUnit,
+                                onLogDirect = { onLogDirect(idea) },
+                                onOpenPreview = { onOpenPreview(idea) }
+                            )
+                        }
+                    }
+
+                    if (!aiError.isNullOrBlank()) {
+                        Text(
+                            text = aiError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CoralEnergy,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (hasGeminiKey) {
+                        OutlinedButton(
+                            onClick = onMoreIdeasAi,
+                            enabled = !isLoadingAi,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isLoadingAi) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = GoldPr,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(
+                                    if (isLoadingAi) R.string.nutrition_rec_ai_loading
+                                    else R.string.nutrition_rec_more_ideas_ai
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MealSuggestionRow(
+    suggestion: MealSuggestion,
+    isUk: Boolean,
+    gUnit: String,
+    kcalUnit: String,
+    onLogDirect: () -> Unit,
+    onOpenPreview: () -> Unit
+) {
+    val name = if (isUk) suggestion.nameUk else suggestion.nameEn
+    val reason = if (isUk) suggestion.reasonUk else suggestion.reasonEn
+    val pShort = stringResource(R.string.nutrition_macro_protein).take(1)
+    val fShort = stringResource(R.string.nutrition_macro_fat).take(1)
+    val cShort = stringResource(R.string.nutrition_macro_carbs).take(1)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        onClick = onOpenPreview,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "$name • ${suggestion.grams.roundToInt()}$gUnit",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${suggestion.kcal.roundToInt()} $kcalUnit • $pShort ${formatMacro(suggestion.proteinG)} • $fShort ${formatMacro(suggestion.fatG)} • $cShort ${formatMacro(suggestion.carbsG)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ElectricBlue,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (suggestion.tags.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        suggestion.tags.take(3).forEach { tag ->
+                            val tagColor = when (tag) {
+                                MealSuggestionTag.HIGH_PROTEIN -> EmeraldRest
+                                MealSuggestionTag.TRAINING_CARBS -> ElectricBlue
+                                MealSuggestionTag.SLOW_PROTEIN -> TealAccent
+                                MealSuggestionTag.LIGHT_SNACK -> BlueWatch
+                                MealSuggestionTag.FIBER_BOOST -> EmeraldRest
+                                MealSuggestionTag.FROM_CATALOG -> GoldPr
+                                MealSuggestionTag.AI_IDEA -> GoldPr
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = tagColor.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = stringResource(tag.labelRes()),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tagColor,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = EmeraldRest.copy(alpha = 0.18f),
+                onClick = onLogDirect
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = stringResource(R.string.nutrition_rec_log_btn),
+                        tint = EmeraldRest,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.nutrition_rec_log_btn),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldRest,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }
