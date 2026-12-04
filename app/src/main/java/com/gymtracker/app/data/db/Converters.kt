@@ -98,4 +98,10 @@ class Converters {
 
     @TypeConverter fun fromMealRelation(v: MealRelation?): String? = v?.name
     @TypeConverter fun toMealRelation(v: String?): MealRelation? = v?.let(MealRelation::valueOf)
+
+    @TypeConverter fun fromMealType(v: MealType?): String? = v?.name
+    @TypeConverter fun toMealType(v: String?): MealType? = v?.let(MealType::valueOf)
+
+    @TypeConverter fun fromFoodLogSource(v: FoodLogSource?): String? = v?.name
+    @TypeConverter fun toFoodLogSource(v: String?): FoodLogSource? = v?.let(FoodLogSource::valueOf)
 }

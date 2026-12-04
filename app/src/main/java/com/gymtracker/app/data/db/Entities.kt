@@ -678,3 +678,63 @@ data class AllergyRecordEntity(
     val deletedAt: Instant? = null,
     val syncState: SyncState = SyncState.PENDING_UPLOAD
 )
+
+// =========================================================================
+// v2.1.0-a1 Nutrition Data Layer Entities
+// =========================================================================
+
+@Entity(
+    tableName = "saved_foods",
+    indices = [Index(value = ["name"])]
+)
+data class SavedFoodEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val defaultGrams: Double = 100.0,
+    val kcalPer100g: Double,
+    val proteinPer100g: Double,
+    val fatPer100g: Double,
+    val carbsPer100g: Double,
+    val fiberPer100g: Double = 0.0,
+    val useCount: Int = 1,
+    val lastUsedAt: Instant = Instant.now(),
+    val remoteId: String = UUID.randomUUID().toString(),
+    val updatedAt: Instant = Instant.now(),
+    val deletedAt: Instant? = null,
+    val syncState: SyncState = SyncState.PENDING_UPLOAD
+)
+
+@Entity(
+    tableName = "food_logs",
+    foreignKeys = [
+        ForeignKey(
+            entity = SavedFoodEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["savedFoodId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [
+        Index(value = ["logicalDate"]),
+        Index(value = ["savedFoodId"])
+    ]
+)
+data class FoodLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val logicalDate: LocalDate,
+    val loggedAt: Instant = Instant.now(),
+    val mealType: MealType = MealType.SNACK,
+    val name: String,
+    val grams: Double,
+    val kcal: Double,
+    val proteinG: Double,
+    val fatG: Double,
+    val carbsG: Double,
+    val fiberG: Double = 0.0,
+    val source: FoodLogSource = FoodLogSource.MANUAL,
+    val savedFoodId: Long? = null,
+    val remoteId: String = UUID.randomUUID().toString(),
+    val updatedAt: Instant = Instant.now(),
+    val deletedAt: Instant? = null,
+    val syncState: SyncState = SyncState.PENDING_UPLOAD
+)

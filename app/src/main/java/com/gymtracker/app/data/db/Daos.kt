@@ -874,6 +874,85 @@ interface PeriodicReportDao {
 }
 
 @Dao
+interface SavedFoodDao {
+    @Query("SELECT * FROM saved_foods WHERE deletedAt IS NULL ORDER BY useCount DESC, lastUsedAt DESC, id DESC")
+    fun observeActive(): Flow<List<SavedFoodEntity>>
+
+    @Query("SELECT * FROM saved_foods WHERE deletedAt IS NULL ORDER BY useCount DESC, lastUsedAt DESC, id DESC")
+    suspend fun getActiveOnce(): List<SavedFoodEntity>
+
+    @Query("SELECT * FROM saved_foods ORDER BY id ASC")
+    suspend fun getAllOnce(): List<SavedFoodEntity>
+
+    @Query("SELECT * FROM saved_foods WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): SavedFoodEntity?
+
+    @Query("SELECT * FROM saved_foods WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): SavedFoodEntity?
+
+    suspend fun findByNormalizedName(name: String): SavedFoodEntity? {
+        val target = name.trim().lowercase()
+        return getActiveOnce().firstOrNull { it.name.trim().lowercase() == target }
+    }
+
+    suspend fun searchByName(query: String, limit: Int = 20): List<SavedFoodEntity> {
+        val target = query.trim().lowercase()
+        if (target.isBlank()) return getActiveOnce().take(limit)
+        return getActiveOnce()
+            .filter { it.name.lowercase().contains(target) }
+            .take(limit)
+    }
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(entity: SavedFoodEntity): Long
+
+    @Update
+    suspend fun update(entity: SavedFoodEntity)
+
+    @Query("UPDATE saved_foods SET useCount = useCount + 1, lastUsedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :id")
+    suspend fun incrementUsage(id: Long, now: Instant)
+
+    @Query("UPDATE saved_foods SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :id")
+    suspend fun softDelete(id: Long, now: Instant)
+}
+
+@Dao
+interface FoodLogDao {
+    @Query("SELECT * FROM food_logs WHERE deletedAt IS NULL AND logicalDate = :logicalDate ORDER BY loggedAt ASC, id ASC")
+    fun observeByLogicalDate(logicalDate: LocalDate): Flow<List<FoodLogEntity>>
+
+    @Query("SELECT * FROM food_logs WHERE deletedAt IS NULL AND logicalDate = :logicalDate ORDER BY loggedAt ASC, id ASC")
+    suspend fun getByLogicalDateOnce(logicalDate: LocalDate): List<FoodLogEntity>
+
+    @Query("SELECT * FROM food_logs WHERE deletedAt IS NULL AND logicalDate >= :startDate AND logicalDate <= :endDate ORDER BY logicalDate ASC, loggedAt ASC")
+    fun observeRange(startDate: LocalDate, endDate: LocalDate): Flow<List<FoodLogEntity>>
+
+    @Query("SELECT * FROM food_logs WHERE deletedAt IS NULL AND logicalDate >= :startDate AND logicalDate <= :endDate ORDER BY logicalDate ASC, loggedAt ASC")
+    suspend fun getRangeOnce(startDate: LocalDate, endDate: LocalDate): List<FoodLogEntity>
+
+    @Query("SELECT * FROM food_logs ORDER BY loggedAt DESC, id DESC")
+    suspend fun getAllOnce(): List<FoodLogEntity>
+
+    @Query("SELECT * FROM food_logs WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): FoodLogEntity?
+
+    @Query("SELECT * FROM food_logs WHERE remoteId = :remoteId LIMIT 1")
+    suspend fun findByRemoteId(remoteId: String): FoodLogEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(entity: FoodLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(entities: List<FoodLogEntity>): List<Long>
+
+    @Update
+    suspend fun update(entity: FoodLogEntity)
+
+    @Query("UPDATE food_logs SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :id")
+    suspend fun softDelete(id: Long, now: Instant)
+}
+
+@Dao
 interface SyncStateDao {
     @Query("UPDATE exercises SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
     suspend fun markExercisesSynced(cutoff: Instant)
@@ -938,6 +1017,12 @@ interface SyncStateDao {
     @Query("UPDATE periodic_reports SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
     suspend fun markPeriodicReportsSynced(cutoff: Instant)
 
+    @Query("UPDATE saved_foods SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markSavedFoodsSynced(cutoff: Instant)
+
+    @Query("UPDATE food_logs SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    suspend fun markFoodLogsSynced(cutoff: Instant)
+
     @Transaction
     suspend fun markAllSyncedUpTo(cutoff: Instant) {
         markExercisesSynced(cutoff)
@@ -961,5 +1046,7 @@ interface SyncStateDao {
         markMedicalPrescriptionsSynced(cutoff)
         markAllergiesSynced(cutoff)
         markPeriodicReportsSynced(cutoff)
+        markSavedFoodsSynced(cutoff)
+        markFoodLogsSynced(cutoff)
     }
 }

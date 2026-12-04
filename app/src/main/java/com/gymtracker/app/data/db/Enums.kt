@@ -160,3 +160,17 @@ enum class MealRelation {
     EMPTY_STOMACH,
     BEDTIME
 }
+
+enum class MealType {
+    BREAKFAST,
+    LUNCH,
+    DINNER,
+    SNACK
+}
+
+enum class FoodLogSource {
+    AI_TEXT,
+    AI_VISION,
+    CATALOG,
+    MANUAL
+}

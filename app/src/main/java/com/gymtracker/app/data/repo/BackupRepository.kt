@@ -10,12 +10,16 @@ import com.gymtracker.app.data.db.DataSource
 import com.gymtracker.app.data.db.ExerciseCatalogSeeder
 import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.ExerciseType
+import com.gymtracker.app.data.db.FoodLogEntity
+import com.gymtracker.app.data.db.FoodLogSource
 import com.gymtracker.app.data.db.GymTrackerDatabase
 import com.gymtracker.app.data.db.HcStatus
+import com.gymtracker.app.data.db.MealType
 import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.RoutineDayEntity
 import com.gymtracker.app.data.db.RoutineDayExerciseEntity
 import com.gymtracker.app.data.db.RoutineEntity
+import com.gymtracker.app.data.db.SavedFoodEntity
 import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.WorkoutEntity
 import com.gymtracker.app.data.db.WorkoutExerciseEntity
@@ -39,7 +43,9 @@ data class BackupPayload(
     val routines: List<BackupRoutine>,
     val bodyWeights: List<BackupBodyWeight>,
     val workouts: List<BackupWorkout>,
-    val dailyVitals: List<BackupDailyVitals> = emptyList()
+    val dailyVitals: List<BackupDailyVitals> = emptyList(),
+    val savedFoods: List<BackupSavedFood> = emptyList(),
+    val foodLogs: List<BackupFoodLog> = emptyList()
 )
 
 @Serializable
@@ -162,6 +168,37 @@ data class BackupWorkoutSet(
     val completedAtMillis: Long? = null
 )
 
+@Serializable
+data class BackupSavedFood(
+    val remoteId: String,
+    val name: String,
+    val defaultGrams: Double = 100.0,
+    val kcalPer100g: Double,
+    val proteinPer100g: Double,
+    val fatPer100g: Double,
+    val carbsPer100g: Double,
+    val fiberPer100g: Double = 0.0,
+    val useCount: Int = 1,
+    val lastUsedAtMillis: Long
+)
+
+@Serializable
+data class BackupFoodLog(
+    val remoteId: String,
+    val logicalDate: String,
+    val loggedAtMillis: Long,
+    val mealType: MealType,
+    val name: String,
+    val grams: Double,
+    val kcal: Double,
+    val proteinG: Double,
+    val fatG: Double,
+    val carbsG: Double,
+    val fiberG: Double = 0.0,
+    val source: FoodLogSource,
+    val savedFoodRemoteId: String? = null
+)
+
 @Singleton
 class BackupRepository @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -192,6 +229,9 @@ class BackupRepository @Inject constructor(
         val weByWorkout = database.workoutDao().getAllWorkoutExercisesOnce().groupBy { it.workoutId }
         val setsByWe = database.workoutDao().getAllWorkoutSetsOnce().groupBy { it.workoutExerciseId }
         val dailyVitals = database.dailyVitalsDao().getAllOnce().filter { it.deletedAt == null }
+        val savedFoods = database.savedFoodDao().getActiveOnce()
+        val savedFoodRemoteById = savedFoods.associate { it.id to it.remoteId }
+        val foodLogs = database.foodLogDao().getAllOnce().filter { it.deletedAt == null }
 
         return BackupPayload(
             exportedAtMillis = Instant.now().toEpochMilli(),
@@ -306,6 +346,37 @@ class BackupRepository @Inject constructor(
                     sleepHrNadirPct = v.sleepHrNadirPct,
                     sleepHrMinNight = v.sleepHrMinNight,
                     sleepDebt3dMinutes = v.sleepDebt3dMinutes
+                )
+            },
+            savedFoods = savedFoods.map { sf ->
+                BackupSavedFood(
+                    remoteId = sf.remoteId,
+                    name = sf.name,
+                    defaultGrams = sf.defaultGrams,
+                    kcalPer100g = sf.kcalPer100g,
+                    proteinPer100g = sf.proteinPer100g,
+                    fatPer100g = sf.fatPer100g,
+                    carbsPer100g = sf.carbsPer100g,
+                    fiberPer100g = sf.fiberPer100g,
+                    useCount = sf.useCount,
+                    lastUsedAtMillis = sf.lastUsedAt.toEpochMilli()
+                )
+            },
+            foodLogs = foodLogs.map { fl ->
+                BackupFoodLog(
+                    remoteId = fl.remoteId,
+                    logicalDate = fl.logicalDate.toString(),
+                    loggedAtMillis = fl.loggedAt.toEpochMilli(),
+                    mealType = fl.mealType,
+                    name = fl.name,
+                    grams = fl.grams,
+                    kcal = fl.kcal,
+                    proteinG = fl.proteinG,
+                    fatG = fl.fatG,
+                    carbsG = fl.carbsG,
+                    fiberG = fl.fiberG,
+                    source = fl.source,
+                    savedFoodRemoteId = fl.savedFoodId?.let { savedFoodRemoteById[it] }
                 )
             }
         )
@@ -525,6 +596,59 @@ class BackupRepository @Inject constructor(
                         updatedAt = now
                     )
                 )
+            }
+
+            val savedFoodDao = database.savedFoodDao()
+            val savedFoodLocalByRemote = mutableMapOf<String, Long>()
+            for (sf in payload.savedFoods) {
+                val existing = savedFoodDao.findByRemoteId(sf.remoteId)
+                    ?: savedFoodDao.findByNormalizedName(sf.name)
+                val entity = SavedFoodEntity(
+                    id = existing?.id ?: 0L,
+                    name = sf.name,
+                    defaultGrams = sf.defaultGrams,
+                    kcalPer100g = sf.kcalPer100g,
+                    proteinPer100g = sf.proteinPer100g,
+                    fatPer100g = sf.fatPer100g,
+                    carbsPer100g = sf.carbsPer100g,
+                    fiberPer100g = sf.fiberPer100g,
+                    useCount = sf.useCount,
+                    lastUsedAt = Instant.ofEpochMilli(sf.lastUsedAtMillis),
+                    remoteId = sf.remoteId,
+                    updatedAt = now
+                )
+                val localId = if (existing == null) savedFoodDao.insert(entity) else {
+                    savedFoodDao.update(entity)
+                    existing.id
+                }
+                savedFoodLocalByRemote[sf.remoteId] = localId
+            }
+
+            val foodLogDao = database.foodLogDao()
+            for (fl in payload.foodLogs) {
+                val lDate = runCatching { LocalDate.parse(fl.logicalDate) }.getOrNull() ?: continue
+                val existing = foodLogDao.findByRemoteId(fl.remoteId)
+                val localSavedFoodId = fl.savedFoodRemoteId?.let { rid ->
+                    savedFoodLocalByRemote[rid] ?: savedFoodDao.findByRemoteId(rid)?.id
+                }
+                val entity = FoodLogEntity(
+                    id = existing?.id ?: 0L,
+                    logicalDate = lDate,
+                    loggedAt = Instant.ofEpochMilli(fl.loggedAtMillis),
+                    mealType = fl.mealType,
+                    name = fl.name,
+                    grams = fl.grams,
+                    kcal = fl.kcal,
+                    proteinG = fl.proteinG,
+                    fatG = fl.fatG,
+                    carbsG = fl.carbsG,
+                    fiberG = fl.fiberG,
+                    source = fl.source,
+                    savedFoodId = localSavedFoodId,
+                    remoteId = fl.remoteId,
+                    updatedAt = now
+                )
+                if (existing == null) foodLogDao.insert(entity) else foodLogDao.update(entity)
             }
         }
 

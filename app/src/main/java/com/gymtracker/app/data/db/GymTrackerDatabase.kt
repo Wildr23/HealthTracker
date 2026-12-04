@@ -34,9 +34,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MedicalCaseEntity::class,
         DoctorVisitEntity::class,
         MedicalPrescriptionEntity::class,
-        AllergyRecordEntity::class
+        AllergyRecordEntity::class,
+        SavedFoodEntity::class,
+        FoodLogEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -53,6 +55,8 @@ abstract class GymTrackerDatabase : RoomDatabase() {
     abstract fun healthJournalDao(): HealthJournalDao
     abstract fun medicalRecordDao(): MedicalRecordDao
     abstract fun periodicReportDao(): PeriodicReportDao
+    abstract fun savedFoodDao(): SavedFoodDao
+    abstract fun foodLogDao(): FoodLogDao
     abstract fun syncStateDao(): SyncStateDao
 
     companion object {
@@ -188,6 +192,59 @@ abstract class GymTrackerDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepHrNadirPct` REAL")
                 db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepHrMinNight` REAL")
                 db.execSQL("ALTER TABLE `daily_vitals` ADD COLUMN `sleepDebt3dMinutes` INTEGER")
+            }
+        }
+
+        /** Lossless additive migration from v5 to v6 adding nutrition tables (saved_foods, food_logs). */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `saved_foods` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `defaultGrams` REAL NOT NULL,
+                        `kcalPer100g` REAL NOT NULL,
+                        `proteinPer100g` REAL NOT NULL,
+                        `fatPer100g` REAL NOT NULL,
+                        `carbsPer100g` REAL NOT NULL,
+                        `fiberPer100g` REAL NOT NULL,
+                        `useCount` INTEGER NOT NULL,
+                        `lastUsedAt` INTEGER NOT NULL,
+                        `remoteId` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `deletedAt` INTEGER,
+                        `syncState` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_saved_foods_name` ON `saved_foods` (`name`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `food_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `logicalDate` TEXT NOT NULL,
+                        `loggedAt` INTEGER NOT NULL,
+                        `mealType` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `grams` REAL NOT NULL,
+                        `kcal` REAL NOT NULL,
+                        `proteinG` REAL NOT NULL,
+                        `fatG` REAL NOT NULL,
+                        `carbsG` REAL NOT NULL,
+                        `fiberG` REAL NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `savedFoodId` INTEGER,
+                        `remoteId` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `deletedAt` INTEGER,
+                        `syncState` TEXT NOT NULL,
+                        FOREIGN KEY(`savedFoodId`) REFERENCES `saved_foods`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_food_logs_logicalDate` ON `food_logs` (`logicalDate`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_food_logs_savedFoodId` ON `food_logs` (`savedFoodId`)")
             }
         }
     }

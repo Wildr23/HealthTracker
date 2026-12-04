@@ -25,7 +25,8 @@ object DatabaseModule {
                 GymTrackerDatabase.MIGRATION_1_2,
                 GymTrackerDatabase.MIGRATION_2_3,
                 GymTrackerDatabase.MIGRATION_3_4,
-                GymTrackerDatabase.MIGRATION_4_5
+                GymTrackerDatabase.MIGRATION_4_5,
+                GymTrackerDatabase.MIGRATION_5_6
             )
             .build()
     }
@@ -42,5 +43,7 @@ object DatabaseModule {
     @Provides fun provideHealthJournalDao(db: GymTrackerDatabase): HealthJournalDao = db.healthJournalDao()
     @Provides fun provideMedicalRecordDao(db: GymTrackerDatabase): MedicalRecordDao = db.medicalRecordDao()
     @Provides fun providePeriodicReportDao(db: GymTrackerDatabase): PeriodicReportDao = db.periodicReportDao()
+    @Provides fun provideSavedFoodDao(db: GymTrackerDatabase): SavedFoodDao = db.savedFoodDao()
+    @Provides fun provideFoodLogDao(db: GymTrackerDatabase): FoodLogDao = db.foodLogDao()
     @Provides fun provideSyncStateDao(db: GymTrackerDatabase): SyncStateDao = db.syncStateDao()
 }

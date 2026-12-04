@@ -15,6 +15,8 @@ import com.gymtracker.app.data.db.DoctorVisitEntity
 import com.gymtracker.app.data.db.ExerciseCatalogSeeder
 import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.ExerciseType
+import com.gymtracker.app.data.db.FoodLogEntity
+import com.gymtracker.app.data.db.FoodLogSource
 import com.gymtracker.app.data.db.GymTrackerDatabase
 import com.gymtracker.app.data.db.HcStatus
 import com.gymtracker.app.data.db.HealthEventEntity
@@ -23,6 +25,7 @@ import com.gymtracker.app.data.db.HrSampleEntity
 import com.gymtracker.app.data.db.LabMarkerEntity
 import com.gymtracker.app.data.db.LabReportEntity
 import com.gymtracker.app.data.db.MealRelation
+import com.gymtracker.app.data.db.MealType
 import com.gymtracker.app.data.db.MedicalCaseEntity
 import com.gymtracker.app.data.db.MedicalCaseStatus
 import com.gymtracker.app.data.db.MedicalPrescriptionEntity
@@ -33,6 +36,7 @@ import com.gymtracker.app.data.db.ReportPeriodType
 import com.gymtracker.app.data.db.RoutineDayEntity
 import com.gymtracker.app.data.db.RoutineDayExerciseEntity
 import com.gymtracker.app.data.db.RoutineEntity
+import com.gymtracker.app.data.db.SavedFoodEntity
 import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.db.SupplementCategory
 import com.gymtracker.app.data.db.SupplementItemEntity
@@ -910,6 +914,55 @@ class CloudSyncManager @Inject constructor(
             })
         }
 
+        // 12. Nutrition tables (v2.1.0-a1 — safe fallback if Supabase tables not yet created)
+        runCatching {
+            val savedFoodDao = database.savedFoodDao()
+            val foodLogDao = database.foodLogDao()
+
+            val allSavedFoods = savedFoodDao.getAllOnce()
+            val savedFoodRemoteById = allSavedFoods.associate { it.id to it.remoteId }
+            val pendingSavedFoods = allSavedFoods.filter { shouldUpload(it.syncState) }
+            uploadBatched(auth, "saved_foods", "remote_id", pendingSavedFoods.map { sf ->
+                buildJsonObject {
+                    put("remote_id", sf.remoteId)
+                    put("user_id", auth.userId)
+                    put("name", sf.name)
+                    put("default_grams", sf.defaultGrams)
+                    put("kcal_per_100g", sf.kcalPer100g)
+                    put("protein_per_100g", sf.proteinPer100g)
+                    put("fat_per_100g", sf.fatPer100g)
+                    put("carbs_per_100g", sf.carbsPer100g)
+                    put("fiber_per_100g", sf.fiberPer100g)
+                    put("use_count", sf.useCount)
+                    put("last_used_at", sf.lastUsedAt.toString())
+                    put("updated_at", sf.updatedAt.toString())
+                    putNullableString("deleted_at", sf.deletedAt?.toString())
+                }
+            })
+
+            val pendingFoodLogs = foodLogDao.getAllOnce().filter { shouldUpload(it.syncState) }
+            uploadBatched(auth, "food_logs", "remote_id", pendingFoodLogs.map { fl ->
+                buildJsonObject {
+                    put("remote_id", fl.remoteId)
+                    put("user_id", auth.userId)
+                    put("logical_date", fl.logicalDate.toString())
+                    put("logged_at", fl.loggedAt.toString())
+                    put("meal_type", fl.mealType.name)
+                    put("name", fl.name)
+                    put("grams", fl.grams)
+                    put("kcal", fl.kcal)
+                    put("protein_g", fl.proteinG)
+                    put("fat_g", fl.fatG)
+                    put("carbs_g", fl.carbsG)
+                    put("fiber_g", fl.fiberG)
+                    put("source", fl.source.name)
+                    putNullableString("saved_food_remote_id", fl.savedFoodId?.let { savedFoodRemoteById[it] })
+                    put("updated_at", fl.updatedAt.toString())
+                    putNullableString("deleted_at", fl.deletedAt?.toString())
+                }
+            })
+        }
+
         database.syncStateDao().markAllSyncedUpTo(syncCutoff)
         prefsRepo.setSupabaseLastSync(Instant.now().epochSecond)
         CloudSyncSummary(
@@ -973,6 +1026,12 @@ class CloudSyncManager @Inject constructor(
         }.getOrDefault(emptyList())
         val remotePeriodicReports = runCatching {
             http.selectAllRows(auth.url, auth.key, auth.accessToken, "periodic_reports")
+        }.getOrDefault(emptyList())
+        val remoteSavedFoods = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "saved_foods")
+        }.getOrDefault(emptyList())
+        val remoteFoodLogs = runCatching {
+            http.selectAllRows(auth.url, auth.key, auth.accessToken, "food_logs")
         }.getOrDefault(emptyList())
 
         val restoredWorkoutIds = mutableListOf<Long>()
@@ -1641,6 +1700,66 @@ class CloudSyncManager @Inject constructor(
                     syncState = SyncState.SYNCED
                 )
                 if (existing == null) reportDao.insert(entity) else reportDao.update(entity)
+            }
+
+            // Restore Nutrition v2.1.0-a1 entities
+            val savedFoodDao = database.savedFoodDao()
+            val savedFoodLocalByRemote = mutableMapOf<String, Long>()
+            for (row in remoteSavedFoods) {
+                val rId = row.str("remote_id") ?: continue
+                val name = row.str("name")?.takeIf { it.isNotBlank() } ?: continue
+                val existing = savedFoodDao.findByRemoteId(rId) ?: savedFoodDao.findByNormalizedName(name)
+                val entity = SavedFoodEntity(
+                    id = existing?.id ?: 0L,
+                    name = name,
+                    defaultGrams = row.double("default_grams") ?: 100.0,
+                    kcalPer100g = row.double("kcal_per_100g") ?: 0.0,
+                    proteinPer100g = row.double("protein_per_100g") ?: 0.0,
+                    fatPer100g = row.double("fat_per_100g") ?: 0.0,
+                    carbsPer100g = row.double("carbs_per_100g") ?: 0.0,
+                    fiberPer100g = row.double("fiber_per_100g") ?: 0.0,
+                    useCount = row.int("use_count") ?: 1,
+                    lastUsedAt = row.instant("last_used_at") ?: Instant.now(),
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                val localId = if (existing == null) savedFoodDao.insert(entity) else {
+                    savedFoodDao.update(entity)
+                    existing.id
+                }
+                savedFoodLocalByRemote[rId] = localId
+            }
+
+            val foodLogDao = database.foodLogDao()
+            for (row in remoteFoodLogs) {
+                val rId = row.str("remote_id") ?: continue
+                val lDate = row.str("logical_date")?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: continue
+                val name = row.str("name")?.takeIf { it.isNotBlank() } ?: continue
+                val sfRid = row.str("saved_food_remote_id")
+                val localSavedFoodId = sfRid?.let { savedFoodLocalByRemote[it] ?: savedFoodDao.findByRemoteId(it)?.id }
+                val existing = foodLogDao.findByRemoteId(rId)
+                val entity = FoodLogEntity(
+                    id = existing?.id ?: 0L,
+                    logicalDate = lDate,
+                    loggedAt = row.instant("logged_at") ?: Instant.now(),
+                    mealType = row.enum("meal_type", MealType.SNACK),
+                    name = name,
+                    grams = row.double("grams") ?: 100.0,
+                    kcal = row.double("kcal") ?: 0.0,
+                    proteinG = row.double("protein_g") ?: 0.0,
+                    fatG = row.double("fat_g") ?: 0.0,
+                    carbsG = row.double("carbs_g") ?: 0.0,
+                    fiberG = row.double("fiber_g") ?: 0.0,
+                    source = row.enum("source", FoodLogSource.MANUAL),
+                    savedFoodId = localSavedFoodId,
+                    remoteId = rId,
+                    updatedAt = row.instant("updated_at") ?: Instant.now(),
+                    deletedAt = row.instant("deleted_at"),
+                    syncState = SyncState.SYNCED
+                )
+                if (existing == null) foodLogDao.insert(entity) else foodLogDao.update(entity)
             }
         }
 

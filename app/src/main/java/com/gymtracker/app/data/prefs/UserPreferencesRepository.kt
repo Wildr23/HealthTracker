@@ -53,6 +53,13 @@ enum class TrainingCycleFocus {
     GENERAL_FITNESS
 }
 
+enum class NutritionGoalMode {
+    CUT,
+    RECOMP,
+    MAINTAIN,
+    BULK
+}
+
 @Serializable
 data class TrainingCycleConfig(
     val enabled: Boolean = false,
@@ -121,7 +128,15 @@ data class UserPreferences(
     val aiUsageDateIso: String? = null,
     val aiUsageCounts: Map<String, Int> = emptyMap(),
     val trainingCycleConfig: TrainingCycleConfig = TrainingCycleConfig(),
-    val bwMetricsBackfillDone: Boolean = false
+    val bwMetricsBackfillDone: Boolean = false,
+    val nutritionGoalMode: NutritionGoalMode = NutritionGoalMode.MAINTAIN,
+    val targetKcal: Int = 2400,
+    val targetProteinG: Int = 180,
+    val targetFatG: Int = 75,
+    val targetCarbsG: Int = 250,
+    val targetFiberG: Int = 30,
+    val targetWeightKg: Double? = null,
+    val targetWeeklyWeightDeltaKg: Double = 0.0
 ) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
@@ -198,6 +213,14 @@ class UserPreferencesRepository @Inject constructor(
         val AI_USAGE_COUNTS_JSON = stringPreferencesKey("ai_usage_counts_json")
         val TRAINING_CYCLE_JSON = stringPreferencesKey("training_cycle_config_json")
         val BW_METRICS_BACKFILL_DONE = booleanPreferencesKey("bw_metrics_backfill_done")
+        val NUTRITION_GOAL_MODE = stringPreferencesKey("nutrition_goal_mode")
+        val TARGET_KCAL = intPreferencesKey("nutrition_target_kcal")
+        val TARGET_PROTEIN_G = intPreferencesKey("nutrition_target_protein_g")
+        val TARGET_FAT_G = intPreferencesKey("nutrition_target_fat_g")
+        val TARGET_CARBS_G = intPreferencesKey("nutrition_target_carbs_g")
+        val TARGET_FIBER_G = intPreferencesKey("nutrition_target_fiber_g")
+        val TARGET_WEIGHT_KG = doublePreferencesKey("nutrition_target_weight_kg")
+        val TARGET_WEEKLY_WEIGHT_DELTA_KG = doublePreferencesKey("nutrition_target_weekly_weight_delta_kg")
     }
 
     private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -300,7 +323,17 @@ class UserPreferencesRepository @Inject constructor(
             aiUsageDateIso = storedUsageDate,
             aiUsageCounts = usageCountsMap,
             trainingCycleConfig = cycleCfg,
-            bwMetricsBackfillDone = prefs[Keys.BW_METRICS_BACKFILL_DONE] ?: false
+            bwMetricsBackfillDone = prefs[Keys.BW_METRICS_BACKFILL_DONE] ?: false,
+            nutritionGoalMode = prefs[Keys.NUTRITION_GOAL_MODE]
+                ?.let { runCatching { NutritionGoalMode.valueOf(it) }.getOrNull() }
+                ?: NutritionGoalMode.MAINTAIN,
+            targetKcal = prefs[Keys.TARGET_KCAL] ?: 2400,
+            targetProteinG = prefs[Keys.TARGET_PROTEIN_G] ?: 180,
+            targetFatG = prefs[Keys.TARGET_FAT_G] ?: 75,
+            targetCarbsG = prefs[Keys.TARGET_CARBS_G] ?: 250,
+            targetFiberG = prefs[Keys.TARGET_FIBER_G] ?: 30,
+            targetWeightKg = prefs[Keys.TARGET_WEIGHT_KG],
+            targetWeeklyWeightDeltaKg = prefs[Keys.TARGET_WEEKLY_WEIGHT_DELTA_KG] ?: 0.0
         )
     }
 
@@ -740,5 +773,39 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setBwMetricsBackfillDone(done: Boolean = true) {
         context.dataStore.edit { it[Keys.BW_METRICS_BACKFILL_DONE] = done }
+    }
+
+    suspend fun setNutritionGoalMode(mode: NutritionGoalMode) {
+        context.dataStore.edit { it[Keys.NUTRITION_GOAL_MODE] = mode.name }
+    }
+
+    suspend fun setTargetKcal(kcal: Int) {
+        context.dataStore.edit { it[Keys.TARGET_KCAL] = kcal.coerceIn(1000, 8000) }
+    }
+
+    suspend fun setNutritionTargets(
+        goalMode: NutritionGoalMode,
+        targetKcal: Int,
+        targetProteinG: Int,
+        targetFatG: Int,
+        targetCarbsG: Int,
+        targetFiberG: Int,
+        targetWeightKg: Double? = null,
+        targetWeeklyWeightDeltaKg: Double = 0.0
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.NUTRITION_GOAL_MODE] = goalMode.name
+            prefs[Keys.TARGET_KCAL] = targetKcal.coerceIn(1000, 8000)
+            prefs[Keys.TARGET_PROTEIN_G] = targetProteinG.coerceIn(30, 500)
+            prefs[Keys.TARGET_FAT_G] = targetFatG.coerceIn(20, 300)
+            prefs[Keys.TARGET_CARBS_G] = targetCarbsG.coerceIn(0, 1200)
+            prefs[Keys.TARGET_FIBER_G] = targetFiberG.coerceIn(0, 120)
+            if (targetWeightKg == null || !targetWeightKg.isFinite()) {
+                prefs.remove(Keys.TARGET_WEIGHT_KG)
+            } else {
+                prefs[Keys.TARGET_WEIGHT_KG] = targetWeightKg.coerceIn(30.0, 250.0)
+            }
+            prefs[Keys.TARGET_WEEKLY_WEIGHT_DELTA_KG] = targetWeeklyWeightDeltaKg.coerceIn(-2.0, 2.0)
+        }
     }
 }
