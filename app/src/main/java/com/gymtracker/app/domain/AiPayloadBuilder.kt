@@ -273,6 +273,49 @@ object AiPayloadBuilder {
                     holisticSnapshot.stack.avgLateCaffeineEfficiencyPct?.let { put("avgLateCaffeineEfficiencyPct", JsonPrimitive(it)) }
                     holisticSnapshot.stack.avgCleanCaffeineEfficiencyPct?.let { put("avgCleanCaffeineEfficiencyPct", JsonPrimitive(it)) }
                 })
+                val nut = holisticSnapshot.nutrition
+                if (nut.loggedDaysCount > 0 || nut.adaptiveEnergy != null) {
+                    put("nutritionSummary", buildJsonObject {
+                        put("loggedDaysCount", JsonPrimitive(nut.loggedDaysCount))
+                        put("validCalorieDaysCount", JsonPrimitive(nut.validCalorieDaysCount))
+                        nut.avgDailyKcal?.let { put("avgDailyKcal", JsonPrimitive(it)) }
+                        put("targetKcal", JsonPrimitive(nut.targetKcal))
+                        nut.calorieAdherencePercent?.let { put("calorieAdherencePercent", JsonPrimitive(it)) }
+                        nut.calorieDeltaVsTargetKcal?.let { put("calorieDeltaVsTargetKcal", JsonPrimitive(it)) }
+                        nut.avgDailyFoodProteinG?.let { put("avgDailyFoodProteinG", JsonPrimitive(it)) }
+                        nut.avgDailyStackProteinG?.let { put("avgDailyStackProteinG", JsonPrimitive(it)) }
+                        nut.avgDailyTotalProteinG?.let { put("avgDailyTotalProteinG", JsonPrimitive(it)) }
+                        put("targetProteinG", JsonPrimitive(nut.targetProteinG))
+                        nut.proteinAdherencePercent?.let { put("proteinAdherencePercent", JsonPrimitive(it)) }
+                        nut.proteinGPerKgBodyWeight?.let { put("proteinGPerKgBodyWeight", JsonPrimitive(it)) }
+                        nut.proteinGPerKgLbm?.let { put("proteinGPerKgLbm", JsonPrimitive(it)) }
+                        nut.avgDailyFatG?.let { put("avgDailyFatG", JsonPrimitive(it)) }
+                        nut.avgDailyCarbsG?.let { put("avgDailyCarbsG", JsonPrimitive(it)) }
+                        nut.avgDailyFiberG?.let { put("avgDailyFiberG", JsonPrimitive(it)) }
+                        put("lateMealNightsCount", JsonPrimitive(nut.lateMealNightsCount))
+                        nut.avgLastMealTimeLocal?.let { put("avgLastMealTimeLocal", JsonPrimitive(it)) }
+                        nut.avgLateMealNadirPct?.let { put("avgLateMealNadirPct", JsonPrimitive(it)) }
+                        nut.avgEarlyMealNadirPct?.let { put("avgEarlyMealNadirPct", JsonPrimitive(it)) }
+                        nut.avgLateMealHrMinNight?.let { put("avgLateMealHrMinNight", JsonPrimitive(it)) }
+                        nut.avgEarlyMealHrMinNight?.let { put("avgEarlyMealHrMinNight", JsonPrimitive(it)) }
+                        nut.adaptiveEnergy?.let { ae ->
+                            put("adaptiveEnergy", buildJsonObject {
+                                put("status", JsonPrimitive(ae.status.name))
+                                put("confidence", JsonPrimitive(ae.confidence.name))
+                                put("validCalorieDays", JsonPrimitive(ae.validCalorieDays))
+                                ae.avgDailyKcal?.let { put("avgDailyKcal14d", JsonPrimitive(it)) }
+                                ae.estimatedTdeeKcal?.let { put("estimatedTdeeKcal", JsonPrimitive(it)) }
+                                ae.actualWeeklyWeightDeltaKg?.let { put("actualWeeklyWeightDeltaKg", JsonPrimitive(it)) }
+                                put("targetWeeklyWeightDeltaKg", JsonPrimitive(ae.targetWeeklyWeightDeltaKg))
+                                put("currentTargetKcal", JsonPrimitive(ae.currentTargetKcal))
+                                put("recommendedKcal", JsonPrimitive(ae.recommendedKcal))
+                                put("calorieDeltaKcal", JsonPrimitive(ae.calorieDeltaKcal))
+                                put("lbmRiskFlag", JsonPrimitive(ae.lbmRiskFlag))
+                                put("plateauFlag", JsonPrimitive(ae.plateauFlag))
+                            })
+                        }
+                    })
+                }
             }
             put("flaggedLabMarkers", buildJsonArray {
                 if (holisticFlaggedLabs.isNotEmpty()) {
@@ -322,7 +365,8 @@ object AiPayloadBuilder {
         latestVitals: DailyVitalsEntity?,
         activePainLogs: List<BodyPainLogEntity>,
         exerciseBestE1rms: Map<Long, Double>,
-        holisticSnapshot: HolisticHealthSnapshot? = null
+        holisticSnapshot: HolisticHealthSnapshot? = null,
+        fueling: PreWorkoutFuelingContext? = null
     ): String {
         val dayReadiness = day?.let { MuscleRecoveryEngine.readinessForRoutineDay(it, recovery) }
             ?: recovery.overallReadinessPercent
@@ -372,6 +416,24 @@ object AiPayloadBuilder {
                         flaggedCodes.forEach { add(JsonPrimitive(it)) }
                     })
                 }
+            }
+            if (fueling != null) {
+                val assessment = PreWorkoutFuelingEngine.assess(fueling, isHeavySession = true)
+                put("preWorkoutFueling", buildJsonObject {
+                    put("status", JsonPrimitive(assessment.status.name))
+                    fueling.minutesSinceLastMeal?.let { put("minutesSinceLastMeal", JsonPrimitive(it)) }
+                    put("recent4hKcal", JsonPrimitive(fueling.recent4hKcal))
+                    put("recent4hCarbsG", JsonPrimitive(fueling.recent4hCarbsG))
+                    put("todayTotalKcal", JsonPrimitive(fueling.todayTotalKcal))
+                    put("todayTotalCarbsG", JsonPrimitive(fueling.todayTotalCarbsG))
+                    put("todayTotalProteinG", JsonPrimitive(fueling.todayTotalProteinG))
+                    fueling.yesterdayTotalKcal?.let { put("yesterdayTotalKcal", JsonPrimitive(it)) }
+                    fueling.yesterdayTotalCarbsG?.let { put("yesterdayTotalCarbsG", JsonPrimitive(it)) }
+                    put("targetKcal", JsonPrimitive(fueling.targetKcal))
+                    put("targetCarbsG", JsonPrimitive(fueling.targetCarbsG))
+                    put("activeCaffeineMgNow", JsonPrimitive(fueling.activeCaffeineMgNow))
+                    put("caffeineSleepStatus", JsonPrimitive(fueling.caffeineSleepStatus.name))
+                })
             }
             put("activePainZones", buildJsonArray {
                 activePainLogs.filter { it.deletedAt == null }.forEach { p ->
@@ -505,7 +567,8 @@ object AiPayloadBuilder {
         activePainLogs: List<BodyPainLogEntity>,
         exerciseBestE1rms: Map<Long, Double>,
         payloadJson: String,
-        isUk: Boolean
+        isUk: Boolean,
+        fueling: PreWorkoutFuelingContext? = null
     ): PreWorkoutBriefingDraft {
         val dayName = day?.day?.name ?: if (isUk) "Вільне тренування" else "Freestyle Workout"
         val readiness = day?.let { MuscleRecoveryEngine.readinessForRoutineDay(it, recovery) }
@@ -542,6 +605,14 @@ object AiPayloadBuilder {
             }
         }
 
+        val fuelingAssessment = fueling?.let {
+            val isHeavy = day == null || day.exercises.any { de -> de.exercise.type == ExerciseType.WEIGHTED }
+            PreWorkoutFuelingEngine.assess(it, isHeavySession = isHeavy)
+        }
+        if (fuelingAssessment != null && fuelingAssessment.status != PreWorkoutFuelingStatus.NO_DATA) {
+            bullets += if (isUk) fuelingAssessment.calloutUk else fuelingAssessment.calloutEn
+        }
+
         val painMuscles = significantPain.flatMap { it.bodyZone.affectedMuscles() }.toSet()
         day?.exercises?.sortedBy { it.dayExercise.orderIndex }?.forEach { de ->
             val name = if (isUk) de.exercise.nameUk else de.exercise.nameEn
@@ -573,14 +644,20 @@ object AiPayloadBuilder {
             }
         }
 
+        val fuelingSummaryNote = when (fuelingAssessment?.status) {
+            PreWorkoutFuelingStatus.FASTED -> if (isUk) " Попередження: вихід натщесерце — додай швидкі вуглеводи перед розминкою." else " Warning: heading in fasted — add quick carbs before warm-up."
+            PreWorkoutFuelingStatus.LOW_CARBS_RECENT -> if (isUk) " Мало вуглеводів за останні 4 год — бажано перекусити перед важкою базою." else " Low carbs over the last 4h — grab a quick carb snack before heavy compounds."
+            else -> ""
+        }
+
         val summary = if (isUk) {
             "Готовність дня **$dayName**: **$readiness%**. " +
-                if (isDeloadRecommended) "Рекомендовано знизити інтенсивність на 10–15% або прибрати 1 сет на вправу."
-                else "Умови оптимальні для планової прогресії навантажень."
+                (if (isDeloadRecommended) "Рекомендовано знизити інтенсивність на 10–15% або прибрати 1 сет на вправу."
+                else "Умови оптимальні для планової прогресії навантажень.") + fuelingSummaryNote
         } else {
             "**$dayName** readiness: **$readiness%**. " +
-                if (isDeloadRecommended) "Trim working weight by 10–15% or drop 1 set per exercise today."
-                else "Conditions look solid for progressive overload."
+                (if (isDeloadRecommended) "Trim working weight by 10–15% or drop 1 set per exercise today."
+                else "Conditions look solid for progressive overload.") + fuelingSummaryNote
         }
 
         return PreWorkoutBriefingDraft(

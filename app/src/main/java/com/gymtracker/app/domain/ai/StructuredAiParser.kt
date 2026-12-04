@@ -3,6 +3,7 @@ package com.gymtracker.app.domain.ai
 import com.gymtracker.app.data.ai.AiModelRouter
 import com.gymtracker.app.data.db.ReportPeriodType
 import com.gymtracker.app.data.prefs.AiCoachMood
+import com.gymtracker.app.domain.AdaptiveEnergyStatus
 import com.gymtracker.app.domain.GymReadinessDecision
 import com.gymtracker.app.domain.IngredientTag
 import com.gymtracker.app.domain.MesocyclePhase
@@ -111,7 +112,7 @@ data class StructuredReportSection(
 data class StructuredReportActionItem(
     val title: String,
     val detail: String = "",
-    val targetRoute: String = "RECOVERY" // GYM_GOALS | STACK | LABS | SLEEP | RECOVERY
+    val targetRoute: String = "RECOVERY" // GYM_GOALS | STACK | FOOD | LABS | SLEEP | RECOVERY
 )
 
 @Serializable
@@ -155,16 +156,22 @@ object AiClinicalPromptPolicy {
     ): AiPromptSpec {
         val lang = if (isUk) "Ukrainian (українською мовою)" else "English"
         val ukPurityRule = if (isUk) {
-            " UKRAINIAN LANGUAGE PURITY: Strictly forbid raw internal enum keys (RED_RECOVERY, GREEN_PUSH, AMBER_AUTOREGULATE), untranslated English words (e.g. baseline — use «базовий рівень»), and Russianisms (e.g. возобновлення, восстановлення — use «відновлення»)."
+            " UKRAINIAN LANGUAGE PURITY: Strictly forbid raw internal enum keys (RED_RECOVERY, GREEN_PUSH, AMBER_AUTOREGULATE, RAPID_LOSS_LBM_RISK, ON_TRACK, INSUFFICIENT_DATA, LOSING_TOO_SLOW, GAINING_TOO_FAST, GAINING_TOO_SLOW, PLATEAU), untranslated English words (e.g. baseline — use «базовий рівень»), and Russianisms (e.g. возобновлення, восстановлення — use «відновлення»; углеводи — use «вуглеводи»; ужин — use «вечеря»)."
         } else ""
+        val nutritionGuidance = " NUTRITION & SLEEP RULES: " +
+            "When `nutritionSummary` is present, ALWAYS evaluate TOTAL daily protein (`avgDailyTotalProteinG` = food + linked Stack, plus `proteinGPerKgBodyWeight` / `proteinGPerKgLbm`) — NEVER judge protein sufficiency from Stack protein powder alone. " +
+            "Evaluate calorie adherence (`avgDailyKcal` vs `targetKcal`) and `adaptiveEnergy` TDEE/weight-trend status. " +
+            "If BOTH late meals (`lateMealNightsCount` > 0 or late `avgLastMealTimeLocal`) AND late nocturnal HR nadir (`sleepHrNadirPct` > 0.72 or `avgLateMealNadirPct` > `avgEarlyMealNadirPct`) occur, explicitly correlate late eating with delayed nocturnal cardiac recovery. " +
+            "Use `targetRoute`: \"FOOD\" for any nutrition, calorie, total-protein, or meal-timing action plan items."
         val sysPrompt = "You are an evidence-based sports physiologist and clinical wellness analyst. " +
             "Write concisely, objectively, and neutrally in $lang. " +
-            "CRITICAL CLINICAL BOUNDARY: Maintain a 100% objective, clinical tone across all training, sleep, recovery, supplement, and blood lab sections. " +
+            "CRITICAL CLINICAL BOUNDARY: Maintain a 100% objective, clinical tone across all training, sleep, recovery, nutrition, supplement, and blood lab sections. " +
             "Never use slang, profanity, or hype. Do NOT diagnose diseases or prescribe drugs." +
+            nutritionGuidance +
             ukPurityRule +
             " Return ONLY valid JSON matching schemaVersion=2:\n" +
-            """{"schemaVersion":2,"periodLabel":"...","overallScoreLabel":"...","executiveVerdict":"Max 2 concise sentences.","sections":[{"pillar":"TRAINING","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"SLEEP_RECOVERY","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"STACK_ADHERENCE","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"LABS_OPTIMIZATION","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]}],"actionPlan":[{"title":"<=12 words","detail":"<=20 words","targetRoute":"GYM_GOALS|STACK|LABS|SLEEP|RECOVERY"}]}"""
-        val userPrompt = "Analyze this anonymized ${periodType.name} holistic health snapshot JSON ($cycleNote) and return the strict 4-pillar StructuredPeriodicReport v2 JSON covering TRAINING, SLEEP_RECOVERY, STACK_ADHERENCE (protein, creatine, vitamins, caffeine), and LABS_OPTIMIZATION (flagged markers + safety-verified stack adjustments).\n\nJSON:\n$metricsJson"
+            """{"schemaVersion":2,"periodLabel":"...","overallScoreLabel":"...","executiveVerdict":"Max 2 concise sentences.","sections":[{"pillar":"TRAINING","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"SLEEP_RECOVERY","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"STACK_ADHERENCE","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"LABS_OPTIMIZATION","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]}],"actionPlan":[{"title":"<=12 words","detail":"<=20 words","targetRoute":"GYM_GOALS|STACK|FOOD|LABS|SLEEP|RECOVERY"}]}"""
+        val userPrompt = "Analyze this anonymized ${periodType.name} holistic health snapshot JSON ($cycleNote) and return the strict 4-pillar StructuredPeriodicReport v2 JSON covering TRAINING, SLEEP_RECOVERY (including late-meal vs nocturnal HR nadir correlation when present), STACK_ADHERENCE (total protein food+stack, calories/TDEE, creatine, vitamins, caffeine), and LABS_OPTIMIZATION (flagged markers + safety-verified stack adjustments).\n\nJSON:\n$metricsJson"
 
         return AiPromptSpec(
             systemPrompt = sysPrompt,
@@ -180,12 +187,16 @@ object AiClinicalPromptPolicy {
         isUk: Boolean
     ): AiPromptSpec {
         val lang = if (isUk) "Ukrainian (українською мовою)" else "English"
-        val sysPrompt = "You are an objective, evidence-based strength & recovery specialist writing a clinical pre-workout readiness & safety briefing in $lang. " +
-            "CRITICAL CLINICAL BOUNDARY: Keep all readiness assessments, sleep/HR nadir warnings, pain modifications, and weight/rep/deload numbers 100% objective and clinical. " +
-            "Never use profanity, slang, or persona banter. Do NOT diagnose medical conditions."
+        val ukPurityRule = if (isUk) {
+            " UKRAINIAN LANGUAGE PURITY: Never output raw enum keys (FASTED, LOW_CARBS_RECENT, WELL_FUELED, RED_RECOVERY, GREEN_PUSH) or Russianisms (возобновлення, углеводи, ужин)."
+        } else ""
+        val sysPrompt = "You are an objective, evidence-based strength & recovery specialist writing a clinical pre-workout readiness, fueling & safety briefing in $lang. " +
+            "CRITICAL CLINICAL BOUNDARY: Keep all readiness assessments, sleep/HR nadir warnings, pre-workout fueling/carb guidance, pain modifications, and weight/rep/deload numbers 100% objective and clinical. " +
+            "Never use profanity, slang, or persona banter. Do NOT diagnose medical conditions." +
+            ukPurityRule
         val userPrompt = "Generate a crisp, objective pre-workout briefing from this anonymized JSON:\n" +
-            "1) 2-sentence readiness, sleep/HR nadir & load safety recommendation.\n" +
-            "2) Heading `ACTION_ITEMS:` followed by 3–5 concrete exercise/load/safety bullets starting with `- `.\n\nJSON:\n$payloadJson"
+            "1) 2-sentence readiness, sleep/HR nadir, fueling & load safety recommendation.\n" +
+            "2) Heading `ACTION_ITEMS:` followed by 3–5 concrete exercise/load/fueling/safety bullets starting with `- ` (if `preWorkoutFueling` is present, include a concrete carb/hydration/caffeine fueling callout).\n\nJSON:\n$payloadJson"
 
         return AiPromptSpec(
             systemPrompt = sysPrompt,
@@ -203,10 +214,15 @@ object AiClinicalPromptPolicy {
     ): AiPromptSpec {
         val lang = if (isUk) "Ukrainian (українською мовою)" else "English"
         val persona = AiModelRouter.personaInstruction(effectiveMood, isUk)
+        val ukPurityRule = if (isUk) {
+            " UKRAINIAN LANGUAGE PURITY: Never output raw enum keys or Russianisms (возобновлення, углеводи, ужин — use «відновлення», «вуглеводи», «вечеря»)."
+        } else ""
         val sysPrompt = "You are a strength coach generating a strict v2 JSON post-workout recap in $lang. " +
             "Apply the coach tone ONLY to `verdict` (single punchy sentence, max 22 words) and `PERFORMANCE` card motivation. " +
-            "CRITICAL CLINICAL BOUNDARY: Keep `CARDIO_SAFETY` (HR, SpO2, sleep, pain, recovery) and `NEXT_SESSION` / `nextTargets` (exact weights, reps, RIR) 100% objective, clinical, and unaltered by mood. " +
-            "Return ONLY valid JSON:\n" +
+            "CRITICAL CLINICAL BOUNDARY: Keep `CARDIO_SAFETY` (HR, SpO2, sleep, pain, recovery, post-workout protein/carbs) and `NEXT_SESSION` / `nextTargets` (exact weights, reps, RIR) 100% objective, clinical, and unaltered by mood. " +
+            "When `todayNutrition` is present, evaluate TOTAL protein (`totalProteinG` = food + Stack, never Stack powder alone) and remaining kcal/protein for post-workout recovery." +
+            ukPurityRule +
+            " Return ONLY valid JSON:\n" +
             """{"schemaVersion":2,"verdict":"<=22 words","moodUsed":"${effectiveMood.name}","goalImpact":{"exerciseName":"...","summary":"..."},"cards":[{"category":"PERFORMANCE","title":"...","bullets":["max 3 bullets, <=16 words each"]},{"category":"CARDIO_SAFETY","title":"...","bullets":["..."]},{"category":"NEXT_SESSION","title":"...","bullets":["..."]}],"nextTargets":[{"exerciseSlug":"...","targetWeightKg":100.0,"targetReps":"5x5","note":"..."}]}""" +
             " $persona"
         val userPrompt = "Summarize this completed workout JSON into StructuredWorkoutRecap v2:\n$payloadJson"
@@ -233,7 +249,7 @@ object StructuredAiParser {
         encodeDefaults = true
     }
 
-    private val allowedRoutes = setOf("GYM_GOALS", "STACK", "LABS", "SLEEP", "RECOVERY")
+    private val allowedRoutes = setOf("GYM_GOALS", "STACK", "FOOD", "LABS", "SLEEP", "RECOVERY")
 
     fun encodeWorkoutRecap(recap: StructuredWorkoutRecap): String = json.encodeToString(recap)
 
@@ -643,6 +659,15 @@ object StructuredAiParser {
             if (vitalsParts.isNotEmpty()) {
                 add(vitalsParts.joinToString(" • "))
             }
+            val nut = snapshot.nutrition
+            if (nut.lateMealNightsCount > 0 && lateNadir) {
+                val nWord = pluralUk(nut.lateMealNightsCount, "ніч", "ночі", "ночей")
+                val timePart = nut.avgLastMealTimeLocal?.let { " (сер. $it)" }.orEmpty()
+                add(
+                    if (isUk) "Пізні вечері (${nut.lateMealNightsCount} $nWord$timePart) збігаються з пізнім спадом нічного ЧСС."
+                    else "Late meals (${nut.lateMealNightsCount} night(s)$timePart) coincide with late overnight HR nadir."
+                )
+            }
             snapshot.bodyComp.latestWeightKg?.let { w ->
                 val kgUnit = if (isUk) "кг" else "kg"
                 val d30Label = if (isUk) "30д" else "30d"
@@ -659,15 +684,38 @@ object StructuredAiParser {
             }
         }.take(4)
 
-        // 3. STACK_ADHERENCE pillar (Protein, Creatine, Vitamins, Caffeine)
+        // 3. STACK_ADHERENCE pillar (Nutrition, Total Protein, Creatine, Vitamins, Caffeine)
         val stackAdh = snapshot.stack.overallAdherencePercent
         val lowAdhItems = snapshot.stack.items.filter { it.scheduledDays > 0 && it.adherencePercent < 70 }
+        val nut = snapshot.nutrition
+        val lowTotalProtein = nut.loggedDaysCount > 0 && (
+            (nut.proteinGPerKgBodyWeight != null && nut.proteinGPerKgBodyWeight < 1.5) ||
+                (nut.proteinAdherencePercent != null && nut.proteinAdherencePercent < 80)
+            )
+        val tdeeNeedsAttention = nut.adaptiveEnergy?.status in setOf(
+            AdaptiveEnergyStatus.RAPID_LOSS_LBM_RISK,
+            AdaptiveEnergyStatus.PLATEAU
+        )
         val stackStatus = when {
-            snapshot.stack.lateCaffeineNightsCount >= 3 || (stackAdh != null && stackAdh < 60) -> ReportSectionStatus.ATTENTION
-            lowAdhItems.isNotEmpty() || snapshot.stack.lateCaffeineNightsCount > 0 -> ReportSectionStatus.CAUTION
+            snapshot.stack.lateCaffeineNightsCount >= 3 || (stackAdh != null && stackAdh < 60) || tdeeNeedsAttention -> ReportSectionStatus.ATTENTION
+            lowAdhItems.isNotEmpty() || snapshot.stack.lateCaffeineNightsCount > 0 || lowTotalProtein -> ReportSectionStatus.CAUTION
             else -> ReportSectionStatus.GOOD
         }
         val stackBullets = buildList {
+            if (nut.loggedDaysCount > 0 && nut.avgDailyKcal != null && nut.avgDailyTotalProteinG != null) {
+                val gPerKgPart = nut.proteinGPerKgBodyWeight?.let {
+                    String.format(Locale.US, " (%.2f г/кг)", it)
+                }.orEmpty()
+                val gPerKgPartEn = nut.proteinGPerKgBodyWeight?.let {
+                    String.format(Locale.US, " (%.2f g/kg)", it)
+                }.orEmpty()
+                val tdeePartUk = nut.adaptiveEnergy?.estimatedTdeeKcal?.let { " • TDEE ~$it ккал" }.orEmpty()
+                val tdeePartEn = nut.adaptiveEnergy?.estimatedTdeeKcal?.let { " • est. TDEE ~$it kcal" }.orEmpty()
+                add(
+                    if (isUk) "Харчування (${nut.loggedDaysCount} дн.): ${nut.avgDailyKcal.roundToInt()}/${nut.targetKcal} ккал • Білок разом: ${nut.avgDailyTotalProteinG.roundToInt()} г$gPerKgPart$tdeePartUk."
+                    else "Nutrition (${nut.loggedDaysCount}d): ${nut.avgDailyKcal.roundToInt()}/${nut.targetKcal} kcal • Total protein: ${nut.avgDailyTotalProteinG.roundToInt()} g$gPerKgPartEn$tdeePartEn."
+                )
+            }
             if (snapshot.stack.items.isEmpty()) {
                 add(
                     if (isUk) "Активний стек добавок не налаштовано (протеїн, креатин, базові вітаміни)."
@@ -824,6 +872,31 @@ object StructuredAiParser {
                         title = if (isUk) "Додай 2–3 робочих сети ($grp)" else "Add 2–3 direct sets for $grp",
                         detail = if (isUk) "Поточний обсяг нижче мінімального порогу росту." else "Current sets are below minimum effective target.",
                         targetRoute = "GYM_GOALS"
+                    )
+                )
+            }
+            if (lowTotalProtein) {
+                add(
+                    StructuredReportActionItem(
+                        title = if (isUk) "Добери загальний білок до цілі (${nut.targetProteinG} г)" else "Raise total protein toward ${nut.targetProteinG} g",
+                        detail = if (isUk) "Середній загальний білок (їжа + стек) нижче норми для відновлення м'язів." else "Average total protein (food + stack) is below muscle-recovery target.",
+                        targetRoute = "FOOD"
+                    )
+                )
+            } else if (nut.lateMealNightsCount >= 2 && lateNadir) {
+                add(
+                    StructuredReportActionItem(
+                        title = if (isUk) "Перенеси вечерю за ≥2.5 год до сну" else "Move dinner >=2.5h before bedtime",
+                        detail = if (isUk) "Пізні прийоми їжі затримують нічний спад ЧСС." else "Late meals are delaying your overnight HR nadir.",
+                        targetRoute = "FOOD"
+                    )
+                )
+            } else if (tdeeNeedsAttention) {
+                add(
+                    StructuredReportActionItem(
+                        title = if (isUk) "Онови калорійність за адаптивним TDEE" else "Review adaptive TDEE calorie target",
+                        detail = if (isUk) "Тренд ваги відхиляється від цілі — скоригуй норму у вкладці «Їжа»." else "Weight trend diverges from target — adjust daily kcal in Food tab.",
+                        targetRoute = "FOOD"
                     )
                 )
             }

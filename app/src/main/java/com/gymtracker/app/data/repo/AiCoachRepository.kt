@@ -30,13 +30,17 @@ import com.gymtracker.app.data.prefs.AiCoachMood
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.scale.ScaleReadingsRepository
 import com.gymtracker.app.domain.AiPayloadBuilder
+import com.gymtracker.app.domain.CaffeineDose
+import com.gymtracker.app.domain.CaffeineHalfLifeEngine
 import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.MesocycleState
 import com.gymtracker.app.domain.MuscleRecoveryEngine
 import com.gymtracker.app.domain.OneRmEngine
 import com.gymtracker.app.domain.PrEngine
+import com.gymtracker.app.domain.PreWorkoutFuelingEngine
 import com.gymtracker.app.domain.ReadinessEngine
 import com.gymtracker.app.domain.RecoveryMuscleGroup
+import com.gymtracker.app.domain.StackDayClock
 import com.gymtracker.app.domain.TargetBadgeTag
 import com.gymtracker.app.domain.TrainingInsightsEngine
 import com.gymtracker.app.domain.TrainingPeriodizationEngine
@@ -178,7 +182,8 @@ class AiCoachRepository @Inject constructor(
     private val medicalRecordsRepository: MedicalRecordsRepository,
     private val supplementRepository: SupplementRepository,
     private val scaleReadingsRepository: ScaleReadingsRepository,
-    private val bodyWeightDao: BodyWeightDao
+    private val bodyWeightDao: BodyWeightDao,
+    private val nutritionRepository: NutritionRepository
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -213,6 +218,7 @@ class AiCoachRepository @Inject constructor(
             val cases = medicalRecordsRepository.observeCases().first()
             val allergies = medicalRecordsRepository.observeAllergies().first()
             val allExercises = exerciseDao.getAllOnce()
+            val foodLogs = nutritionRepository.getFoodLogsRangeOnce(today.minusDays(90), today)
 
             val injuredMap = prefs.injuredMuscles.mapNotNull { (k, iso) ->
                 val grp = runCatching { RecoveryMuscleGroup.valueOf(k) }.getOrNull() ?: return@mapNotNull null
@@ -265,6 +271,11 @@ class AiCoachRepository @Inject constructor(
                 bedtimeMinutesOfDay = prefs.bedtimeMinutesOfDay,
                 caffeineHalfLifeHours = prefs.caffeineHalfLifeHours,
                 caffeineSleepThresholdMg = prefs.caffeineSleepThresholdMg,
+                foodLogs = foodLogs,
+                nutritionGoalMode = prefs.nutritionGoalMode,
+                targetKcal = prefs.targetKcal,
+                targetProteinG = prefs.targetProteinG,
+                targetWeeklyWeightDeltaKg = prefs.targetWeeklyWeightDeltaKg,
                 periodDays = periodDays,
                 now = now,
                 zoneId = zone
@@ -415,6 +426,37 @@ class AiCoachRepository @Inject constructor(
             val cases = medicalRecordsRepository.observeCases().first()
             val allergies = medicalRecordsRepository.observeAllergies().first()
             val allExercises = exerciseDao.getAllOnce()
+            val logicalToday = StackDayClock.logicalDateFor(now, zone)
+            val foodLogs14d = nutritionRepository.getFoodLogsRangeOnce(logicalToday.minusDays(14), logicalToday)
+            val todayNutrition = nutritionRepository.getDailySummaryOnce(logicalToday, zone)
+            val yesterdayNutrition = nutritionRepository.getDailySummaryOnce(logicalToday.minusDays(1), zone)
+
+            val stackItemsById = stack.associateBy { it.item.id }
+            val recentCafDoses = logs
+                .filter { it.deletedAt == null && !it.takenAt.isBefore(now.minusSeconds(36 * 3600L)) }
+                .mapNotNull { log ->
+                    val item = stackItemsById[log.supplementId]?.item
+                    val mg = log.caffeineMg ?: item?.caffeineMgPerServing ?: 0
+                    if (mg <= 0) null else CaffeineDose(log.takenAt, mg, item?.nameEn ?: "Caffeine")
+                }
+            val cafAnalysis = CaffeineHalfLifeEngine.analyze(
+                doses = recentCafDoses,
+                now = now,
+                bedtimeMinutesOfDay = prefs.bedtimeMinutesOfDay,
+                halfLifeHours = prefs.caffeineHalfLifeHours,
+                sleepThresholdMg = prefs.caffeineSleepThresholdMg,
+                zoneId = zone
+            )
+            val fuelingContext = PreWorkoutFuelingEngine.buildContext(
+                todaySummary = todayNutrition,
+                yesterdaySummary = yesterdayNutrition,
+                activeCaffeineMgNow = cafAnalysis.activeMgNow,
+                caffeineSleepStatus = cafAnalysis.status,
+                targetKcal = prefs.targetKcal,
+                targetCarbsG = prefs.targetCarbsG,
+                hasNutritionTrackingHistory = foodLogs14d.isNotEmpty(),
+                now = now
+            )
 
             val holisticSnapshot = HolisticHealthSnapshotBuilder.build(
                 completedWorkouts = completed,
@@ -437,6 +479,11 @@ class AiCoachRepository @Inject constructor(
                 bedtimeMinutesOfDay = prefs.bedtimeMinutesOfDay,
                 caffeineHalfLifeHours = prefs.caffeineHalfLifeHours,
                 caffeineSleepThresholdMg = prefs.caffeineSleepThresholdMg,
+                foodLogs = foodLogs14d,
+                nutritionGoalMode = prefs.nutritionGoalMode,
+                targetKcal = prefs.targetKcal,
+                targetProteinG = prefs.targetProteinG,
+                targetWeeklyWeightDeltaKg = prefs.targetWeeklyWeightDeltaKg,
                 periodDays = 7,
                 now = now,
                 zoneId = zone
@@ -493,7 +540,8 @@ class AiCoachRepository @Inject constructor(
                 latestVitals = latestVitals,
                 activePainLogs = pain,
                 exerciseBestE1rms = bestE1rms,
-                holisticSnapshot = holisticSnapshot
+                holisticSnapshot = holisticSnapshot,
+                fueling = fuelingContext
             )
             val offlineDraft = AiPayloadBuilder.buildOfflinePreWorkoutBriefing(
                 day = day,
@@ -502,7 +550,8 @@ class AiCoachRepository @Inject constructor(
                 activePainLogs = pain,
                 exerciseBestE1rms = bestE1rms,
                 payloadJson = payloadJson,
-                isUk = isUk
+                isUk = isUk,
+                fueling = fuelingContext
             )
 
             // P0 Clinical Boundary: Pre-workout safety & readiness briefings NEVER inject AiCoachMood or relaxedSafety=true.
@@ -974,6 +1023,13 @@ class AiCoachRepository @Inject constructor(
 
             val apiKey = prefs.geminiApiKey?.takeIf { it.isNotBlank() }
             val finalRecap = if (apiKey != null && orderedEx.isNotEmpty()) {
+                val workoutLogicalDate = StackDayClock.logicalDateFor(wf.workout.startedAt, zone)
+                val dayNutrition = runCatching {
+                    nutritionRepository.getDailySummaryOnce(workoutLogicalDate, zone)
+                }.getOrNull()
+                val adaptiveEnergy = runCatching {
+                    nutritionRepository.computeAdaptiveEnergy(workoutLogicalDate, zone)
+                }.getOrNull()
                 val payload = buildJsonObject {
                     put("title", JsonPrimitive(wf.workout.title ?: "Workout"))
                     put("durationMin", JsonPrimitive(durMin))
@@ -988,6 +1044,22 @@ class AiCoachRepository @Inject constructor(
                     priorityEx?.let { put("priorityGoalExercise", JsonPrimitive(if (isUk) it.nameUk else it.nameEn)) }
                     priorityGoalKg?.let { put("priorityGoalKg", JsonPrimitive(it)) }
                     cachedPlan?.phaseLabel?.takeIf { it.isNotBlank() }?.let { put("cyclePhase", JsonPrimitive(it)) }
+                    if (dayNutrition != null && (dayNutrition.foodLogs.isNotEmpty() || dayNutrition.stackProteinContribution.entries.isNotEmpty())) {
+                        put("todayNutrition", buildJsonObject {
+                            put("totalKcal", JsonPrimitive(dayNutrition.totalKcal))
+                            put("targetKcal", JsonPrimitive(prefs.targetKcal))
+                            put("foodProteinG", JsonPrimitive(dayNutrition.foodProteinG))
+                            put("stackProteinG", JsonPrimitive(dayNutrition.stackProteinContribution.proteinG))
+                            put("totalProteinG", JsonPrimitive(dayNutrition.totalProteinG))
+                            put("targetProteinG", JsonPrimitive(prefs.targetProteinG))
+                            put("totalCarbsG", JsonPrimitive(dayNutrition.totalCarbsG))
+                            put("totalFatG", JsonPrimitive(dayNutrition.totalFatG))
+                            adaptiveEnergy?.let { ae ->
+                                put("adaptiveTdeeStatus", JsonPrimitive(ae.status.name))
+                                ae.estimatedTdeeKcal?.let { put("estimatedTdeeKcal", JsonPrimitive(it)) }
+                            }
+                        })
+                    }
                     if (activePain.isNotEmpty()) {
                         put("activePainZones", buildJsonArray {
                             activePain.forEach { p ->

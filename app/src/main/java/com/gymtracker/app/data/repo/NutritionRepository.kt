@@ -62,6 +62,18 @@ class NutritionRepository @Inject constructor(
 
     fun observeSavedFoods(): Flow<List<SavedFoodEntity>> = savedFoodDao.observeActive()
 
+    fun observeFoodLogsRange(
+        startDate: LocalDate,
+        endDate: LocalDate
+    ): Flow<List<FoodLogEntity>> = foodLogDao.observeRange(startDate, endDate)
+
+    suspend fun getFoodLogsRangeOnce(
+        startDate: LocalDate,
+        endDate: LocalDate
+    ): List<FoodLogEntity> = withContext(Dispatchers.IO) {
+        foodLogDao.getRangeOnce(startDate, endDate)
+    }
+
     suspend fun searchSavedFoods(query: String, limit: Int = 20): List<SavedFoodEntity> =
         withContext(Dispatchers.IO) {
             if (query.isBlank()) savedFoodDao.getActiveOnce().take(limit)

@@ -51,6 +51,7 @@ fun InsightsScreen(
     onOpenSettings: () -> Unit = {},
     onOpenGymGoals: () -> Unit = {},
     onOpenStack: (StackOptimizationItem?) -> Unit = {},
+    onOpenFood: () -> Unit = {},
     onOpenLabs: () -> Unit = {},
     onOpenSleepDetail: () -> Unit = {},
     onOpenMuscleRecovery: () -> Unit = {},
@@ -83,6 +84,7 @@ fun InsightsScreen(
         when (route.uppercase()) {
             "GYM_GOALS" -> onOpenGymGoals()
             "STACK" -> onOpenStack(null)
+            "FOOD" -> onOpenFood()
             "LABS" -> onOpenLabs()
             "SLEEP" -> onOpenSleepDetail()
             "RECOVERY" -> onOpenMuscleRecovery()

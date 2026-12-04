@@ -8,6 +8,7 @@ import com.gymtracker.app.data.db.BodyZone
 import com.gymtracker.app.data.db.DailyVitalsEntity
 import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.ExerciseType
+import com.gymtracker.app.data.db.FoodLogEntity
 import com.gymtracker.app.data.db.HealthEventEntity
 import com.gymtracker.app.data.db.HealthEventType
 import com.gymtracker.app.data.db.LabReportWithMarkers
@@ -22,10 +23,15 @@ import com.gymtracker.app.data.db.SupplementLogEntity
 import com.gymtracker.app.data.db.SupplementUnit
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import com.gymtracker.app.data.db.WorkoutFull
+import com.gymtracker.app.data.prefs.NutritionGoalMode
 import com.gymtracker.app.data.prefs.TrainingCycleConfig
 import com.gymtracker.app.data.scale.ScaleReadingSnapshot
+import com.gymtracker.app.domain.AdaptiveEnergyEngine
+import com.gymtracker.app.domain.AdaptiveEnergyRecommendation
 import com.gymtracker.app.domain.CaffeineDose
 import com.gymtracker.app.domain.CaffeineHalfLifeEngine
+import com.gymtracker.app.domain.DailyCaloriePoint
+import com.gymtracker.app.domain.DailyWeightPoint
 import com.gymtracker.app.domain.EffectiveLoadCalculator
 import com.gymtracker.app.domain.ExerciseTrendInsight
 import com.gymtracker.app.domain.GymReadinessDecision
@@ -41,6 +47,7 @@ import com.gymtracker.app.domain.ReadinessEngine
 import com.gymtracker.app.domain.ReadinessStatus
 import com.gymtracker.app.domain.RecoveryMuscleGroup
 import com.gymtracker.app.domain.StackDayClock
+import com.gymtracker.app.domain.StackProteinEstimator
 import com.gymtracker.app.domain.SupplementInteractionEngine
 import com.gymtracker.app.domain.SupplementScheduleEngine
 import com.gymtracker.app.domain.TrainingPeriodizationEngine
@@ -314,8 +321,47 @@ data class LabsMedicalPillarSnapshot(
     val allergies: List<HolisticAllergySummary>
 )
 
+data class LateMealIncident(
+    val date: LocalDate,
+    val lastMealTimeLocal: String,
+    val lastMealKcal: Double,
+    val hoursBeforeBedtime: Double?,
+    val sleepHrNadirPctThatNight: Double?,
+    val sleepHrMinNightThatNight: Double?
+)
+
+data class NutritionPillarSnapshot(
+    val loggedDaysCount: Int = 0,
+    val validCalorieDaysCount: Int = 0,
+    val avgDailyKcal: Double? = null,
+    val avgDailyFoodProteinG: Double? = null,
+    val avgDailyStackProteinG: Double? = null,
+    val avgDailyTotalProteinG: Double? = null,
+    val proteinGPerKgBodyWeight: Double? = null,
+    val proteinGPerKgLbm: Double? = null,
+    val avgDailyFatG: Double? = null,
+    val avgDailyCarbsG: Double? = null,
+    val avgDailyFiberG: Double? = null,
+    val targetKcal: Int = 2400,
+    val targetProteinG: Int = 180,
+    val calorieAdherencePercent: Int? = null,
+    val calorieDeltaVsTargetKcal: Int? = null,
+    val proteinAdherencePercent: Int? = null,
+    val adaptiveEnergy: AdaptiveEnergyRecommendation? = null,
+    val lateMealNightsCount: Int = 0,
+    val lateMealIncidents: List<LateMealIncident> = emptyList(),
+    val avgLastMealMinutesOfDay: Int? = null,
+    val avgLastMealTimeLocal: String? = null,
+    val avgLateMealNadirPct: Double? = null,
+    val avgEarlyMealNadirPct: Double? = null,
+    val avgLateMealHrMinNight: Double? = null,
+    val avgEarlyMealHrMinNight: Double? = null,
+    val dailyTotalProteinByDate: Map<LocalDate, Double> = emptyMap(),
+    val dailyTotalKcalByDate: Map<LocalDate, Double> = emptyMap()
+)
+
 /**
- * Unified 5-pillar single source of truth for offline intelligence, SupplementLabGapEngine,
+ * Unified 6-pillar single source of truth for offline intelligence, SupplementLabGapEngine,
  * TrainingInsightsEngine, AiPayloadBuilder, and StructuredPeriodicReport generation.
  *
  * Strictly complies with Zero-HRV policy and isolates raw safety entities from AI serialization.
@@ -329,6 +375,7 @@ data class HolisticHealthSnapshot(
     val bodyComp: BodyCompPillarSnapshot,
     val stack: StackPillarSnapshot,
     val labsMedical: LabsMedicalPillarSnapshot,
+    val nutrition: NutritionPillarSnapshot = NutritionPillarSnapshot(),
     val rawStackForSafety: List<SupplementWithSchedules> = emptyList(),
     val rawPrescriptionsForSafety: List<MedicalPrescriptionEntity> = emptyList(),
     val rawAllergiesForSafety: List<AllergyRecordEntity> = emptyList(),
@@ -379,6 +426,11 @@ object HolisticHealthSnapshotBuilder {
         caffeineHalfLifeHours: Double = 5.0,
         caffeineSleepThresholdMg: Int = 50,
         liveHr: LiveDaytimeHrContext? = null,
+        foodLogs: List<FoodLogEntity> = emptyList(),
+        nutritionGoalMode: NutritionGoalMode = NutritionGoalMode.MAINTAIN,
+        targetKcal: Int = 2400,
+        targetProteinG: Int = 180,
+        targetWeeklyWeightDeltaKg: Double = 0.0,
         periodDays: Int = HolisticPeriod.DAYS_7.days,
         now: Instant = Instant.now(),
         zoneId: ZoneId = ZoneId.systemDefault()
@@ -470,6 +522,25 @@ object HolisticHealthSnapshotBuilder {
             now = now
         )
 
+        val nutrition = buildNutritionPillar(
+            foodLogs = foodLogs,
+            cleanStack = cleanStack,
+            cleanLogs = cleanLogs,
+            cleanVitals = cleanVitals,
+            scaleReadings = scaleReadings,
+            cleanWeights = cleanWeights,
+            latestWeightKg = bodyComp.latestWeightKg ?: effectiveWeightKg,
+            latestLbmKg = bodyComp.latestLbmKg,
+            nutritionGoalMode = nutritionGoalMode,
+            targetKcal = targetKcal,
+            targetProteinG = targetProteinG,
+            targetWeeklyWeightDeltaKg = targetWeeklyWeightDeltaKg,
+            bedtimeMinutesOfDay = bedtimeMinutesOfDay,
+            startDate = startDate,
+            endDate = endDate,
+            zoneId = zoneId
+        )
+
         return HolisticHealthSnapshot(
             periodDays = safeDays,
             startDate = startDate,
@@ -479,6 +550,7 @@ object HolisticHealthSnapshotBuilder {
             bodyComp = bodyComp,
             stack = stack,
             labsMedical = labsMedical,
+            nutrition = nutrition,
             rawStackForSafety = cleanStack,
             rawPrescriptionsForSafety = cleanRx,
             rawAllergiesForSafety = cleanAllergies,
@@ -1297,6 +1369,223 @@ object HolisticHealthSnapshotBuilder {
             activeMedications = activeMeds,
             chronicCases = chronicCases,
             allergies = allergySummaries
+        )
+    }
+
+    private fun buildNutritionPillar(
+        foodLogs: List<FoodLogEntity>,
+        cleanStack: List<SupplementWithSchedules>,
+        cleanLogs: List<SupplementLogEntity>,
+        cleanVitals: List<DailyVitalsEntity>,
+        scaleReadings: Map<LocalDate, ScaleReadingSnapshot>,
+        cleanWeights: List<BodyWeightEntity>,
+        latestWeightKg: Double?,
+        latestLbmKg: Double?,
+        nutritionGoalMode: NutritionGoalMode,
+        targetKcal: Int,
+        targetProteinG: Int,
+        targetWeeklyWeightDeltaKg: Double,
+        bedtimeMinutesOfDay: Int,
+        startDate: LocalDate,
+        endDate: LocalDate,
+        zoneId: ZoneId
+    ): NutritionPillarSnapshot {
+        val cleanFood = foodLogs.filter { it.deletedAt == null }
+        val stackItems = cleanStack.map { it.item }
+        val vitalsByDate = cleanVitals.associateBy { it.date }
+        val foodByDate = cleanFood.groupBy { it.logicalDate }
+
+        val periodDates = generateSequence(startDate) { d ->
+            if (d.isBefore(endDate)) d.plusDays(1) else null
+        }.toList()
+
+        val normBedMin = ((bedtimeMinutesOfDay % 1440) + 1440) % 1440
+        val bedLocalTime = LocalTime.of(normBedMin / 60, normBedMin % 60)
+
+        val loggedKcalList = mutableListOf<Double>()
+        val loggedFoodProtList = mutableListOf<Double>()
+        val loggedStackProtList = mutableListOf<Double>()
+        val loggedTotalProtList = mutableListOf<Double>()
+        val loggedFatList = mutableListOf<Double>()
+        val loggedCarbsList = mutableListOf<Double>()
+        val loggedFiberList = mutableListOf<Double>()
+        val dailyTotalProtMap = linkedMapOf<LocalDate, Double>()
+        val dailyTotalKcalMap = linkedMapOf<LocalDate, Double>()
+
+        val lastMealWrappedMinutes = mutableListOf<Int>()
+        val lateMealIncidents = mutableListOf<LateMealIncident>()
+        val lateMealNadirVals = mutableListOf<Double>()
+        val earlyMealNadirVals = mutableListOf<Double>()
+        val lateMealHrMinVals = mutableListOf<Double>()
+        val earlyMealHrMinVals = mutableListOf<Double>()
+
+        for (day in periodDates) {
+            val dayFood = foodByDate[day].orEmpty()
+            val stackContrib = StackProteinEstimator.computeForLogicalDate(
+                logicalDate = day,
+                items = stackItems,
+                logs = cleanLogs,
+                zoneId = zoneId
+            )
+
+            val hasFood = dayFood.isNotEmpty()
+            val hasStackProt = stackContrib.proteinG > 0.0
+            if (hasFood || hasStackProt) {
+                val foodKcal = dayFood.sumOf { it.kcal }
+                val foodProt = dayFood.sumOf { it.proteinG }
+                val foodFat = dayFood.sumOf { it.fatG }
+                val foodCarbs = dayFood.sumOf { it.carbsG }
+                val foodFiber = dayFood.sumOf { it.fiberG }
+                val totalKcal = foodKcal + stackContrib.estimatedKcal
+                val totalProt = foodProt + stackContrib.proteinG
+
+                loggedKcalList += totalKcal
+                loggedFoodProtList += foodProt
+                loggedStackProtList += stackContrib.proteinG
+                loggedTotalProtList += totalProt
+                loggedFatList += foodFat
+                loggedCarbsList += foodCarbs
+                loggedFiberList += foodFiber
+                dailyTotalProtMap[day] = totalProt.round1()
+                dailyTotalKcalMap[day] = totalKcal.round1()
+            }
+
+            if (hasFood) {
+                val lastMeal = dayFood.maxBy { it.loggedAt }
+                val localDt = lastMeal.loggedAt.atZone(zoneId)
+                val localTime = localDt.toLocalTime()
+                val localMinOfDay = localTime.hour * 60 + localTime.minute
+                val wrappedMin = if (localMinOfDay < 240) localMinOfDay + 1440 else localMinOfDay
+                lastMealWrappedMinutes += wrappedMin
+
+                val sleepRow = vitalsByDate[day.plusDays(1)] ?: vitalsByDate[day]
+                val bedDate = if (bedLocalTime.hour < 6) day.plusDays(1) else day
+                val fallbackBedtime = LocalDateTime.of(bedDate, bedLocalTime).atZone(zoneId).toInstant()
+                val actualSleepStart = sleepRow?.sleepStartEpochMs?.let { Instant.ofEpochMilli(it) }
+                    ?.takeIf { onset ->
+                        val diffMin = Duration.between(lastMeal.loggedAt, onset).toMinutes()
+                        diffMin in -60L..720L
+                    }
+                val sleepOnsetInstant = actualSleepStart ?: fallbackBedtime
+                val minutesBeforeSleep = Duration.between(lastMeal.loggedAt, sleepOnsetInstant).toMinutes()
+                val hoursBeforeSleep = (minutesBeforeSleep / 60.0).round1()
+
+                val isAfter2130 = localMinOfDay >= (21 * 60 + 30) || localMinOfDay < 240
+                val isWithin2_5hOfSleep = minutesBeforeSleep in -60L..150L
+                val isLateMeal = isAfter2130 || isWithin2_5hOfSleep
+
+                if (isLateMeal) {
+                    val lastMealWindowStart = lastMeal.loggedAt.minusSeconds(30 * 60L)
+                    val lastMealKcal = dayFood
+                        .filter { !it.loggedAt.isBefore(lastMealWindowStart) }
+                        .sumOf { it.kcal }
+                        .round1()
+                    lateMealIncidents += LateMealIncident(
+                        date = day,
+                        lastMealTimeLocal = String.format(java.util.Locale.US, "%02d:%02d", localTime.hour, localTime.minute),
+                        lastMealKcal = lastMealKcal,
+                        hoursBeforeBedtime = hoursBeforeSleep,
+                        sleepHrNadirPctThatNight = sleepRow?.sleepHrNadirPct,
+                        sleepHrMinNightThatNight = sleepRow?.sleepHrMinNight
+                    )
+                    sleepRow?.sleepHrNadirPct?.let { lateMealNadirVals += it }
+                    sleepRow?.sleepHrMinNight?.let { lateMealHrMinVals += it }
+                } else if (sleepRow != null) {
+                    sleepRow.sleepHrNadirPct?.let { earlyMealNadirVals += it }
+                    sleepRow.sleepHrMinNight?.let { earlyMealHrMinVals += it }
+                }
+            }
+        }
+
+        // Compute 14-day AdaptiveEnergyEngine TDEE & weight-trend summary ending at endDate
+        val tdeeWindowStart = endDate.minusDays(13)
+        val tdeeDailyCalories = (0L..13L).map { offset ->
+            val d = tdeeWindowStart.plusDays(offset)
+            val foodKcal = foodByDate[d].orEmpty().sumOf { it.kcal }
+            val stackContrib = StackProteinEstimator.computeForLogicalDate(
+                logicalDate = d,
+                items = stackItems,
+                logs = cleanLogs,
+                zoneId = zoneId
+            )
+            DailyCaloriePoint(date = d, totalKcal = foodKcal + stackContrib.estimatedKcal)
+        }
+        val bwMap = cleanWeights
+            .filter { !it.date.isBefore(tdeeWindowStart) && !it.date.isAfter(endDate) }
+            .associate { it.date to it.kg }
+        val scaleMap14d = scaleReadings
+            .filterKeys { d -> !d.isBefore(tdeeWindowStart) && !d.isAfter(endDate) }
+            .mapValues { (_, snap) -> snap.weightKg }
+        val weightPoints = (bwMap.keys + scaleMap14d.keys).distinct().sorted().mapNotNull { d ->
+            val kg = scaleMap14d[d] ?: bwMap[d] ?: return@mapNotNull null
+            DailyWeightPoint(date = d, weightKg = kg)
+        }
+        val adaptiveEnergy = if (cleanFood.isNotEmpty() || tdeeDailyCalories.any { it.totalKcal > 0.0 }) {
+            AdaptiveEnergyEngine.evaluate(
+                weights = weightPoints,
+                dailyCalories = tdeeDailyCalories,
+                goalMode = nutritionGoalMode,
+                currentTargetKcal = targetKcal.coerceAtLeast(1000),
+                targetWeeklyWeightDeltaKg = targetWeeklyWeightDeltaKg,
+                referenceDate = endDate
+            )
+        } else null
+
+        val avgKcal = loggedKcalList.takeIf { it.isNotEmpty() }?.average()?.round1()
+        val avgFoodProt = loggedFoodProtList.takeIf { it.isNotEmpty() }?.average()?.round1()
+        val avgStackProt = loggedStackProtList.takeIf { it.isNotEmpty() }?.average()?.round1()
+        val avgTotalProt = loggedTotalProtList.takeIf { it.isNotEmpty() }?.average()?.round1()
+        val avgFat = loggedFatList.takeIf { it.isNotEmpty() }?.average()?.round1()
+        val avgCarbs = loggedCarbsList.takeIf { it.isNotEmpty() }?.average()?.round1()
+        val avgFiber = loggedFiberList.takeIf { it.isNotEmpty() }?.average()?.round1()
+
+        val protPerKgBw = if (avgTotalProt != null && latestWeightKg != null && latestWeightKg > 20.0) {
+            (avgTotalProt / latestWeightKg).round2()
+        } else null
+        val protPerKgLbm = if (avgTotalProt != null && latestLbmKg != null && latestLbmKg > 20.0) {
+            (avgTotalProt / latestLbmKg).round2()
+        } else null
+
+        val safeTargetKcal = targetKcal.coerceAtLeast(1000)
+        val safeTargetProt = targetProteinG.coerceAtLeast(30)
+        val calAdherencePct = avgKcal?.let { ((it / safeTargetKcal) * 100.0).roundToInt() }
+        val calDelta = avgKcal?.let { (it - safeTargetKcal).roundToInt() }
+        val protAdherencePct = avgTotalProt?.let { ((it / safeTargetProt) * 100.0).roundToInt() }
+
+        val avgLastMealWrapped = lastMealWrappedMinutes.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
+        val avgLastMealNorm = avgLastMealWrapped?.let { ((it % 1440) + 1440) % 1440 }
+        val avgLastMealStr = avgLastMealNorm?.let {
+            String.format(java.util.Locale.US, "%02d:%02d", it / 60, it % 60)
+        }
+
+        return NutritionPillarSnapshot(
+            loggedDaysCount = loggedKcalList.size,
+            validCalorieDaysCount = loggedKcalList.count { it >= AdaptiveEnergyEngine.MIN_VALID_DAILY_KCAL },
+            avgDailyKcal = avgKcal,
+            avgDailyFoodProteinG = avgFoodProt,
+            avgDailyStackProteinG = avgStackProt,
+            avgDailyTotalProteinG = avgTotalProt,
+            proteinGPerKgBodyWeight = protPerKgBw,
+            proteinGPerKgLbm = protPerKgLbm,
+            avgDailyFatG = avgFat,
+            avgDailyCarbsG = avgCarbs,
+            avgDailyFiberG = avgFiber,
+            targetKcal = safeTargetKcal,
+            targetProteinG = safeTargetProt,
+            calorieAdherencePercent = calAdherencePct,
+            calorieDeltaVsTargetKcal = calDelta,
+            proteinAdherencePercent = protAdherencePct,
+            adaptiveEnergy = adaptiveEnergy,
+            lateMealNightsCount = lateMealIncidents.size,
+            lateMealIncidents = lateMealIncidents,
+            avgLastMealMinutesOfDay = avgLastMealNorm,
+            avgLastMealTimeLocal = avgLastMealStr,
+            avgLateMealNadirPct = lateMealNadirVals.takeIf { it.isNotEmpty() }?.average()?.round3(),
+            avgEarlyMealNadirPct = earlyMealNadirVals.takeIf { it.isNotEmpty() }?.average()?.round3(),
+            avgLateMealHrMinNight = lateMealHrMinVals.takeIf { it.isNotEmpty() }?.average()?.round1(),
+            avgEarlyMealHrMinNight = earlyMealHrMinVals.takeIf { it.isNotEmpty() }?.average()?.round1(),
+            dailyTotalProteinByDate = dailyTotalProtMap,
+            dailyTotalKcalByDate = dailyTotalKcalMap
         )
     }
 

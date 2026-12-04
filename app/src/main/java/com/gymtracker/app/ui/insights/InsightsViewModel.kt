@@ -9,6 +9,7 @@ import com.gymtracker.app.data.db.DailyVitalsEntity
 import com.gymtracker.app.data.db.ExerciseDao
 import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.ExerciseType
+import com.gymtracker.app.data.db.FoodLogEntity
 import com.gymtracker.app.data.db.HealthEventEntity
 import com.gymtracker.app.data.db.LabReportWithMarkers
 import com.gymtracker.app.data.db.MedicalCaseEntity
@@ -24,6 +25,7 @@ import com.gymtracker.app.data.repo.AiCoachRepository
 import com.gymtracker.app.data.repo.HealthJournalRepository
 import com.gymtracker.app.data.repo.LabsRepository
 import com.gymtracker.app.data.repo.MedicalRecordsRepository
+import com.gymtracker.app.data.repo.NutritionRepository
 import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
 import com.gymtracker.app.data.scale.ScaleReadingsRepository
@@ -77,6 +79,7 @@ class InsightsViewModel @Inject constructor(
     healthJournalRepository: HealthJournalRepository,
     labsRepository: LabsRepository,
     medicalRecordsRepository: MedicalRecordsRepository,
+    nutritionRepository: NutritionRepository,
     private val aiCoachRepository: AiCoachRepository,
     private val prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
@@ -92,10 +95,11 @@ class InsightsViewModel @Inject constructor(
         medicalRecordsRepository.observeCases(),
         combine(
             medicalRecordsRepository.observeAllergies(),
-            exerciseDao.observeAll()
-        ) { allergies, exercises -> allergies to exercises }
-    ) { labs, events, rxs, cases, (allergies, exercises) ->
-        MedicalCatalogBundle(labs, events, rxs, cases, allergies, exercises)
+            exerciseDao.observeAll(),
+            nutritionRepository.observeFoodLogsRange(LocalDate.now().minusDays(90), LocalDate.now())
+        ) { allergies, exercises, foodLogs -> Triple(allergies, exercises, foodLogs) }
+    ) { labs, events, rxs, cases, (allergies, exercises, foodLogs) ->
+        MedicalCatalogBundle(labs, events, rxs, cases, allergies, exercises, foodLogs)
     }
 
     private val healthDataFlow = combine(
@@ -155,6 +159,11 @@ class InsightsViewModel @Inject constructor(
             bedtimeMinutesOfDay = prefs.bedtimeMinutesOfDay,
             caffeineHalfLifeHours = prefs.caffeineHalfLifeHours,
             caffeineSleepThresholdMg = prefs.caffeineSleepThresholdMg,
+            foodLogs = hd.med.foodLogs,
+            nutritionGoalMode = prefs.nutritionGoalMode,
+            targetKcal = prefs.targetKcal,
+            targetProteinG = prefs.targetProteinG,
+            targetWeeklyWeightDeltaKg = prefs.targetWeeklyWeightDeltaKg,
             periodDays = ctrl.periodDays,
             now = now,
             zoneId = zone
@@ -269,7 +278,8 @@ class InsightsViewModel @Inject constructor(
         val rxs: List<MedicalPrescriptionEntity>,
         val cases: List<MedicalCaseEntity>,
         val allergies: List<AllergyRecordEntity>,
-        val exercises: List<ExerciseEntity>
+        val exercises: List<ExerciseEntity>,
+        val foodLogs: List<FoodLogEntity>
     )
 
     private data class HealthBundle(

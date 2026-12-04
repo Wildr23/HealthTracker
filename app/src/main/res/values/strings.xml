@@ -1095,6 +1095,7 @@
     <string name="insights_volume_plain_legend">Under = too little to grow · Sweet spot = optimal · Over = recovery risk</string>
     <string name="insights_route_gym_goals">Goals</string>
     <string name="insights_route_stack">Stack</string>
+    <string name="insights_route_food">Food</string>
     <string name="insights_route_labs">Labs</string>
     <string name="insights_route_sleep">Sleep</string>
     <string name="insights_route_recovery">Recovery</string>

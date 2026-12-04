@@ -266,6 +266,11 @@ fun GymTrackerApp(
                     },
                     onOpenStack = { prefillOpt ->
                         pendingStackPrefill = prefillOpt
+                        requestedStackTab = 1
+                        navigateTopTab(Routes.STACK)
+                    },
+                    onOpenFood = {
+                        requestedStackTab = 0
                         navigateTopTab(Routes.STACK)
                     },
                     onOpenLabs = {

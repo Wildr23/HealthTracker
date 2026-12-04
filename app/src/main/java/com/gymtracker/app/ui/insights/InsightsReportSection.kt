@@ -304,6 +304,7 @@ fun PeriodicReportV2Card(
                                     when (act.targetRoute.uppercase()) {
                                         "GYM_GOALS" -> R.string.insights_route_gym_goals
                                         "STACK" -> R.string.insights_route_stack
+                                        "FOOD" -> R.string.insights_route_food
                                         "LABS" -> R.string.insights_route_labs
                                         "SLEEP" -> R.string.insights_route_sleep
                                         else -> R.string.insights_route_recovery

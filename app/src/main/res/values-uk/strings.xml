@@ -1101,6 +1101,7 @@
     <string name="insights_volume_plain_legend">Недобір = замало для росту · Оптимум = ідеально · Перебір = ризик перевтоми</string>
     <string name="insights_route_gym_goals">Цілі</string>
     <string name="insights_route_stack">Стек</string>
+    <string name="insights_route_food">Їжа</string>
     <string name="insights_route_labs">Аналізи</string>
     <string name="insights_route_sleep">Сон</string>
     <string name="insights_route_recovery">Відновлення</string>

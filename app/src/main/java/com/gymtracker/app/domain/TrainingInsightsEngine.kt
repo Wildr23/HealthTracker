@@ -4,6 +4,7 @@ import com.gymtracker.app.data.db.BodyPainLogEntity
 import com.gymtracker.app.data.db.BodyWeightEntity
 import com.gymtracker.app.data.db.DailyVitalsEntity
 import com.gymtracker.app.data.db.ExerciseType
+import com.gymtracker.app.data.db.FoodLogEntity
 import com.gymtracker.app.data.db.LabReportWithMarkers
 import com.gymtracker.app.data.db.Muscle
 import com.gymtracker.app.data.db.OneRmFormula
@@ -65,7 +66,10 @@ enum class CorrelationKind {
     RHR_VS_WORKOUT_HR,
     PREWORKOUT_VS_PERFORMANCE,
     CAFFEINE_VS_SLEEP,
-    BODY_COMP_VS_STRENGTH
+    BODY_COMP_VS_STRENGTH,
+    LATE_MEAL_VS_SLEEP_HR,
+    CALORIES_VS_WEIGHT_TREND,
+    PROTEIN_VS_RECOVERY
 }
 
 enum class CorrelationDirection {
@@ -89,7 +93,10 @@ enum class HabitConnectionKind {
     SLEEP_NADIR_VS_STRENGTH,
     CAFFEINE_VS_HR_NADIR,
     RHR_VS_WORKOUT_HR,
-    BODY_COMP_VS_STRENGTH
+    BODY_COMP_VS_STRENGTH,
+    LATE_MEAL_VS_HR_NADIR,
+    CALORIES_VS_WEIGHT_TREND,
+    PROTEIN_VS_RECOVERY
 }
 
 /**
@@ -182,6 +189,7 @@ object TrainingInsightsEngine {
         val cleanVitals = vitals.filter { it.deletedAt == null }
 
         val correlations = computeCorrelations(
+            holistic = holistic,
             workouts = trendWorkouts,
             vitals = cleanVitals,
             scaleReadings = scaleReadings,
@@ -245,6 +253,7 @@ object TrainingInsightsEngine {
         supplementStack: List<SupplementWithSchedules> = emptyList(),
         activePainLogs: List<BodyPainLogEntity> = emptyList(),
         labReports: List<LabReportWithMarkers> = emptyList(),
+        foodLogs: List<FoodLogEntity> = emptyList(),
         holisticSnapshot: HolisticHealthSnapshot? = null,
         periodDays: Int = 7,
         now: Instant = Instant.now(),
@@ -259,6 +268,7 @@ object TrainingInsightsEngine {
             supplementLogs = supplementLogs,
             labReports = labReports,
             painLogs = activePainLogs,
+            foodLogs = foodLogs,
             periodDays = periodDays,
             now = now,
             zoneId = zoneId
@@ -418,10 +428,104 @@ object TrainingInsightsEngine {
             )
         }
 
+        // 4. Late Dinner (>21:30 or <2.5h before sleep) <-> Overnight HR Nadir & Night Min HR
+        val nut = holistic.nutrition
+        val lateMealCorr = correlations.firstOrNull { it.kind == CorrelationKind.LATE_MEAL_VS_SLEEP_HR }
+        if (lateMealCorr != null) {
+            val shiftPctPoints = lateMealCorr.primaryDeltaPercent?.roundToInt() ?: 0
+            val approxMinDelay = ((shiftPctPoints / 100.0) * 450.0).roundToInt()
+            val hrDelta = lateMealCorr.secondaryDeltaValue
+            val hrPartEn = hrDelta?.let { String.format(Locale.US, " • night min HR %+.1f bpm", it) }.orEmpty()
+            val hrPartUk = hrDelta?.let { String.format(Locale.US, " • мін. нічний ЧСС %+.1f уд/хв", it) }.orEmpty()
+            list += HabitConnectionComparison(
+                kind = HabitConnectionKind.LATE_MEAL_VS_HR_NADIR,
+                isUnlocked = true,
+                pairedSamplesCount = lateMealCorr.sampleCountA + lateMealCorr.sampleCountB,
+                direction = lateMealCorr.direction,
+                primaryDeltaPercent = lateMealCorr.primaryDeltaPercent,
+                titleEn = "Late Dinner <-> Overnight HR Nadir",
+                titleUk = "Пізня Вечеря ↔ Нічний Мінімум ЧСС",
+                summaryEn = "Late dinners (${nut.lateMealNightsCount} nights) -> HR nadir shifts ${if (approxMinDelay >= 0) "+" else ""}$approxMinDelay min$hrPartEn.",
+                summaryUk = "Пізні вечері (${nut.lateMealNightsCount} ноч.) -> мінімум ЧСС зміщується на ${if (approxMinDelay >= 0) "+" else ""}$approxMinDelay хв$hrPartUk."
+            )
+        } else if (nut.loggedDaysCount > 0) {
+            val pairedMealSleep = nut.dailyTotalKcalByDate.keys.count { d ->
+                val sr = vitalsByDate[d.plusDays(1)] ?: vitalsByDate[d]
+                sr?.sleepHrNadirPct != null || sr?.sleepHrMinNight != null
+            }
+            val needed = (MIN_PAIRED_SAMPLES_FOR_HABIT_LINK - pairedMealSleep).coerceAtLeast(1)
+            list += HabitConnectionComparison(
+                kind = HabitConnectionKind.LATE_MEAL_VS_HR_NADIR,
+                isUnlocked = false,
+                pairedSamplesCount = pairedMealSleep,
+                titleEn = "Late Dinner <-> Overnight HR Nadir",
+                titleUk = "Пізня Вечеря ↔ Нічний Мінімум ЧСС",
+                summaryEn = "Need $needed more synced sleep night(s) with meal timing to measure late-dinner impact.",
+                summaryUk = "Потрібно ще $needed ноч. із даними сну та часу вечері для оцінки впливу на нічний ЧСС."
+            )
+        }
+
+        // 5. Daily Calories <-> 7d Weight Trend (Adaptive TDEE)
+        val calWeightCorr = correlations.firstOrNull { it.kind == CorrelationKind.CALORIES_VS_WEIGHT_TREND }
+        val adaptive = nut.adaptiveEnergy
+        if (calWeightCorr != null && adaptive != null && adaptive.estimatedTdeeKcal != null && adaptive.actualWeeklyWeightDeltaKg != null) {
+            val avgKcal = adaptive.avgDailyKcal?.roundToInt() ?: nut.avgDailyKcal?.roundToInt() ?: 0
+            val wDeltaStr = String.format(Locale.US, "%+.2f", adaptive.actualWeeklyWeightDeltaKg)
+            list += HabitConnectionComparison(
+                kind = HabitConnectionKind.CALORIES_VS_WEIGHT_TREND,
+                isUnlocked = true,
+                pairedSamplesCount = adaptive.validCalorieDays,
+                direction = calWeightCorr.direction,
+                primaryDeltaPercent = calWeightCorr.primaryDeltaPercent,
+                titleEn = "Daily Calories <-> 7d Weight Trend",
+                titleUk = "Калорії ↔ 7-дн. Тренд Ваги",
+                summaryEn = "Avg $avgKcal kcal/d -> $wDeltaStr kg/wk trend (est. TDEE ${adaptive.estimatedTdeeKcal} kcal/d).",
+                summaryUk = "Середнє $avgKcal ккал/д -> тренд $wDeltaStr кг/тиж (оцінка TDEE ${adaptive.estimatedTdeeKcal} ккал/д)."
+            )
+        } else if (nut.loggedDaysCount > 0) {
+            val needed = (AdaptiveEnergyEngine.MIN_VALID_CALORIE_DAYS - (adaptive?.validCalorieDays ?: 0)).coerceAtLeast(1)
+            list += HabitConnectionComparison(
+                kind = HabitConnectionKind.CALORIES_VS_WEIGHT_TREND,
+                isUnlocked = false,
+                pairedSamplesCount = adaptive?.validCalorieDays ?: nut.validCalorieDaysCount,
+                requiredSamples = AdaptiveEnergyEngine.MIN_VALID_CALORIE_DAYS,
+                titleEn = "Daily Calories <-> 7d Weight Trend",
+                titleUk = "Калорії ↔ 7-дн. Тренд Ваги",
+                summaryEn = "Need $needed more full food-log day(s) & weigh-ins to calibrate empirical TDEE.",
+                summaryUk = "Потрібно ще $needed повних днів харчування та зважувань для калібрування TDEE."
+            )
+        }
+
+        // 6. Daily Protein (Food + Stack) <-> Next-Day Recovery / Readiness
+        correlations.firstOrNull { it.kind == CorrelationKind.PROTEIN_VS_RECOVERY }?.let { pr ->
+            val rhrDelta = pr.secondaryDeltaValue
+            val sleepDeltaPct = pr.primaryDeltaPercent
+            val detailEn = buildList {
+                sleepDeltaPct?.let { add(String.format(Locale.US, "recovery score %+.1f%%", it)) }
+                rhrDelta?.let { add(String.format(Locale.US, "next-day RHR %+.1f bpm", it)) }
+            }.joinToString(" • ")
+            val detailUk = buildList {
+                sleepDeltaPct?.let { add(String.format(Locale.US, "відновлення %+.1f%%", it)) }
+                rhrDelta?.let { add(String.format(Locale.US, "ЧСС спокою %+.1f уд/хв", it)) }
+            }.joinToString(" • ")
+            list += HabitConnectionComparison(
+                kind = HabitConnectionKind.PROTEIN_VS_RECOVERY,
+                isUnlocked = true,
+                pairedSamplesCount = pr.sampleCountA + pr.sampleCountB,
+                direction = pr.direction,
+                primaryDeltaPercent = pr.primaryDeltaPercent,
+                titleEn = "Daily Protein <-> Next-Day Recovery",
+                titleUk = "Загальний Білок ↔ Відновлення",
+                summaryEn = "High-protein days (food + stack): $detailEn (${pr.sampleCountA + pr.sampleCountB} paired days).",
+                summaryUk = "Дні з високим білком (їжа + стек): $detailUk (${pr.sampleCountA + pr.sampleCountB} спільних днів)."
+            )
+        }
+
         return list
     }
 
     private fun computeCorrelations(
+        holistic: HolisticHealthSnapshot,
         workouts: List<WorkoutFull>,
         vitals: List<DailyVitalsEntity>,
         scaleReadings: Map<LocalDate, ScaleReadingSnapshot>,
@@ -612,6 +716,130 @@ object TrainingInsightsEngine {
                     sampleCountB = workouts.size,
                     detailMetricA = latestLbm ?: latestBw,
                     detailMetricB = earliestLbm ?: earliestBw
+                )
+            }
+        }
+
+        // 6. Late Dinner (>21:30 or <2.5h before sleep) <-> Overnight HR Nadir / Night Min HR
+        val nut = holistic.nutrition
+        val lateMealNightsWithVitals = nut.lateMealIncidents.count {
+            it.sleepHrNadirPctThatNight != null || it.sleepHrMinNightThatNight != null
+        }
+        val earlyMealDates = nut.dailyTotalKcalByDate.keys - nut.lateMealIncidents.map { it.date }.toSet()
+        val earlyMealNightsWithVitals = earlyMealDates.count { d ->
+            val sr = vitalsByDate[d.plusDays(1)] ?: vitalsByDate[d]
+            sr?.sleepHrNadirPct != null || sr?.sleepHrMinNight != null
+        }
+        if (lateMealNightsWithVitals >= 2 && earlyMealNightsWithVitals >= 2 &&
+            (lateMealNightsWithVitals + earlyMealNightsWithVitals) >= MIN_PAIRED_SAMPLES_FOR_HABIT_LINK
+        ) {
+            val lateNadir = nut.avgLateMealNadirPct
+            val earlyNadir = nut.avgEarlyMealNadirPct
+            val nadirShiftPct = if (lateNadir != null && earlyNadir != null) {
+                ((lateNadir - earlyNadir) * 1000.0).roundToInt() / 10.0
+            } else null
+            val hrMinDelta = if (nut.avgLateMealHrMinNight != null && nut.avgEarlyMealHrMinNight != null) {
+                ((nut.avgLateMealHrMinNight - nut.avgEarlyMealHrMinNight) * 10.0).roundToInt() / 10.0
+            } else null
+            if (nadirShiftPct != null || hrMinDelta != null) {
+                val isNegative = (nadirShiftPct != null && nadirShiftPct >= 4.0) || (hrMinDelta != null && hrMinDelta >= 2.0)
+                insights += CorrelationInsight(
+                    kind = CorrelationKind.LATE_MEAL_VS_SLEEP_HR,
+                    direction = if (isNegative) CorrelationDirection.NEGATIVE else CorrelationDirection.NEUTRAL,
+                    primaryDeltaPercent = nadirShiftPct,
+                    secondaryDeltaValue = hrMinDelta,
+                    sampleCountA = lateMealNightsWithVitals,
+                    sampleCountB = earlyMealNightsWithVitals,
+                    detailMetricA = lateNadir ?: nut.avgLateMealHrMinNight,
+                    detailMetricB = earlyNadir ?: nut.avgEarlyMealHrMinNight
+                )
+            }
+        }
+
+        // 7. Daily Calories <-> 7d Weight Trend (AdaptiveEnergyEngine)
+        val adaptive = nut.adaptiveEnergy
+        if (adaptive != null &&
+            adaptive.status != AdaptiveEnergyStatus.INSUFFICIENT_DATA &&
+            adaptive.avgDailyKcal != null &&
+            adaptive.actualWeeklyWeightDeltaKg != null &&
+            adaptive.estimatedTdeeKcal != null
+        ) {
+            val kcalVsTdeePct = (((adaptive.avgDailyKcal - adaptive.estimatedTdeeKcal) / adaptive.estimatedTdeeKcal.coerceAtLeast(1000)) * 1000.0).roundToInt() / 10.0
+            val direction = when (adaptive.status) {
+                AdaptiveEnergyStatus.ON_TRACK -> CorrelationDirection.POSITIVE
+                AdaptiveEnergyStatus.RAPID_LOSS_LBM_RISK,
+                AdaptiveEnergyStatus.PLATEAU,
+                AdaptiveEnergyStatus.GAINING_TOO_FAST -> CorrelationDirection.NEGATIVE
+                else -> CorrelationDirection.NEUTRAL
+            }
+            insights += CorrelationInsight(
+                kind = CorrelationKind.CALORIES_VS_WEIGHT_TREND,
+                direction = direction,
+                primaryDeltaPercent = kcalVsTdeePct,
+                secondaryDeltaValue = adaptive.actualWeeklyWeightDeltaKg,
+                sampleCountA = adaptive.validCalorieDays,
+                sampleCountB = adaptive.recentWeightSamples + adaptive.priorWeightSamples,
+                detailMetricA = adaptive.avgDailyKcal,
+                detailMetricB = adaptive.estimatedTdeeKcal.toDouble()
+            )
+        }
+
+        // 8. Daily Total Protein (Food + Stack) <-> Next-Day Recovery / Readiness
+        val bwForProt = holistic.bodyComp.latestWeightKg?.takeIf { it > 20.0 }
+        val proteinThreshold = bwForProt?.let { it * 1.6 } ?: (nut.targetProteinG * 0.85)
+        if (nut.dailyTotalProteinByDate.size >= MIN_PAIRED_SAMPLES_FOR_HABIT_LINK) {
+            val highProtScores = mutableListOf<Double>()
+            val lowProtScores = mutableListOf<Double>()
+            val highProtRhr = mutableListOf<Double>()
+            val lowProtRhr = mutableListOf<Double>()
+
+            for ((date, totalProtG) in nut.dailyTotalProteinByDate) {
+                val nextVital = vitalsByDate[date.plusDays(1)] ?: continue
+                val sleepPart = nextVital.sleepMinutes?.let { (it / 450.0).coerceIn(0.4, 1.2) * 50.0 }
+                val nadirPart = nextVital.sleepHrNadirPct?.let { (1.0 - it.coerceIn(0.2, 1.0)) * 50.0 }
+                val rhrVal = nextVital.restingHr?.toDouble()
+                val recProxy = when {
+                    sleepPart != null && nadirPart != null -> sleepPart + nadirPart
+                    sleepPart != null -> sleepPart * 2.0
+                    nadirPart != null -> nadirPart * 2.0
+                    else -> null
+                }
+                if (recProxy == null && rhrVal == null) continue
+                if (totalProtG >= proteinThreshold) {
+                    recProxy?.let { highProtScores += it }
+                    rhrVal?.let { highProtRhr += it }
+                } else {
+                    recProxy?.let { lowProtScores += it }
+                    rhrVal?.let { lowProtRhr += it }
+                }
+            }
+
+            val totalPaired = maxOf(highProtScores.size + lowProtScores.size, highProtRhr.size + lowProtRhr.size)
+            val hasScorePair = highProtScores.size >= 2 && lowProtScores.size >= 2
+            val hasRhrPair = highProtRhr.size >= 2 && lowProtRhr.size >= 2
+            if (totalPaired >= MIN_PAIRED_SAMPLES_FOR_HABIT_LINK && (hasScorePair || hasRhrPair)) {
+                val scoreDeltaPct = if (hasScorePair) {
+                    val hi = highProtScores.average()
+                    val lo = lowProtScores.average().coerceAtLeast(1.0)
+                    (((hi - lo) / lo) * 1000.0).roundToInt() / 10.0
+                } else null
+                val rhrDelta = if (hasRhrPair) {
+                    ((highProtRhr.average() - lowProtRhr.average()) * 10.0).roundToInt() / 10.0
+                } else null
+                val dir = when {
+                    (scoreDeltaPct != null && scoreDeltaPct >= 3.0) || (rhrDelta != null && rhrDelta <= -1.5) -> CorrelationDirection.POSITIVE
+                    (scoreDeltaPct != null && scoreDeltaPct <= -3.0) || (rhrDelta != null && rhrDelta >= 2.0) -> CorrelationDirection.NEGATIVE
+                    else -> CorrelationDirection.NEUTRAL
+                }
+                insights += CorrelationInsight(
+                    kind = CorrelationKind.PROTEIN_VS_RECOVERY,
+                    direction = dir,
+                    primaryDeltaPercent = scoreDeltaPct,
+                    secondaryDeltaValue = rhrDelta,
+                    sampleCountA = maxOf(highProtScores.size, highProtRhr.size),
+                    sampleCountB = maxOf(lowProtScores.size, lowProtRhr.size),
+                    detailMetricA = highProtScores.takeIf { it.isNotEmpty() }?.average(),
+                    detailMetricB = lowProtScores.takeIf { it.isNotEmpty() }?.average()
                 )
             }
         }
