@@ -1,6 +1,7 @@
 package com.gymtracker.app.ui.health
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -73,10 +75,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -167,9 +169,12 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HealthScreen(
     onOpenSleepDetail: (String?) -> Unit = {},
+    onOpenWatchActivity: () -> Unit = {},
+    onOpenXiaomiScale: () -> Unit = {},
     sharedEmrPath: String? = null,
     onSharedEmrPathHandled: () -> Unit = {},
     requestedTab: Int? = null,
@@ -181,18 +186,28 @@ fun HealthScreen(
     val isUk = isUkrainianLocale()
     val lifecycleOwner = LocalLifecycleOwner.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var emrSubMode by rememberSaveable { mutableIntStateOf(0) }
+    var medicalSubMode by rememberSaveable { mutableIntStateOf(0) } // 0 = Blood Labs, 1 = EMR & Visits
+    var showBodyAnalyticsSheet by rememberSaveable { mutableStateOf(false) }
+    var showBodyStatsSheet by rememberSaveable { mutableStateOf(false) }
     var queuedSharedPath by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val savedMsg = stringResource(R.string.health_stats_saved)
     val copiedMsg = stringResource(R.string.health_checkup_copied)
     val briefCopiedMsg = stringResource(R.string.health_emr_brief_copied)
     val rxAddedMsg = stringResource(R.string.health_emr_rx_added_snackbar)
+    val openAttachErrMsg = stringResource(R.string.health_open_attachment_error)
     val scope = rememberCoroutineScope()
 
+    val openAttachmentSafe: (String) -> Unit = { path ->
+        if (!viewModel.openAttachment(path)) {
+            scope.launch { snackbarHostState.showSnackbar(openAttachErrMsg) }
+        }
+    }
+
     LaunchedEffect(requestedTab) {
-        if (requestedTab != null && requestedTab in 0..3) {
+        if (requestedTab != null && requestedTab in 0..2) {
             selectedTab = requestedTab
+            if (requestedTab == 1) medicalSubMode = 0
             onRequestedTabConsumed()
         }
     }
@@ -222,8 +237,8 @@ fun HealthScreen(
         if (!sharedEmrPath.isNullOrBlank()) {
             queuedSharedPath = sharedEmrPath
             if (state.emrBiometricLockEnabled && !state.emrSessionUnlocked) {
-                selectedTab = 2
-                emrSubMode = 0
+                selectedTab = 1
+                medicalSubMode = 1
             }
             onSharedEmrPathHandled()
         }
@@ -240,8 +255,8 @@ fun HealthScreen(
     LaunchedEffect(state.pendingOcrRouteTab) {
         val routeTab = state.pendingOcrRouteTab
         if (routeTab != null) {
-            selectedTab = routeTab
-            if (routeTab == 2) emrSubMode = 0
+            selectedTab = 1
+            medicalSubMode = if (routeTab == 2) 1 else 0
             viewModel.consumePendingOcrRouteTab()
         }
     }
@@ -269,20 +284,19 @@ fun HealthScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        ScrollableTabRow(
-            selectedTabIndex = selectedTab,
-            edgePadding = 12.dp,
+        TabRow(
+            selectedTabIndex = selectedTab.coerceIn(0, 2),
             containerColor = MaterialTheme.colorScheme.background
         ) {
-            TabLabel(selectedTab == 0, { selectedTab = 0 }, stringResource(R.string.health_tab_vitals))
-            TabLabel(selectedTab == 1, { selectedTab = 1 }, stringResource(R.string.health_tab_labs))
-            TabLabel(selectedTab == 2, { selectedTab = 2 }, stringResource(R.string.health_tab_emr))
-            TabLabel(selectedTab == 3, { selectedTab = 3 }, stringResource(R.string.health_tab_body))
+            TabLabel(selectedTab == 0, { selectedTab = 0 }, stringResource(R.string.health_tab_vitals_body))
+            TabLabel(selectedTab == 1, { selectedTab = 1 }, stringResource(R.string.health_tab_medical_labs))
+            TabLabel(selectedTab == 2, { selectedTab = 2 }, stringResource(R.string.health_tab_journal_pain))
         }
 
         SnackbarHost(snackbarHostState)
 
-        val isProtectedTabLocked = state.emrBiometricLockEnabled && !state.emrSessionUnlocked && (selectedTab == 1 || selectedTab == 2)
+        // Single unified biometric lock ONLY on Medical & Labs (tab 1); Journal & Pain (tab 2) is unlocked for 2-tap logging
+        val isProtectedTabLocked = state.emrBiometricLockEnabled && !state.emrSessionUnlocked && selectedTab == 1
 
         when {
             isProtectedTabLocked -> EmrBiometricLockCard(
@@ -296,28 +310,17 @@ fun HealthScreen(
                 permissionsToRequest = viewModel::permissionsToRequest,
                 onSelectMetric = viewModel::selectVitalsMetric,
                 onSelectDays = viewModel::selectVitalsDays,
-                onOpenLabs = { selectedTab = 1 },
-                onOpenSleepDetail = onOpenSleepDetail
-            )
-            selectedTab == 1 -> LabsAndCheckupTab(
-                state = state,
-                isUk = isUk,
-                onCopyCheckupList = {
-                    scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
+                onOpenLabs = {
+                    selectedTab = 1
+                    medicalSubMode = 0
                 },
-                onSaveReport = viewModel::saveLabReport,
-                onDeleteReport = viewModel::deleteLabReport,
-                onScanLabUri = viewModel::scanLabUri,
-                onImportArchiveUri = viewModel::importLabMarkdownArchiveUri,
-                onImportAttachment = viewModel::importAttachmentForVisit,
-                onOpenAttachment = { path -> viewModel.openAttachment(path) },
-                onDismissLabDraft = viewModel::dismissLabDraft,
-                onSwitchDraftToVisit = viewModel::switchPendingLabDraftToVisit,
-                onEnhanceLabDraftWithGemini = viewModel::enhanceLabDraftWithGeminiVision,
-                onConfirmArchiveImport = { drafts -> viewModel.confirmImportLabArchive(drafts, isUk) },
-                onDismissArchiveImport = viewModel::dismissLabArchiveDrafts
+                onOpenSleepDetail = onOpenSleepDetail,
+                onOpenWatchActivity = onOpenWatchActivity,
+                onOpenXiaomiScale = onOpenXiaomiScale,
+                onOpenBodyAnalytics = { showBodyAnalyticsSheet = true },
+                onOpenBodyStats = { showBodyStatsSheet = true }
             )
-            selectedTab == 2 -> Column(modifier = Modifier.fillMaxSize()) {
+            selectedTab == 1 -> Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -325,26 +328,47 @@ fun HealthScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = emrSubMode == 0,
-                        onClick = { emrSubMode = 0 },
-                        label = { Text(stringResource(R.string.health_emr_sub_visits), maxLines = 1) }
+                        selected = medicalSubMode == 0,
+                        onClick = { medicalSubMode = 0 },
+                        label = { Text(stringResource(R.string.health_tab_labs), maxLines = 1) }
                     )
                     FilterChip(
-                        selected = emrSubMode == 1,
-                        onClick = { emrSubMode = 1 },
-                        label = { Text(stringResource(R.string.health_emr_sub_pain), maxLines = 1) }
+                        selected = medicalSubMode == 1,
+                        onClick = { medicalSubMode = 1 },
+                        label = { Text(stringResource(R.string.health_emr_sub_visits), maxLines = 1) }
                     )
                 }
-                if (emrSubMode == 0) {
+                if (medicalSubMode == 0) {
+                    LabsAndCheckupTab(
+                        state = state,
+                        isUk = isUk,
+                        onCopyCheckupList = {
+                            scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
+                        },
+                        onSaveReport = viewModel::saveLabReport,
+                        onDeleteReport = viewModel::deleteLabReport,
+                        onScanLabUri = viewModel::scanLabUri,
+                        onImportArchiveUri = viewModel::importLabMarkdownArchiveUri,
+                        onImportAttachment = viewModel::importAttachmentForVisit,
+                        onOpenAttachment = openAttachmentSafe,
+                        onDismissLabDraft = viewModel::dismissLabDraft,
+                        onClearLabDraftAfterSave = viewModel::clearLabDraftAfterSave,
+                        onSwitchDraftToVisit = viewModel::switchPendingLabDraftToVisit,
+                        onEnhanceLabDraftWithGemini = { path -> viewModel.enhanceLabDraftWithGeminiVision(path) },
+                        onConfirmArchiveImport = { drafts -> viewModel.confirmImportLabArchive(drafts, isUk) },
+                        onDismissArchiveImport = viewModel::dismissLabArchiveDrafts
+                    )
+                } else {
                     EmrMedicalCardContent(
                         state = state,
                         isUk = isUk,
                         onScanUri = viewModel::scanPickedUri,
                         onImportAttachment = viewModel::importAttachmentForVisit,
-                        onOpenAttachment = { path -> viewModel.openAttachment(path) },
+                        onOpenAttachment = openAttachmentSafe,
                         onSaveVisit = viewModel::saveVisitWithPrescriptions,
                         onDeleteVisit = viewModel::deleteVisit,
                         onUpdateCaseStatus = viewModel::updateMedicalCaseStatus,
+                        onSaveCase = viewModel::saveMedicalCase,
                         onDeleteCase = viewModel::deleteMedicalCase,
                         onImportRxToStack = viewModel::importPrescriptionToStack,
                         onDeleteRx = viewModel::deletePrescription,
@@ -354,32 +378,59 @@ fun HealthScreen(
                         onBriefCopied = { scope.launch { snackbarHostState.showSnackbar(briefCopiedMsg) } },
                         onEvaluateDraftAlerts = viewModel::evaluateDraftAlerts,
                         onDismissOcrDraft = viewModel::dismissOcrDraft,
+                        onClearOcrDraftAfterSave = viewModel::clearOcrDraftAfterSave,
                         onSwitchDraftToLab = viewModel::switchPendingVisitDraftToLab,
-                        onEnhanceOcrWithGemini = viewModel::enhanceVisitDraftWithGeminiVision,
+                        onEnhanceOcrWithGemini = { path -> viewModel.enhanceVisitDraftWithGeminiVision(path) },
                         onRunDeepMedicalAi = { viewModel.runDeepMedicalAnalysis(isUk) },
                         onDismissDeepMedicalAi = viewModel::dismissDeepMedicalAnalysis
                     )
-                } else {
-                    PainAndJournalTab(
-                        state = state,
-                        isUk = isUk,
-                        onLogPain = viewModel::logBodyPain,
-                        onDeletePain = viewModel::deletePainLog,
-                        onSaveEvent = viewModel::saveHealthEvent,
-                        onCloseEvent = viewModel::closeHealthEvent,
-                        onDeleteEvent = viewModel::deleteHealthEvent
-                    )
                 }
             }
-            else -> BodyHubTab(
+            else -> PainAndJournalTab(
                 state = state,
-                onSelectMetric = viewModel::selectMetric,
-                onSelectRange = viewModel::selectRange,
-                onToggleOverlay = viewModel::toggleWeightOverlay,
-                onAddWeight = viewModel::addBodyWeight,
-                onToggleOutlier = viewModel::toggleOutlier,
-                onSaveBodyStats = viewModel::saveBodyStats
+                isUk = isUk,
+                onLogPain = viewModel::logBodyPain,
+                onDeletePain = viewModel::deletePainLog,
+                onSaveEvent = viewModel::saveHealthEvent,
+                onCloseEvent = viewModel::closeHealthEvent,
+                onDeleteEvent = viewModel::deleteHealthEvent
             )
+        }
+    }
+
+    if (showBodyAnalyticsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showBodyAnalyticsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Box(modifier = Modifier.height(600.dp)) {
+                BodyAnalyticsTab(
+                    state = state,
+                    onSelectMetric = viewModel::selectMetric,
+                    onSelectRange = viewModel::selectRange,
+                    onToggleOverlay = viewModel::toggleWeightOverlay,
+                    onAddWeight = { kg, date -> viewModel.addBodyWeight(kg, date) },
+                    onToggleOutlier = viewModel::toggleOutlier,
+                    onDeleteWeight = viewModel::deleteBodyWeight
+                )
+            }
+        }
+    }
+
+    if (showBodyStatsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showBodyStatsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Box(modifier = Modifier.height(600.dp)) {
+                BodyStatsFormTab(
+                    state = state,
+                    onSave = { kg, fat, waist, chest, arms, forearms, shoulders, hips, thighs, calves, neck, heightCm ->
+                        viewModel.saveBodyStats(kg, fat, waist, chest, arms, forearms, shoulders, hips, thighs, calves, neck, heightCm)
+                        showBodyStatsSheet = false
+                    }
+                )
+            }
         }
     }
 }
@@ -402,8 +453,13 @@ private fun VitalsReadinessTab(
     onSelectMetric: (VitalsMetric) -> Unit,
     onSelectDays: (Int) -> Unit,
     onOpenLabs: () -> Unit,
-    onOpenSleepDetail: (String?) -> Unit
+    onOpenSleepDetail: (String?) -> Unit,
+    onOpenWatchActivity: () -> Unit,
+    onOpenXiaomiScale: () -> Unit,
+    onOpenBodyAnalytics: () -> Unit,
+    onOpenBodyStats: () -> Unit
 ) {
+    var showIntradayHrMode by rememberSaveable { mutableStateOf(false) }
     val permLauncher = rememberLauncherForActivityResult(
         contract = PermissionController.createRequestPermissionResultContract()
     ) {
@@ -666,7 +722,7 @@ private fun VitalsReadinessTab(
             }
         }
 
-        // 1.5 Today's Intraday Heart Rate Card (restored to Vitals!)
+        // 2. Single Unified Trends Chart Card (Today Intraday HR OR Multi-day Vitals Trends)
         item {
             val todaySamples = state.todayHrSamples
             val latestSample = todaySamples.maxByOrNull { it.time }
@@ -682,170 +738,232 @@ private fun VitalsReadinessTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.Favorite, contentDescription = null, tint = CoralEnergy)
-                        Text(
-                            text = stringResource(R.string.health_vitals_today_hr_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
+                        FilterChip(
+                            selected = showIntradayHrMode,
+                            onClick = { showIntradayHrMode = true },
+                            label = { Text(stringResource(R.string.health_vitals_trend_today_hr), maxLines = 1) }
                         )
-                        latestSample?.let { s ->
-                            val tStr = s.time.atZone(zone).toLocalTime().format(timeFmt)
-                            ScaleBadgePill(text = "${s.bpm} bpm • $tStr", color = CoralEnergy)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column {
-                            Text(
-                                text = latestSample?.let { "${it.bpm} bpm" } ?: "—",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = stringResource(R.string.health_vitals_hr_latest),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = dayAvg?.let { "$it bpm" } ?: "—",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = stringResource(R.string.health_vitals_hr_avg),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = if (dayMin != null && dayMax != null) "$dayMin–$dayMax" else "—",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = stringResource(R.string.health_vitals_hr_range),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Column {
-                            val rhr = readiness.latestRhr
-                            Text(
-                                text = if (rhr != null) {
-                                    "${if (state.isRhrEstimated) "~" else ""}$rhr bpm"
-                                } else "—",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = stringResource(R.string.health_vitals_rhr),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        VitalsMetric.entries.forEach { vm ->
+                            FilterChip(
+                                selected = !showIntradayHrMode && state.selectedVitalsMetric == vm,
+                                onClick = {
+                                    showIntradayHrMode = false
+                                    onSelectMetric(vm)
+                                },
+                                label = { Text(stringResource(vitalsMetricLabelRes(vm)), maxLines = 1) }
                             )
                         }
                     }
 
-                    if (todaySamples.isNotEmpty()) {
-                        DailyHeartRateChart(
-                            samples = todaySamples,
-                            baselineBpm = readiness.liveHrBaselineBpm,
-                            hrMax = state.hrMax
-                        )
+                    if (showIntradayHrMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = latestSample?.let { "${it.bpm} ${stringResource(R.string.unit_bpm)}" } ?: "—",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = latestSample?.let {
+                                        "${stringResource(R.string.health_vitals_hr_latest)} • ${it.time.atZone(zone).toLocalTime().format(timeFmt)}"
+                                    } ?: stringResource(R.string.health_vitals_hr_latest),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = dayAvg?.let { "$it ${stringResource(R.string.unit_bpm)}" } ?: "—",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = stringResource(R.string.health_vitals_hr_avg),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = if (dayMin != null && dayMax != null) "$dayMin–$dayMax" else "—",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = stringResource(R.string.health_vitals_hr_range),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (todaySamples.isNotEmpty()) {
+                            DailyHeartRateChart(
+                                samples = todaySamples,
+                                baselineBpm = readiness.liveHrBaselineBpm,
+                                hrMax = state.hrMax
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.health_vitals_today_hr_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     } else {
-                        Text(
-                            text = stringResource(R.string.health_vitals_today_hr_empty),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(7, 30, 90).forEach { days ->
+                                FilterChip(
+                                    selected = state.selectedVitalsDays == days,
+                                    onClick = { onSelectDays(days) },
+                                    label = { Text("${days}D", maxLines = 1) }
+                                )
+                            }
+                        }
+
+                        if (points.isNotEmpty()) {
+                            VitalsTrendChart(
+                                points = points,
+                                baselineValue = baseline,
+                                lineColor = metricColor,
+                                unitLabel = unitStr
+                            )
+                            if (state.selectedVitalsMetric == VitalsMetric.RESTING_HR && state.isRhrEstimated) {
+                                Text(
+                                    text = stringResource(R.string.health_vitals_rhr_estimated_note),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            val hcPerm = state.hcPermState
+                            val missingSpecificPerm = hcPerm != null && when (state.selectedVitalsMetric) {
+                                VitalsMetric.WRIST_TEMP_C -> !hcPerm.skinTempReadGranted && !hcPerm.bodyTempReadGranted
+                                VitalsMetric.RESPIRATORY_RATE -> !hcPerm.respiratoryRateReadGranted
+                                else -> !hcPerm.coreReadGranted
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val noteText = when {
+                                    missingSpecificPerm -> stringResource(R.string.health_vitals_perm_missing_note)
+                                    state.selectedVitalsMetric == VitalsMetric.WRIST_TEMP_C -> stringResource(R.string.health_vitals_temp_ohealth_note)
+                                    else -> stringResource(R.string.health_vitals_no_data)
+                                }
+                                Text(
+                                    text = noteText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (missingSpecificPerm) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val req = permissionsToRequest()
+                                            if (req.isNotEmpty()) permLauncher.launch(req)
+                                        },
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Text(stringResource(R.string.health_vitals_grant_perm_btn))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // 2. Vitals Trend Chart Card (Sleep / RHR / SpO2 / Resp. Rate / Skin Temp)
+        // 3. Body Composition & Weight Section (with direct Weigh-In Scale CTA + Watch Activity link + Analytics/Stats)
         item {
+            val latestKg = state.latestStats?.kg
+            val latestFat = state.latestStats?.fatPercent
             ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        VitalsMetric.entries.forEach { vm ->
-                            FilterChip(
-                                selected = state.selectedVitalsMetric == vm,
-                                onClick = { onSelectMetric(vm) },
-                                label = { Text(stringResource(vitalsMetricLabelRes(vm)), maxLines = 1) }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.MonitorWeight, contentDescription = null, tint = ElectricBlue)
+                            Text(
+                                text = stringResource(R.string.health_body_section_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (latestKg != null) {
+                            Text(
+                                text = buildString {
+                                    append("${PrEngine.formatKg(latestKg)} ${stringResource(R.string.unit_kg)}")
+                                    latestFat?.let { append(" • ${String.format(Locale.US, "%.1f%%", it)}") }
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = ElectricBlue
                             )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(7, 30, 90).forEach { days ->
-                            FilterChip(
-                                selected = state.selectedVitalsDays == days,
-                                onClick = { onSelectDays(days) },
-                                label = { Text("${days}D", maxLines = 1) }
-                            )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onOpenXiaomiScale,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Icon(Icons.Default.MonitorWeight, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.scale_action_weigh_in), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenWatchActivity,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Watch, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.health_watch_activity_cta), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
-                    if (points.isNotEmpty()) {
-                        VitalsTrendChart(
-                            points = points,
-                            baselineValue = baseline,
-                            lineColor = metricColor,
-                            unitLabel = unitStr
-                        )
-                        if (state.selectedVitalsMetric == VitalsMetric.RESTING_HR && state.isRhrEstimated) {
-                            Text(
-                                text = stringResource(R.string.health_vitals_rhr_estimated_note),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenBodyAnalytics,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(stringResource(R.string.health_body_sub_analytics), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                    } else {
-                        val hcPerm = state.hcPermState
-                        val missingSpecificPerm = hcPerm != null && when (state.selectedVitalsMetric) {
-                            VitalsMetric.WRIST_TEMP_C -> !hcPerm.skinTempReadGranted && !hcPerm.bodyTempReadGranted
-                            VitalsMetric.RESPIRATORY_RATE -> !hcPerm.respiratoryRateReadGranted
-                            else -> !hcPerm.coreReadGranted
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val noteText = when {
-                                missingSpecificPerm -> stringResource(R.string.health_vitals_perm_missing_note)
-                                state.selectedVitalsMetric == VitalsMetric.WRIST_TEMP_C -> stringResource(R.string.health_vitals_temp_ohealth_note)
-                                else -> stringResource(R.string.health_vitals_no_data)
-                            }
-                            Text(
-                                text = noteText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (missingSpecificPerm) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val req = permissionsToRequest()
-                                        if (req.isNotEmpty()) permLauncher.launch(req)
-                                    },
-                                    shape = RoundedCornerShape(14.dp)
-                                ) {
-                                    Text(stringResource(R.string.health_vitals_grant_perm_btn))
-                                }
-                            }
+                        OutlinedButton(
+                            onClick = onOpenBodyStats,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(stringResource(R.string.health_body_tape_stats_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -896,8 +1014,9 @@ private fun LabsAndCheckupTab(
     onImportAttachment: (Uri, (String) -> Unit) -> Unit,
     onOpenAttachment: (String) -> Unit,
     onDismissLabDraft: () -> Unit,
+    onClearLabDraftAfterSave: () -> Unit = onDismissLabDraft,
     onSwitchDraftToVisit: () -> Unit,
-    onEnhanceLabDraftWithGemini: () -> Unit = {},
+    onEnhanceLabDraftWithGemini: (String?) -> Unit = {},
     onConfirmArchiveImport: (List<ParsedLabReportDraft>) -> Unit,
     onDismissArchiveImport: () -> Unit
 ) {
@@ -1167,6 +1286,7 @@ private fun LabsAndCheckupTab(
             ocrDraft = pendingLabDraft,
             ocrAttachmentPath = state.pendingLabAttachmentPath,
             ocrError = state.pendingOcrError,
+            isScanningOcr = state.isOcrScanning,
             hasGeminiApiKey = state.hasGeminiApiKey,
             isUk = isUk,
             onImportAttachment = onImportAttachment,
@@ -1184,7 +1304,7 @@ private fun LabsAndCheckupTab(
                 onSaveReport(report, markers)
                 showAddLabEditor = false
                 editingReportId = null
-                if (pendingLabDraft != null) onDismissLabDraft()
+                if (pendingLabDraft != null) onClearLabDraftAfterSave()
             }
         )
     }
@@ -1258,28 +1378,29 @@ private fun LabReportEditorDialog(
     ocrDraft: ParsedLabReportDraft?,
     ocrAttachmentPath: String?,
     ocrError: String?,
+    isScanningOcr: Boolean = false,
     hasGeminiApiKey: Boolean = false,
     isUk: Boolean,
     onImportAttachment: (Uri, (String) -> Unit) -> Unit,
     onScanUri: (Uri) -> Unit,
-    onEnhanceWithGemini: () -> Unit = {},
+    onEnhanceWithGemini: (String?) -> Unit = {},
     onSwitchToVisit: (() -> Unit)?,
     onDismiss: () -> Unit,
     onSave: (LabReportEntity, List<LabMarkerEntity>) -> Unit
 ) {
-    val seedKey = editingReport?.report?.id ?: ocrDraft
-    var dateStr by remember(seedKey) {
+    val seedKey = editingReport?.report?.id ?: ocrDraft?.rawText?.hashCode() ?: 0
+    var dateStr by rememberSaveable(seedKey) {
         mutableStateOf(
             (editingReport?.report?.reportDate ?: ocrDraft?.reportDate ?: LocalDate.now()).toString()
         )
     }
-    var labName by remember(seedKey) {
+    var labName by rememberSaveable(seedKey) {
         mutableStateOf(editingReport?.report?.labName ?: ocrDraft?.labName.orEmpty())
     }
-    var notes by remember(seedKey) {
+    var notes by rememberSaveable(seedKey) {
         mutableStateOf(editingReport?.report?.notes ?: ocrDraft?.notes.orEmpty())
     }
-    var attachmentPath by remember(seedKey, ocrAttachmentPath) {
+    var attachmentPath by rememberSaveable(seedKey, ocrAttachmentPath) {
         mutableStateOf(editingReport?.report?.attachmentPath ?: ocrAttachmentPath)
     }
     val markerInputs = remember(seedKey) {
@@ -1371,6 +1492,7 @@ private fun LabReportEditorDialog(
             dismissOnBackPress = false
         )
     ) {
+        BackHandler(onBack = requestClose)
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
@@ -1431,9 +1553,21 @@ private fun LabReportEditorDialog(
                     )
                 }
 
+                if (isScanningOcr) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            text = stringResource(R.string.health_enhancing_vision_progress),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ElectricBlue
+                        )
+                    }
+                }
+
                 if (hasGeminiApiKey && !attachmentPath.isNullOrBlank()) {
                     AssistChip(
-                        onClick = onEnhanceWithGemini,
+                        onClick = { onEnhanceWithGemini(attachmentPath) },
+                        enabled = !isScanningOcr,
                         label = { Text(stringResource(R.string.health_ocr_gemini_btn)) }
                     )
                 }
@@ -1721,6 +1855,7 @@ private fun PainAndJournalTab(
                         muscleIntensity = state.painMuscleIntensity,
                         showBack = true,
                         mode = BodyMapMode.PAIN,
+                        onZoneClick = { painZoneDialog = it },
                         modifier = Modifier.fillMaxWidth().height(185.dp)
                     )
                     Text(
@@ -1867,6 +2002,77 @@ private fun PainAndJournalTab(
                 }
             }
         }
+
+        // Collapsible >72h Pain History (90-day recurrent pain logs inspectable & deletable)
+        val activeIds = state.activePain72h.map { it.id }.toSet()
+        val olderPainLogs = state.painLogs.filter { it.deletedAt == null && it.id !in activeIds }
+        if (olderPainLogs.isNotEmpty()) {
+            item(key = "older_pain_history_card") {
+                var historyExpanded by rememberSaveable { mutableStateOf(false) }
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { historyExpanded = !historyExpanded },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.health_pain_history_title, olderPainLogs.size),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Icon(
+                                imageVector = if (historyExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null
+                            )
+                        }
+                        AnimatedVisibility(visible = historyExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                olderPainLogs.take(30).forEach { log ->
+                                    val logDate = log.loggedAt.atZone(ZoneId.systemDefault()).toLocalDate()
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${bodyZoneLabel(log.bodyZone, isUk)} • ${log.painLevel1To10}/10",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = listOfNotNull(
+                                                    formatDateShort(logDate),
+                                                    log.note?.takeIf { it.isNotBlank() }
+                                                ).joinToString(" • "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeletePain(log.id) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = stringResource(R.string.action_delete),
+                                                tint = CoralEnergy
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     painZoneDialog?.let { zone ->
@@ -1990,8 +2196,9 @@ private fun BodyHubTab(
     onSelectMetric: (BodyCompositionMetric) -> Unit,
     onSelectRange: (BodyMetricRange) -> Unit,
     onToggleOverlay: () -> Unit,
-    onAddWeight: (Double) -> Unit,
+    onAddWeight: (Double, LocalDate) -> Unit,
     onToggleOutlier: (com.gymtracker.app.data.db.BodyWeightEntity) -> Unit,
+    onDeleteWeight: (com.gymtracker.app.data.db.BodyWeightEntity) -> Unit,
     onSaveBodyStats: (
         kg: Double, fat: Double?, waist: Double?, chest: Double?, arms: Double?,
         forearms: Double?, shoulders: Double?, hips: Double?, thighs: Double?,
@@ -2026,7 +2233,8 @@ private fun BodyHubTab(
                 onSelectRange = onSelectRange,
                 onToggleOverlay = onToggleOverlay,
                 onAddWeight = onAddWeight,
-                onToggleOutlier = onToggleOutlier
+                onToggleOutlier = onToggleOutlier,
+                onDeleteWeight = onDeleteWeight
             )
         } else {
             BodyStatsFormTab(state = state, onSave = onSaveBodyStats)
@@ -2148,10 +2356,12 @@ private fun BodyAnalyticsTab(
     onSelectMetric: (BodyCompositionMetric) -> Unit,
     onSelectRange: (BodyMetricRange) -> Unit,
     onToggleOverlay: () -> Unit,
-    onAddWeight: (Double) -> Unit,
-    onToggleOutlier: (com.gymtracker.app.data.db.BodyWeightEntity) -> Unit
+    onAddWeight: (Double, LocalDate) -> Unit,
+    onToggleOutlier: (com.gymtracker.app.data.db.BodyWeightEntity) -> Unit,
+    onDeleteWeight: (com.gymtracker.app.data.db.BodyWeightEntity) -> Unit
 ) {
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingDeleteBw by remember { mutableStateOf<com.gymtracker.app.data.db.BodyWeightEntity?>(null) }
     var selectedPoint by remember(state.selectedMetric, state.selectedRange) {
         mutableStateOf<MetricDataPoint?>(null)
     }
@@ -2346,28 +2556,100 @@ private fun BodyAnalyticsTab(
                         } else null,
                         label = { Text(stringResource(R.string.health_bw_outlier)) }
                     )
+                    IconButton(
+                        onClick = { pendingDeleteBw = bw },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = stringResource(R.string.health_bw_delete_cd),
+                            tint = CoralEnergy
+                        )
+                    }
                 }
             }
         }
     }
 
+    pendingDeleteBw?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteBw = null },
+            title = { Text(stringResource(R.string.health_bw_delete_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.health_bw_delete_message,
+                        formatDateShort(target.date),
+                        target.kg.toString()
+                    )
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteWeight(target)
+                        pendingDeleteBw = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralEnergy)
+                ) {
+                    Text(stringResource(R.string.action_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteBw = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
     if (showAddDialog) {
         var text by remember { mutableStateOf("") }
+        var selectedDate by remember { mutableStateOf(LocalDate.now()) }
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
             title = { Text(stringResource(R.string.health_bw_add)) },
             text = {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text(stringResource(R.string.unit_kg)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        AssistChip(
+                            onClick = { selectedDate = selectedDate.minusDays(1) },
+                            label = { Text("-1d") }
+                        )
+                        Text(
+                            text = selectedDate.toString(),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        AssistChip(
+                            onClick = {
+                                if (selectedDate.isBefore(LocalDate.now())) {
+                                    selectedDate = selectedDate.plusDays(1)
+                                }
+                            },
+                            enabled = selectedDate.isBefore(LocalDate.now()),
+                            label = { Text("+1d") }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        label = { Text(stringResource(R.string.unit_kg)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(onClick = {
-                    text.replace(',', '.').toDoubleOrNull()?.takeIf { it > 20.0 }?.let(onAddWeight)
+                    text.replace(',', '.').toDoubleOrNull()?.takeIf { it > 20.0 }?.let { kg ->
+                        onAddWeight(kg, selectedDate)
+                    }
                     showAddDialog = false
                 }) { Text(stringResource(R.string.action_save)) }
             },

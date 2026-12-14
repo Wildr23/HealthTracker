@@ -2,6 +2,7 @@ package com.gymtracker.app.domain.ai
 
 import com.gymtracker.app.data.ai.AiModelRouter
 import com.gymtracker.app.data.db.ReportPeriodType
+import com.gymtracker.app.data.db.SupplementCategory
 import com.gymtracker.app.data.prefs.AiCoachMood
 import com.gymtracker.app.domain.AdaptiveEnergyStatus
 import com.gymtracker.app.domain.GymReadinessDecision
@@ -125,7 +126,8 @@ data class StructuredPeriodicReport(
     val actionPlan: List<StructuredReportActionItem> = emptyList(),
     val disclaimer: String? = null,
     val usedAi: Boolean = false,
-    val modelUsed: String? = null
+    val modelUsed: String? = null,
+    val offlineReason: String? = null
 )
 
 // =============================================================================
@@ -159,7 +161,7 @@ object AiClinicalPromptPolicy {
             " UKRAINIAN LANGUAGE PURITY: Strictly forbid raw internal enum keys (RED_RECOVERY, GREEN_PUSH, AMBER_AUTOREGULATE, RAPID_LOSS_LBM_RISK, ON_TRACK, INSUFFICIENT_DATA, LOSING_TOO_SLOW, GAINING_TOO_FAST, GAINING_TOO_SLOW, PLATEAU), untranslated English words (e.g. baseline — use «базовий рівень»), and Russianisms (e.g. возобновлення, восстановлення — use «відновлення»; углеводи — use «вуглеводи»; ужин — use «вечеря»)."
         } else ""
         val nutritionGuidance = " NUTRITION & SLEEP RULES: " +
-            "When `nutritionSummary` is present, ALWAYS evaluate TOTAL daily protein (`avgDailyTotalProteinG` = food + linked Stack, plus `proteinGPerKgBodyWeight` / `proteinGPerKgLbm`) — NEVER judge protein sufficiency from Stack protein powder alone. " +
+            "Protein is a macronutrient evaluated STRICTLY from `nutritionSummary` (`avgDailyTotalProteinG` in g/day and `proteinGPerKgLbm` in g/kg LBM, or `proteinGPerKgBodyWeight`) — NEVER treat protein powder as a mandatory supplement or report low Stack protein adherence. " +
             "Evaluate calorie adherence (`avgDailyKcal` vs `targetKcal`) and `adaptiveEnergy` TDEE/weight-trend status. " +
             "If BOTH late meals (`lateMealNightsCount` > 0 or late `avgLastMealTimeLocal`) AND late nocturnal HR nadir (`sleepHrNadirPct` > 0.72 or `avgLateMealNadirPct` > `avgEarlyMealNadirPct`) occur, explicitly correlate late eating with delayed nocturnal cardiac recovery. " +
             "Use `targetRoute`: \"FOOD\" for any nutrition, calorie, total-protein, or meal-timing action plan items."
@@ -171,7 +173,7 @@ object AiClinicalPromptPolicy {
             ukPurityRule +
             " Return ONLY valid JSON matching schemaVersion=2:\n" +
             """{"schemaVersion":2,"periodLabel":"...","overallScoreLabel":"...","executiveVerdict":"Max 2 concise sentences.","sections":[{"pillar":"TRAINING","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"SLEEP_RECOVERY","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"STACK_ADHERENCE","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]},{"pillar":"LABS_OPTIMIZATION","status":"GOOD|CAUTION|ATTENTION","headline":"...","bullets":["..."]}],"actionPlan":[{"title":"<=12 words","detail":"<=20 words","targetRoute":"GYM_GOALS|STACK|FOOD|LABS|SLEEP|RECOVERY"}]}"""
-        val userPrompt = "Analyze this anonymized ${periodType.name} holistic health snapshot JSON ($cycleNote) and return the strict 4-pillar StructuredPeriodicReport v2 JSON covering TRAINING, SLEEP_RECOVERY (including late-meal vs nocturnal HR nadir correlation when present), STACK_ADHERENCE (total protein food+stack, calories/TDEE, creatine, vitamins, caffeine), and LABS_OPTIMIZATION (flagged markers + safety-verified stack adjustments).\n\nJSON:\n$metricsJson"
+        val userPrompt = "Analyze this anonymized ${periodType.name} holistic health snapshot JSON ($cycleNote) and return the strict 4-pillar StructuredPeriodicReport v2 JSON covering TRAINING, SLEEP_RECOVERY (including late-meal vs nocturnal HR nadir correlation when present), STACK_ADHERENCE (nutritionSummary total daily protein in g/day & g/kg LBM, calories/TDEE, plus micronutrient/ergogenic stack adherence: creatine, vitamins, minerals, caffeine), and LABS_OPTIMIZATION (flagged markers + safety-verified stack adjustments).\n\nJSON:\n$metricsJson"
 
         return AiPromptSpec(
             systemPrompt = sysPrompt,
@@ -686,10 +688,14 @@ object StructuredAiParser {
 
         // 3. STACK_ADHERENCE pillar (Nutrition, Total Protein, Creatine, Vitamins, Caffeine)
         val stackAdh = snapshot.stack.overallAdherencePercent
-        val lowAdhItems = snapshot.stack.items.filter { it.scheduledDays > 0 && it.adherencePercent < 70 }
+        val nonProteinStackItems = snapshot.stack.items.filter {
+            it.tag != IngredientTag.PROTEIN && it.category != SupplementCategory.PROTEIN
+        }
+        val lowAdhItems = nonProteinStackItems.filter { it.scheduledDays > 0 && it.adherencePercent < 70 }
         val nut = snapshot.nutrition
         val lowTotalProtein = nut.loggedDaysCount > 0 && (
-            (nut.proteinGPerKgBodyWeight != null && nut.proteinGPerKgBodyWeight < 1.5) ||
+            (nut.proteinGPerKgLbm != null && nut.proteinGPerKgLbm < 1.8 && (nut.proteinAdherencePercent ?: 100) < 90) ||
+                (nut.proteinGPerKgLbm == null && nut.proteinGPerKgBodyWeight != null && nut.proteinGPerKgBodyWeight < 1.5) ||
                 (nut.proteinAdherencePercent != null && nut.proteinAdherencePercent < 80)
             )
         val tdeeNeedsAttention = nut.adaptiveEnergy?.status in setOf(
@@ -703,31 +709,35 @@ object StructuredAiParser {
         }
         val stackBullets = buildList {
             if (nut.loggedDaysCount > 0 && nut.avgDailyKcal != null && nut.avgDailyTotalProteinG != null) {
-                val gPerKgPart = nut.proteinGPerKgBodyWeight?.let {
-                    String.format(Locale.US, " (%.2f г/кг)", it)
+                val gPerKgPartUk = nut.proteinGPerKgLbm?.let {
+                    String.format(Locale.US, " (%.1f г/кг LBM)", it)
+                } ?: nut.proteinGPerKgBodyWeight?.let {
+                    String.format(Locale.US, " (%.1f г/кг)", it)
                 }.orEmpty()
-                val gPerKgPartEn = nut.proteinGPerKgBodyWeight?.let {
-                    String.format(Locale.US, " (%.2f g/kg)", it)
+                val gPerKgPartEn = nut.proteinGPerKgLbm?.let {
+                    String.format(Locale.US, " (%.1f g/kg LBM)", it)
+                } ?: nut.proteinGPerKgBodyWeight?.let {
+                    String.format(Locale.US, " (%.1f g/kg)", it)
                 }.orEmpty()
                 val tdeePartUk = nut.adaptiveEnergy?.estimatedTdeeKcal?.let { " • TDEE ~$it ккал" }.orEmpty()
                 val tdeePartEn = nut.adaptiveEnergy?.estimatedTdeeKcal?.let { " • est. TDEE ~$it kcal" }.orEmpty()
                 add(
-                    if (isUk) "Харчування (${nut.loggedDaysCount} дн.): ${nut.avgDailyKcal.roundToInt()}/${nut.targetKcal} ккал • Білок разом: ${nut.avgDailyTotalProteinG.roundToInt()} г$gPerKgPart$tdeePartUk."
+                    if (isUk) "Харчування (${nut.loggedDaysCount} дн.): ${nut.avgDailyKcal.roundToInt()}/${nut.targetKcal} ккал • Білок разом: ${nut.avgDailyTotalProteinG.roundToInt()} г$gPerKgPartUk$tdeePartUk."
                     else "Nutrition (${nut.loggedDaysCount}d): ${nut.avgDailyKcal.roundToInt()}/${nut.targetKcal} kcal • Total protein: ${nut.avgDailyTotalProteinG.roundToInt()} g$gPerKgPartEn$tdeePartEn."
                 )
             }
-            if (snapshot.stack.items.isEmpty()) {
+            if (nonProteinStackItems.isEmpty()) {
                 add(
-                    if (isUk) "Активний стек добавок не налаштовано (протеїн, креатин, базові вітаміни)."
-                    else "No active supplements configured (protein, creatine, core vitamins)."
+                    if (isUk) "Активний стек добавок не налаштовано (креатин, базові вітаміни та мінерали)."
+                    else "No active supplements configured (creatine, core vitamins & minerals)."
                 )
             } else {
                 val stapleSummary = listOf(
                     IngredientTag.CREATINE to (if (isUk) "Креатин" else "Creatine"),
-                    IngredientTag.PROTEIN to (if (isUk) "Протеїн" else "Protein"),
                     IngredientTag.VITAMIN_D3 to "D3",
                     IngredientTag.OMEGA_3 to (if (isUk) "Омега-3" else "Omega-3"),
-                    IngredientTag.MAGNESIUM to (if (isUk) "Магній" else "Magnesium")
+                    IngredientTag.MAGNESIUM to (if (isUk) "Магній" else "Magnesium"),
+                    IngredientTag.ZINC to (if (isUk) "Цинк" else "Zinc")
                 ).mapNotNull { (tag, label) ->
                     snapshot.stack.stapleByTag[tag]?.let { st ->
                         val doseStr = formatDoseValue(st.avgDailyDoseNormalized, st.normalizedUnit)
@@ -739,8 +749,8 @@ object StructuredAiParser {
                     add(stapleSummary.joinToString(" • "))
                 } else {
                     add(
-                        if (isUk) "Загальна дисципліна стеку: ${stackAdh ?: 0}% (${snapshot.stack.items.size} позицій)."
-                        else "Overall stack adherence: ${stackAdh ?: 0}% (${snapshot.stack.items.size} items)."
+                        if (isUk) "Загальна дисципліна стеку: ${stackAdh ?: 0}% (${nonProteinStackItems.size} позицій)."
+                        else "Overall stack adherence: ${stackAdh ?: 0}% (${nonProteinStackItems.size} items)."
                     )
                 }
             }
@@ -760,7 +770,7 @@ object StructuredAiParser {
                     else "Late caffeine (>50 mg at bedtime): ${snapshot.stack.lateCaffeineNightsCount} night(s) — move intake earlier."
                 )
             }
-            val lowStock = snapshot.stack.items.filter { it.isLowStock }
+            val lowStock = nonProteinStackItems.filter { it.isLowStock }
             if (lowStock.isNotEmpty()) {
                 val names = lowStock.take(2).joinToString(", ") { if (isUk) it.nameUk else it.nameEn }
                 add(
@@ -829,7 +839,7 @@ object StructuredAiParser {
             StructuredReportSection(
                 pillar = ReportPillar.STACK_ADHERENCE,
                 status = stackStatus,
-                headline = if (isUk) "Стек, Протеїн, Креатин та Кофеїн" else "Supplements, Protein & Creatine",
+                headline = if (isUk) "Харчування, Стек та Кофеїн" else "Nutrition, Supplements & Caffeine",
                 bullets = stackBullets
             ),
             StructuredReportSection(
@@ -847,6 +857,7 @@ object StructuredAiParser {
                     StackOptimizationActionType.ADJUST_DOSE,
                     StackOptimizationActionType.OPEN_STACK -> "STACK"
                     StackOptimizationActionType.OPEN_LABS -> "LABS"
+                    StackOptimizationActionType.OPEN_FOOD -> "FOOD"
                 }
                 add(
                     StructuredReportActionItem(
@@ -875,7 +886,7 @@ object StructuredAiParser {
                     )
                 )
             }
-            if (lowTotalProtein) {
+            if (lowTotalProtein && gapItems.none { it.id.startsWith("gap_nutrition_protein") }) {
                 add(
                     StructuredReportActionItem(
                         title = if (isUk) "Добери загальний білок до цілі (${nut.targetProteinG} г)" else "Raise total protein toward ${nut.targetProteinG} g",
@@ -1002,7 +1013,7 @@ object StructuredAiParser {
     private fun defaultPillarTitle(pillar: ReportPillar, isUk: Boolean): String = when (pillar) {
         ReportPillar.TRAINING -> if (isUk) "Тренування" else "Training"
         ReportPillar.SLEEP_RECOVERY -> if (isUk) "Сон та Відновлення" else "Sleep & Recovery"
-        ReportPillar.STACK_ADHERENCE -> if (isUk) "Стек, Протеїн та Креатин" else "Supplements, Protein & Creatine"
+        ReportPillar.STACK_ADHERENCE -> if (isUk) "Харчування, Стек та Кофеїн" else "Nutrition, Supplements & Caffeine"
         ReportPillar.LABS_OPTIMIZATION -> if (isUk) "Аналізи та Корекції" else "Blood Labs & Safe Adjustments"
     }
 

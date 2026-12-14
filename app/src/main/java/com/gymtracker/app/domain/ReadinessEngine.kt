@@ -126,13 +126,14 @@ object ReadinessEngine {
         today: LocalDate = LocalDate.now(),
         zoneId: ZoneId = ZoneId.systemDefault(),
         now: Instant = Instant.now(),
-        sleepTargetMinutes: Int = SleepQualityAnalyzer.DEFAULT_SLEEP_TARGET_MINUTES
+        sleepTargetMinutes: Int = SleepQualityAnalyzer.DEFAULT_SLEEP_TARGET_MINUTES,
+        medicalCases: List<com.gymtracker.app.data.db.MedicalCaseEntity> = emptyList()
     ): DailyReadinessSnapshot {
-        val hasActiveIllness = healthEvents.any { ev ->
-            ev.deletedAt == null &&
-                ev.type == HealthEventType.ILLNESS &&
-                (ev.endDate == null || !ev.endDate.isBefore(today))
-        }
+        val hasActiveIllness = UnifiedHealthStatusProvider.hasActiveIllness(
+            healthEvents = healthEvents,
+            medicalCases = medicalCases,
+            today = today
+        )
         val appWorkoutWindowsToday = completedWorkouts
             .filter {
                 !it.workout.excludedFromStats &&

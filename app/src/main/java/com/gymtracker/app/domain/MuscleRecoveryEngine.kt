@@ -100,6 +100,7 @@ data class MuscleRecoverySnapshot(
 object MuscleRecoveryEngine {
 
     private const val RECOVERY_HORIZON_DAYS = 10L
+    const val INJURED_READINESS_CAP_PCT: Int = 55
     private const val BASELINE_WINDOW_DAYS = 365L
 
     /**
@@ -345,14 +346,16 @@ object MuscleRecoveryEngine {
                 fatigue[group]?.coerceIn(0.0, 1.0) ?: 0.0
             }
 
-            val recPct = ((1.0 - currentFatigue) * 100.0).roundToInt().coerceIn(0, 100)
-            val remMin = if (recPct >= 100) {
+            val injDate = injuredMuscles[group]
+            val rawRecPct = ((1.0 - currentFatigue) * 100.0).roundToInt().coerceIn(0, 100)
+            // Never show green 100% Ready on an injured muscle — cap injured readiness below 100%.
+            val recPct = if (injDate != null) minOf(rawRecPct, INJURED_READINESS_CAP_PCT) else rawRecPct
+            val remMin = if (rawRecPct >= 100) {
                 0
             } else {
                 val fullRecoveryHours = group.baseRecoveryHours / sleepFactor
                 (currentFatigue * fullRecoveryHours * 60.0).roundToInt().coerceAtLeast(1)
             }
-            val injDate = injuredMuscles[group]
 
             MuscleRecoveryItem(
                 group = group,

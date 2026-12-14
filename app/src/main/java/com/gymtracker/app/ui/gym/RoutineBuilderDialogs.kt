@@ -262,6 +262,7 @@ fun EditDayExerciseDialog(
 @Composable
 fun CreateCustomExerciseDialog(
     isUk: Boolean,
+    initialExercise: ExerciseEntity? = null,
     onCreate: (
         nameEn: String,
         nameUk: String,
@@ -270,13 +271,29 @@ fun CreateCustomExerciseDialog(
         secondaryMuscles: List<Muscle>,
         calorieTier: CalorieTier
     ) -> Unit,
+    onArchive: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
-    var namePrimary by remember { mutableStateOf("") }
-    var nameAlt by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf(ExerciseType.WEIGHTED) }
-    var primaryMuscle by remember { mutableStateOf(Muscle.CHEST) }
-    val secondaries = remember { mutableStateListOf<Muscle>() }
+    var namePrimary by remember(initialExercise?.id) {
+        mutableStateOf(
+            if (initialExercise == null) ""
+            else if (isUk) initialExercise.nameUk else initialExercise.nameEn
+        )
+    }
+    var nameAlt by remember(initialExercise?.id) {
+        mutableStateOf(
+            if (initialExercise == null) ""
+            else if (isUk) initialExercise.nameEn else initialExercise.nameUk
+        )
+    }
+    var type by remember(initialExercise?.id) { mutableStateOf(initialExercise?.type ?: ExerciseType.WEIGHTED) }
+    var primaryMuscle by remember(initialExercise?.id) { mutableStateOf(initialExercise?.primaryMuscle ?: Muscle.CHEST) }
+    val secondaries = remember(initialExercise?.id) {
+        mutableStateListOf<Muscle>().apply {
+            initialExercise?.secondaryMuscles?.let { addAll(it) }
+        }
+    }
+    var showArchiveConfirm by remember { mutableStateOf(false) }
 
     val previewExercise = remember(primaryMuscle, secondaries.toList(), type) {
         ExerciseEntity(
@@ -292,7 +309,14 @@ fun CreateCustomExerciseDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.gym_add_custom_exercise)) },
+        title = {
+            Text(
+                stringResource(
+                    if (initialExercise != null) R.string.gym_edit_custom_ex_title
+                    else R.string.gym_add_custom_exercise
+                )
+            )
+        },
         text = {
             Column(
                 modifier = Modifier
@@ -412,7 +436,38 @@ fun CreateCustomExerciseDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (initialExercise != null && onArchive != null) {
+                    TextButton(onClick = { showArchiveConfirm = true }) {
+                        Text(
+                            stringResource(R.string.gym_archive_custom_ex_btn),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+            }
         }
     )
+
+    if (showArchiveConfirm && onArchive != null) {
+        AlertDialog(
+            onDismissRequest = { showArchiveConfirm = false },
+            title = { Text(stringResource(R.string.gym_archive_custom_ex_confirm_title)) },
+            text = { Text(stringResource(R.string.gym_archive_custom_ex_confirm_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showArchiveConfirm = false
+                    onArchive()
+                }) {
+                    Text(stringResource(R.string.gym_archive_custom_ex_btn), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showArchiveConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 }

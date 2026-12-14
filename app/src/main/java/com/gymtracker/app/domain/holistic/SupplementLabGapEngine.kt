@@ -30,7 +30,8 @@ enum class StackOptimizationActionType {
     ADD_TO_STACK,
     ADJUST_DOSE,
     OPEN_LABS,
-    OPEN_STACK
+    OPEN_STACK,
+    OPEN_FOOD
 }
 
 enum class StackSafetyBadge {
@@ -309,57 +310,60 @@ object SupplementLabGapEngine {
         }
 
         // =====================================================================
-        // 3. PROTEIN TARGET FROM LBM (2.0–2.4 g/kg LBM)
+        // 3. DAILY PROTEIN ADEQUACY FROM NUTRITION (1.8–2.2 g/kg LBM / targetProteinG)
+        //    Protein is a macronutrient evaluated strictly from logged Nutrition
+        //    (whole food + optional linked Stack protein), never Stack checkbox adherence.
         // =====================================================================
-        val proteinStack = stapleByTag[IngredientTag.PROTEIN]
-        val proteinLowTargetG = (effectiveLbmKg * 2.0).roundToInt()
-        val proteinHighTargetG = (effectiveLbmKg * 2.4).roundToInt()
+        val nut = snapshot.nutrition
+        val proteinLowTargetG = (effectiveLbmKg * 1.8).roundToInt()
+        val proteinHighTargetG = (effectiveLbmKg * 2.2).roundToInt()
+        val userProteinTargetG = nut.targetProteinG.coerceAtLeast(30)
         val lbmDropping = (snapshot.bodyComp.lbmDelta30dKg ?: 0.0) <= -0.3
-        val highWorkLoad = snapshot.training.totalWorkSets >= 40 || lbmDropping
-        if (highWorkLoad) {
-            val lbmLabel = String.format(Locale.US, "%.1f", effectiveLbmKg)
-            when {
-                proteinStack != null && proteinStack.scheduledDays > 0 && proteinStack.adherencePercent < 70 -> {
-                    drafts += CandidateDraft(
-                        id = "gap_adherence_protein",
-                        type = StackOptimizationType.ADHERENCE_GAP,
-                        targetTag = IngredientTag.PROTEIN,
-                        candidateNameEn = "Whey Protein",
-                        candidateNameUk = "Сироватковий протеїн",
-                        category = SupplementCategory.PROTEIN,
-                        titleEn = "Protein shake consistency at ${proteinStack.adherencePercent}%",
-                        titleUk = "Регулярність Протеїну — ${proteinStack.adherencePercent}%",
-                        reasonEn = "LBM-scaled daily protein target is $proteinLowTargetG–$proteinHighTargetG g/day (2.0–2.4 g/kg LBM at $lbmLabel kg LBM). Consistent shakes help protect lean mass.",
-                        reasonUk = "Ціль білка за сухою масою ($lbmLabel кг LBM) — $proteinLowTargetG–$proteinHighTargetG г/день (2.0–2.4 г/кг LBM). Стабільні порції допомагають зберегти м'язи.",
-                        evidenceChipsEn = listOf("LBM: $lbmLabel kg", "Target: $proteinLowTargetG–$proteinHighTargetG g/d", "Adherence: ${proteinStack.adherencePercent}%"),
-                        evidenceChipsUk = listOf("LBM: $lbmLabel кг", "Ціль: $proteinLowTargetG–$proteinHighTargetG г/д", "Дисципліна: ${proteinStack.adherencePercent}%"),
-                        defaultSafetyBadge = StackSafetyBadge.SAFETY_VERIFIED,
-                        actionType = StackOptimizationActionType.OPEN_STACK,
-                        priorityScore = if (lbmDropping) 80 else 64
-                    )
-                }
-                proteinStack == null && (lbmDropping || snapshot.training.totalWorkSets >= 50) -> {
-                    drafts += CandidateDraft(
-                        id = "cand_protein_lbm",
-                        type = StackOptimizationType.NEW_CANDIDATE,
-                        targetTag = IngredientTag.PROTEIN,
-                        candidateNameEn = "Whey Protein",
-                        candidateNameUk = "Сироватковий протеїн",
-                        category = SupplementCategory.PROTEIN,
-                        titleEn = "Support $proteinLowTargetG–$proteinHighTargetG g/day protein target",
-                        titleUk = "Підтримати норму білка $proteinLowTargetG–$proteinHighTargetG г/день",
-                        reasonEn = "At $lbmLabel kg LBM (2.0–2.4 g/kg LBM)${if (lbmDropping) " with a 30d LBM dip" else ""}, adding 1–2 daily protein servings (25–50 g) simplifies hitting recovery protein.",
-                        reasonUk = "При $lbmLabel кг LBM (2.0–2.4 г/кг LBM)${if (lbmDropping) " на фоні зниження LBM за 30д" else ""} 1–2 порції протеїну (25–50 г) спрощують добір білка.",
-                        evidenceChipsEn = listOf("LBM: $lbmLabel kg", "Target: $proteinLowTargetG–$proteinHighTargetG g/d"),
-                        evidenceChipsUk = listOf("LBM: $lbmLabel кг", "Ціль: $proteinLowTargetG–$proteinHighTargetG г/д"),
-                        defaultSafetyBadge = StackSafetyBadge.SAFETY_VERIFIED,
-                        actionType = StackOptimizationActionType.ADD_TO_STACK,
-                        suggestedDose = 30.0,
-                        suggestedUnit = SupplementUnit.G,
-                        priorityScore = if (lbmDropping) 78 else 60
-                    )
-                }
+        val lbmLabel = String.format(Locale.US, "%.1f", effectiveLbmKg)
+
+        if (nut.loggedDaysCount > 0 && nut.avgDailyTotalProteinG != null) {
+            val actualTotalG = nut.avgDailyTotalProteinG
+            val actualPerKgLbm = actualTotalG / effectiveLbmKg
+            val isBelowTarget = actualPerKgLbm < 1.8 && actualTotalG < userProteinTargetG * 0.90
+            if (isBelowTarget) {
+                val actualRounded = actualTotalG.roundToInt()
+                val perKgStr = String.format(Locale.US, "%.1f", actualPerKgLbm)
+                drafts += CandidateDraft(
+                    id = "gap_nutrition_protein",
+                    type = StackOptimizationType.ADHERENCE_GAP,
+                    targetTag = null,
+                    candidateNameEn = "Daily Protein",
+                    candidateNameUk = "Денний білок",
+                    category = SupplementCategory.OTHER,
+                    titleEn = "Daily protein below target ($actualRounded / $userProteinTargetG g)",
+                    titleUk = "Недобір білка ($actualRounded / $userProteinTargetG г/д)",
+                    reasonEn = "Average total protein is $actualRounded g/day ($perKgStr g/kg LBM) vs $proteinLowTargetG–$proteinHighTargetG g/day (1.8–2.2 g/kg LBM at $lbmLabel kg LBM). Add protein-rich meals or a shake in the Food tab.",
+                    reasonUk = "Середній загальний білок — $actualRounded г/день ($perKgStr г/кг LBM) при цілі $proteinLowTargetG–$proteinHighTargetG г/день (1.8–2.2 г/кг LBM для $lbmLabel кг LBM). Добери білок через їжу або коктейль у вкладці «Їжа».",
+                    evidenceChipsEn = listOf("$actualRounded g/d ($perKgStr g/kg LBM)", "Target: $proteinLowTargetG–$proteinHighTargetG g/d"),
+                    evidenceChipsUk = listOf("$actualRounded г/д ($perKgStr г/кг LBM)", "Ціль: $proteinLowTargetG–$proteinHighTargetG г/д"),
+                    defaultSafetyBadge = StackSafetyBadge.SAFETY_VERIFIED,
+                    actionType = StackOptimizationActionType.OPEN_FOOD,
+                    priorityScore = if (lbmDropping) 82 else 68
+                )
             }
+        } else if (lbmDropping || snapshot.training.totalWorkSets >= 50) {
+            drafts += CandidateDraft(
+                id = "gap_nutrition_protein_untracked",
+                type = StackOptimizationType.ADHERENCE_GAP,
+                targetTag = null,
+                candidateNameEn = "Daily Protein",
+                candidateNameUk = "Денний білок",
+                category = SupplementCategory.OTHER,
+                titleEn = "Track daily protein ($proteinLowTargetG–$proteinHighTargetG g/day target)",
+                titleUk = "Відстежуй білок (ціль $proteinLowTargetG–$proteinHighTargetG г/день)",
+                reasonEn = "At $lbmLabel kg LBM (1.8–2.2 g/kg LBM)${if (lbmDropping) " with a 30d LBM dip" else ""}, no daily food or protein intake is logged yet. Log meals or shakes in the Food tab to verify protein adequacy.",
+                reasonUk = "При $lbmLabel кг LBM (1.8–2.2 г/кг LBM)${if (lbmDropping) " на фоні зниження LBM за 30д" else ""} ще немає записів харчування. Додай прийоми їжі або коктейль у вкладці «Їжа», щоб контролювати норму білка.",
+                evidenceChipsEn = listOf("LBM: $lbmLabel kg", "Target: $proteinLowTargetG–$proteinHighTargetG g/d"),
+                evidenceChipsUk = listOf("LBM: $lbmLabel кг", "Ціль: $proteinLowTargetG–$proteinHighTargetG г/д"),
+                defaultSafetyBadge = StackSafetyBadge.SAFETY_VERIFIED,
+                actionType = StackOptimizationActionType.OPEN_FOOD,
+                priorityScore = if (lbmDropping) 78 else 60
+            )
         }
 
         // =====================================================================
@@ -672,8 +676,12 @@ object SupplementLabGapEngine {
         if (significantJointPain.isNotEmpty() || hasRecentInjury) {
             val collagenStack = stapleByTag[IngredientTag.COLLAGEN]
             if (collagenStack == null) {
-                val painChipEn = significantJointPain.firstOrNull()?.let { "${it.bodyZone.name}: ${it.maxPainLevel1To10}/10" } ?: "90d injury"
-                val painChipUk = significantJointPain.firstOrNull()?.let { "${it.bodyZone.name}: ${it.maxPainLevel1To10}/10" } ?: "Травма (90д)"
+                val painChipEn = significantJointPain.firstOrNull()?.let {
+                    "${com.gymtracker.app.domain.EnumDisplayLabels.bodyZone(it.bodyZone, isUk = false)}: ${it.maxPainLevel1To10}/10"
+                } ?: "90d injury"
+                val painChipUk = significantJointPain.firstOrNull()?.let {
+                    "${com.gymtracker.app.domain.EnumDisplayLabels.bodyZone(it.bodyZone, isUk = true)}: ${it.maxPainLevel1To10}/10"
+                } ?: "Травма (90д)"
                 drafts += CandidateDraft(
                     id = "cand_collagen_joints",
                     type = StackOptimizationType.NEW_CANDIDATE,

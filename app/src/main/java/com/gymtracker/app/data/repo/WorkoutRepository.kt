@@ -25,6 +25,7 @@ import com.gymtracker.app.work.MergeWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
@@ -39,14 +40,23 @@ class WorkoutRepository @Inject constructor(
     private val metricsRecomputer: WorkoutMetricsRecomputer,
     private val supplementRepository: SupplementRepository
 ) {
+    private fun WorkoutFull.withoutDeletedChildren(): WorkoutFull = copy(
+        exercises = exercises
+            .filter { it.workoutExercise.deletedAt == null }
+            .map { ex -> ex.copy(sets = ex.sets.filter { it.deletedAt == null }) }
+    )
+
     fun observeCompletedWorkouts(): Flow<List<WorkoutFull>> =
         database.workoutDao().observeCompletedWorkoutsFull()
+            .map { list -> list.map { it.withoutDeletedChildren() } }
 
     fun observeActiveWorkout(): Flow<WorkoutFull?> =
         database.workoutDao().observeActiveWorkout()
+            .map { it?.withoutDeletedChildren() }
 
     fun observeWorkout(workoutId: Long): Flow<WorkoutFull?> =
         database.workoutDao().observeWorkoutFull(workoutId)
+            .map { it?.withoutDeletedChildren() }
 
     fun observePendingHcCount(): Flow<Int> =
         database.workoutDao().observePendingHcCount()
@@ -169,7 +179,12 @@ class WorkoutRepository @Inject constructor(
     }
 
     suspend fun removeExerciseFromWorkout(workoutExerciseId: Long) = withContext(Dispatchers.IO) {
-        database.workoutDao().deleteWorkoutExerciseById(workoutExerciseId)
+        val now = Instant.now()
+        database.withTransaction {
+            database.workoutDao().softDeleteWorkoutSetsForExercise(workoutExerciseId, now)
+            database.workoutDao().softDeleteWorkoutExerciseById(workoutExerciseId, now)
+        }
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun moveExercise(workoutId: Long, workoutExerciseId: Long, delta: Int) = withContext(Dispatchers.IO) {
@@ -191,20 +206,16 @@ class WorkoutRepository @Inject constructor(
     }
 
     suspend fun updateExerciseNote(workoutExerciseId: Long, note: String?) = withContext(Dispatchers.IO) {
-        // Read parent via raw query? Let's get via workout or add helper. Quick safe implementation:
-        val allWe = database.workoutDao().getAllWorkoutExercisesOnce()
-        val target = allWe.firstOrNull { it.id == workoutExerciseId } ?: return@withContext
+        val target = database.workoutDao().getWorkoutExerciseById(workoutExerciseId) ?: return@withContext
         database.workoutDao().updateWorkoutExercise(
             target.copy(note = note?.takeIf { it.isNotBlank() }, updatedAt = Instant.now(), syncState = SyncState.PENDING_UPLOAD)
         )
     }
 
     suspend fun addSet(workoutExerciseId: Long) = withContext(Dispatchers.IO) {
-        val allSets = database.workoutDao().getAllWorkoutSetsOnce()
-            .filter { it.workoutExerciseId == workoutExerciseId && it.deletedAt == null }
-            .sortedBy { it.setIndex }
-        val last = allSets.lastOrNull()
-        val nextIdx = (last?.setIndex ?: -1) + 1
+        val last = database.workoutDao().getLastSetForWorkoutExercise(workoutExerciseId)
+        val maxIdx = database.workoutDao().getMaxSetIndexForWorkoutExercise(workoutExerciseId)
+        val nextIdx = (maxIdx ?: -1) + 1
         database.workoutDao().insertWorkoutSet(
             WorkoutSetEntity(
                 workoutExerciseId = workoutExerciseId,
@@ -238,6 +249,7 @@ class WorkoutRepository @Inject constructor(
         database.workoutDao().updateWorkoutSet(updated)
         if (recomputeWorkoutId != null) {
             metricsRecomputer.recompute(recomputeWorkoutId)
+            CloudSyncWorker.enqueueDebouncedIncremental(context)
         }
     }
 
@@ -299,10 +311,11 @@ class WorkoutRepository @Inject constructor(
     }
 
     suspend fun deleteSet(setId: Long, recomputeWorkoutId: Long? = null) = withContext(Dispatchers.IO) {
-        database.workoutDao().deleteWorkoutSetById(setId)
+        database.workoutDao().softDeleteWorkoutSetById(setId, Instant.now())
         if (recomputeWorkoutId != null) {
             metricsRecomputer.recompute(recomputeWorkoutId)
         }
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun finishWorkout(workoutId: Long): Long = withContext(Dispatchers.IO) {
@@ -378,51 +391,68 @@ class WorkoutRepository @Inject constructor(
     }
 
     suspend fun discardWorkout(workoutId: Long) = withContext(Dispatchers.IO) {
-        database.workoutDao().deleteWorkoutById(workoutId)
+        val now = Instant.now()
+        database.withTransaction {
+            database.workoutDao().softDeleteWorkoutSetsForWorkout(workoutId, now)
+            database.workoutDao().softDeleteWorkoutExercisesForWorkout(workoutId, now)
+            database.workoutDao().softDeleteWorkoutById(workoutId, now)
+        }
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun addManualBodyWeight(date: LocalDate, kg: Double) = withContext(Dispatchers.IO) {
         val existing = database.bodyWeightDao().findByDateAndSource(date, DataSource.APP)
+        val now = Instant.now()
         database.bodyWeightDao().upsert(
-            BodyWeightEntity(
-                id = existing?.id ?: 0,
-                date = date,
-                kg = kg,
-                source = DataSource.APP,
-                flaggedOutlier = false,
-                remoteId = existing?.remoteId ?: java.util.UUID.randomUUID().toString(),
-                updatedAt = Instant.now()
-            )
+            if (existing != null) {
+                // Preserve existing fatPercent and all 9 tape measurements
+                existing.copy(
+                    kg = kg,
+                    flaggedOutlier = false,
+                    deletedAt = null,
+                    updatedAt = now,
+                    syncState = SyncState.PENDING_UPLOAD
+                )
+            } else {
+                BodyWeightEntity(
+                    date = date,
+                    kg = kg,
+                    source = DataSource.APP,
+                    flaggedOutlier = false,
+                    deletedAt = null,
+                    updatedAt = now,
+                    syncState = SyncState.PENDING_UPLOAD
+                )
+            }
         )
+        com.gymtracker.app.widget.WidgetRefresher.refreshAll(context)
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun toggleBodyWeightOutlier(entry: BodyWeightEntity) = withContext(Dispatchers.IO) {
         database.bodyWeightDao().upsert(
-            entry.copy(flaggedOutlier = !entry.flaggedOutlier, updatedAt = Instant.now())
+            entry.copy(flaggedOutlier = !entry.flaggedOutlier, updatedAt = Instant.now(), syncState = SyncState.PENDING_UPLOAD)
         )
+        com.gymtracker.app.widget.WidgetRefresher.refreshAll(context)
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     private suspend fun com.gymtracker.app.data.db.WorkoutDao.getCompletedWorkoutsOnceForExercise(
         exerciseId: Long
     ): List<ExerciseSessionInput> {
-        val allCompleted = getAllWorkoutsOnce().filter { !it.isInProgress && !it.excludedFromStats && it.deletedAt == null }
-        val allWe = getAllWorkoutExercisesOnce().filter { it.exerciseId == exerciseId && it.deletedAt == null }
-        val weByWorkout = allWe.groupBy { it.workoutId }
-        val allSets = getAllWorkoutSetsOnce().filter { it.deletedAt == null }.groupBy { it.workoutExerciseId }
-
-        return allCompleted.mapNotNull { w ->
-            val exList = weByWorkout[w.id] ?: return@mapNotNull null
-            val firstWe = exList.first()
-            val sets = exList.flatMap { allSets[it.id].orEmpty() }.sortedBy { it.setIndex }
+        val rows = getExerciseHistorySetsDesc(exerciseId)
+        if (rows.isEmpty()) return emptyList()
+        return rows.groupBy { it.workoutId }.map { (wId, setRows) ->
+            val first = setRows.first()
             ExerciseSessionInput(
-                workoutId = w.id,
-                startedAt = w.startedAt,
-                workoutTitle = w.title,
-                note = firstWe.note,
+                workoutId = wId,
+                startedAt = first.startedAt,
+                workoutTitle = first.workoutTitle,
+                note = first.note,
                 blockAvgHr = null,
                 blockMaxHr = null,
-                sets = sets.map { s ->
-                    PrSetInput(s.id, s.setIndex, s.weightKg, s.reps, s.rpe, s.setType, null)
+                sets = setRows.map { s ->
+                    PrSetInput(s.setId, s.setIndex, s.weightKg, s.reps, s.rpe, s.setType, null)
                 }
             )
         }

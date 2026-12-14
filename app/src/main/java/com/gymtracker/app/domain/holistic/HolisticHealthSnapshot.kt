@@ -436,9 +436,9 @@ object HolisticHealthSnapshotBuilder {
         zoneId: ZoneId = ZoneId.systemDefault()
     ): HolisticHealthSnapshot {
         val safeDays = periodDays.coerceIn(7, 90)
-        val endDate = now.atZone(zoneId).toLocalDate()
+        val endDate = StackDayClock.logicalDateFor(now, zoneId)
         val startDate = endDate.minusDays((safeDays - 1).toLong())
-        val periodStartInstant = startDate.atStartOfDay(zoneId).toInstant()
+        val (periodStartInstant, _) = StackDayClock.windowForLogicalDate(startDate, zoneId)
 
         val validWorkouts = completedWorkouts
             .filter { !it.workout.isInProgress && !it.workout.excludedFromStats && it.workout.deletedAt == null }
@@ -499,9 +499,12 @@ object HolisticHealthSnapshotBuilder {
             zoneId = zoneId
         )
 
+        val workoutDates = validWorkouts.map { StackDayClock.logicalDateFor(it.workout.startedAt, zoneId) }.toSet()
         val stack = buildStackPillar(
             cleanStack = cleanStack,
             cleanLogs = cleanLogs,
+            foodLogs = foodLogs,
+            workoutDates = workoutDates,
             cleanVitals = cleanVitals,
             startDate = startDate,
             endDate = endDate,
@@ -1048,6 +1051,8 @@ object HolisticHealthSnapshotBuilder {
     private fun buildStackPillar(
         cleanStack: List<SupplementWithSchedules>,
         cleanLogs: List<SupplementLogEntity>,
+        foodLogs: List<FoodLogEntity>,
+        workoutDates: Set<LocalDate>,
         cleanVitals: List<DailyVitalsEntity>,
         startDate: LocalDate,
         endDate: LocalDate,
@@ -1078,9 +1083,12 @@ object HolisticHealthSnapshotBuilder {
             // so recently added supplements are not penalized for days before they existed, while 7D windows keep full 7-day accountability.
             val firstLogDate = allLogsBySuppId[item.id]
                 ?.minOfOrNull { StackDayClock.logicalDateFor(it.takenAt, zoneId) }
+            val createdDate = item.createdAt.takeIf { it.epochSecond > 0L }
+                ?.let { StackDayClock.logicalDateFor(it, zoneId) }
+                ?.takeIf { !it.isAfter(endDate) }
             val updatedDate = item.updatedAt.atZone(zoneId).toLocalDate()
                 .takeIf { !it.isAfter(endDate) }
-            val itemStartDate = listOfNotNull(item.cycleStartDate, firstLogDate, updatedDate).minOrNull()
+            val itemStartDate = listOfNotNull(item.cycleStartDate, firstLogDate, createdDate ?: updatedDate).minOrNull()
             val effectiveStartDate = if (periodDates.size > 7 && itemStartDate != null && itemStartDate.isAfter(startDate)) {
                 itemStartDate
             } else {
@@ -1090,7 +1098,7 @@ object HolisticHealthSnapshotBuilder {
 
             val scheduledDates = effectivePeriodDates.filter { date ->
                 SupplementScheduleEngine.isCycleActiveOnDate(item, date) &&
-                    SupplementScheduleEngine.isScheduledForDate(sw.schedules, date)
+                    SupplementScheduleEngine.isScheduledForDate(sw.schedules, date, isWorkoutDay = date in workoutDates)
             }
             val scheduledDays = scheduledDates.size
             val takenScheduledDays = scheduledDates.count { logsByDay[it]?.isNotEmpty() == true }
@@ -1139,7 +1147,9 @@ object HolisticHealthSnapshotBuilder {
             )
         }
 
-        val scheduledItems = adherenceItems.filter { it.scheduledDays > 0 }
+        val scheduledItems = adherenceItems.filter {
+            it.scheduledDays > 0 && it.tag != IngredientTag.PROTEIN && it.category != SupplementCategory.PROTEIN
+        }
         val overallAdherence = if (scheduledItems.isNotEmpty()) {
             scheduledItems.map { it.adherencePercent }.average().roundToInt()
         } else null
@@ -1170,14 +1180,12 @@ object HolisticHealthSnapshotBuilder {
         val normBedMin = ((bedtimeMinutesOfDay % 1440) + 1440) % 1440
         val bedLocalTime = LocalTime.of(normBedMin / 60, normBedMin % 60)
 
-        val caffeineDoses = cleanLogs.mapNotNull { log ->
-            val mg = log.caffeineMg ?: stackById[log.supplementId]?.item?.caffeineMgPerServing ?: 0
-            if (mg <= 0) null else CaffeineDose(
-                takenAt = log.takenAt,
-                mg = mg,
-                label = stackById[log.supplementId]?.item?.nameEn ?: "Caffeine"
-            )
-        }
+        val caffeineDoses = CaffeineHalfLifeEngine.buildUnifiedDoses(
+            supplementLogs = cleanLogs,
+            supplementItems = cleanStack.map { it.item },
+            foodLogs = foodLogs.filter { it.deletedAt == null && it.caffeineMg > 0 },
+            isUk = false
+        )
 
         val incidents = mutableListOf<LateCaffeineIncident>()
         val lateNadirVals = mutableListOf<Double>()
@@ -1200,8 +1208,9 @@ object HolisticHealthSnapshotBuilder {
                 halfLifeHours = caffeineHalfLifeHours
             )
 
-            // Sleep row for the night following `day` is typically dated `day + 1` (morning wake date) or `day`
-            val sleepRow = vitalsByDate[day.plusDays(1)] ?: vitalsByDate[day]
+            // Sleep row for the night following `day` is dated `day + 1` (morning wake date).
+            // Never fall back to `day` (which is the previous night, before this day's caffeine!).
+            val sleepRow = vitalsByDate[day.plusDays(1)]
             if (projectedBedMg > caffeineSleepThresholdMg.toDouble()) {
                 incidents += LateCaffeineIncident(
                     date = day,
@@ -1425,7 +1434,8 @@ object HolisticHealthSnapshotBuilder {
                 logicalDate = day,
                 items = stackItems,
                 logs = cleanLogs,
-                zoneId = zoneId
+                zoneId = zoneId,
+                foodLogs = dayFood
             )
 
             val hasFood = dayFood.isNotEmpty()
@@ -1458,7 +1468,8 @@ object HolisticHealthSnapshotBuilder {
                 val wrappedMin = if (localMinOfDay < 240) localMinOfDay + 1440 else localMinOfDay
                 lastMealWrappedMinutes += wrappedMin
 
-                val sleepRow = vitalsByDate[day.plusDays(1)] ?: vitalsByDate[day]
+                // Sleep row for the night following `day` is dated `day + 1` (morning wake date).
+                val sleepRow = vitalsByDate[day.plusDays(1)]
                 val bedDate = if (bedLocalTime.hour < 6) day.plusDays(1) else day
                 val fallbackBedtime = LocalDateTime.of(bedDate, bedLocalTime).atZone(zoneId).toInstant()
                 val actualSleepStart = sleepRow?.sleepStartEpochMs?.let { Instant.ofEpochMilli(it) }
@@ -1501,12 +1512,14 @@ object HolisticHealthSnapshotBuilder {
         val tdeeWindowStart = endDate.minusDays(13)
         val tdeeDailyCalories = (0L..13L).map { offset ->
             val d = tdeeWindowStart.plusDays(offset)
-            val foodKcal = foodByDate[d].orEmpty().sumOf { it.kcal }
+            val dayFood = foodByDate[d].orEmpty()
+            val foodKcal = dayFood.sumOf { it.kcal }
             val stackContrib = StackProteinEstimator.computeForLogicalDate(
                 logicalDate = d,
                 items = stackItems,
                 logs = cleanLogs,
-                zoneId = zoneId
+                zoneId = zoneId,
+                foodLogs = dayFood
             )
             DailyCaloriePoint(date = d, totalKcal = foodKcal + stackContrib.estimatedKcal)
         }

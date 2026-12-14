@@ -8,9 +8,14 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.IOException
+import java.net.ConnectException
+import java.net.UnknownHostException
 import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import javax.net.ssl.SSLException
 import kotlin.math.abs
 
 enum class AiTaskRole {
@@ -33,6 +38,21 @@ class AiModelRouter @Inject constructor(
     private val prefsRepo: UserPreferencesRepository
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val modelCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    private val lazyDiscoveryAttempted = AtomicBoolean(false)
+
+    private suspend fun getOrDiscoverModels(apiKey: String, prefs: UserPreferences): List<String> {
+        val existing = parseDiscovered(prefs.aiDiscoveredModelsJson)
+        if (existing.isNotEmpty()) return existing
+        if (lazyDiscoveryAttempted.compareAndSet(false, true)) {
+            val discovered = runCatching { client.listAvailableModels(apiKey) }.getOrNull()
+            if (!discovered.isNullOrEmpty()) {
+                prefsRepo.setAiDiscoveredModelsJson(json.encodeToString(discovered))
+                return discovered
+            }
+        }
+        return emptyList()
+    }
 
     suspend fun syncAvailableModels(apiKeyOverride: String? = null): Result<Map<AiTaskRole, List<String>>> = runCatching {
         val prefs = prefsRepo.getOnce()
@@ -71,23 +91,34 @@ class AiModelRouter @Inject constructor(
         jsonMode: Boolean = false,
         relaxedSafety: Boolean = false,
         temperature: Double = 0.4,
-        maxOutputTokens: Int = 2048
+        maxOutputTokens: Int = 2048,
+        minimalThinking: Boolean = false
     ): Result<AiRoutedResult> = runCatching {
         val prefs = prefsRepo.getOnce()
         val apiKey = prefs.geminiApiKey?.takeIf { it.isNotBlank() }
             ?: error("Gemini API key is not configured")
-        val discovered = parseDiscovered(prefs.aiDiscoveredModelsJson)
+        val discovered = getOrDiscoverModels(apiKey, prefs)
         val estimatedTokens = ((systemPrompt.length + userPrompt.length) / 3.5).toInt()
         val chain = resolveChainForRole(
             role = role,
             discoveredModels = discovered,
             estimatedTokens = estimatedTokens,
-            preferredModel = prefs.geminiModel
+            preferredModel = prefs.geminiModel,
+            jsonMode = jsonMode
         )
         val useSearch = role == AiTaskRole.WEB_SEARCH
         val mime = if (jsonMode && !useSearch) "application/json" else null
+        val readTimeoutMs = when (role) {
+            AiTaskRole.FAST_TEXT -> GeminiApiClient.READ_TIMEOUT_FAST_MS
+            AiTaskRole.DEEP_ANALYSIS -> GeminiApiClient.READ_TIMEOUT_DEEP_MS
+            AiTaskRole.VISION_OCR, AiTaskRole.WEB_SEARCH -> GeminiApiClient.READ_TIMEOUT_VISION_MS
+        }
 
-        executeChainWithFallback(role = role, chain = chain) { modelId ->
+        executeChainWithFallback(
+            role = role,
+            chain = chain,
+            cooldownUntilMs = modelCooldownUntilMs
+        ) { modelId ->
             val res = client.generateContent(
                 apiKey = apiKey,
                 model = modelId,
@@ -97,7 +128,9 @@ class AiModelRouter @Inject constructor(
                 useGoogleSearch = useSearch,
                 relaxedSafetySettings = relaxedSafety,
                 temperature = temperature,
-                maxOutputTokens = maxOutputTokens
+                maxOutputTokens = maxOutputTokens,
+                minimalThinking = minimalThinking,
+                readTimeoutMs = readTimeoutMs
             )
             prefsRepo.incrementAiUsage(modelId, LocalDate.now().toString())
             AiRoutedResult(
@@ -118,22 +151,28 @@ class AiModelRouter @Inject constructor(
         val prefs = prefsRepo.getOnce()
         val apiKey = prefs.geminiApiKey?.takeIf { it.isNotBlank() }
             ?: error("Gemini API key is not configured")
-        val discovered = parseDiscovered(prefs.aiDiscoveredModelsJson)
+        val discovered = getOrDiscoverModels(apiKey, prefs)
         val chain = resolveChainForRole(
             role = role,
             discoveredModels = discovered,
             estimatedTokens = 2000,
-            preferredModel = prefs.geminiModel
+            preferredModel = prefs.geminiModel,
+            jsonMode = jsonMode
         )
         val mime = if (jsonMode) "application/json" else null
 
-        executeChainWithFallback(role = role, chain = chain) { modelId ->
+        executeChainWithFallback(
+            role = role,
+            chain = chain,
+            cooldownUntilMs = modelCooldownUntilMs
+        ) { modelId ->
             val text = client.extractDocumentTextWithVision(
                 apiKey = apiKey,
                 model = modelId,
                 imageParts = imageParts,
                 instruction = instruction,
-                responseMimeType = mime
+                responseMimeType = mime,
+                readTimeoutMs = GeminiApiClient.READ_TIMEOUT_VISION_MS
             )
             prefsRepo.incrementAiUsage(modelId, LocalDate.now().toString())
             AiRoutedResult(
@@ -153,21 +192,48 @@ class AiModelRouter @Inject constructor(
         private const val TAG = "AiModelRouter"
         const val GEMMA_SAFE_TOKEN_CEILING = 12_000
         const val GUARANTEED_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+        const val MAX_CHAIN_LENGTH = 3
+        const val MODEL_COOLDOWN_MS = 15L * 60L * 1000L
+
+        internal fun isFastFailIoException(e: Throwable): Boolean {
+            var cur: Throwable? = e
+            while (cur != null) {
+                if (cur is UnknownHostException || cur is ConnectException || cur is SSLException) {
+                    return true
+                }
+                cur = cur.cause
+            }
+            return false
+        }
 
         internal suspend fun <T> executeChainWithFallback(
             role: AiTaskRole,
             chain: List<String>,
+            cooldownUntilMs: MutableMap<String, Long> = ConcurrentHashMap(),
+            nowMs: () -> Long = System::currentTimeMillis,
             attempt: suspend (modelId: String) -> T
         ): T {
+            val now = nowMs()
+            val activeChain = chain.filter { modelId ->
+                val until = cooldownUntilMs[modelId]
+                until == null || until <= now
+            }.ifEmpty {
+                // If every model in the chain is on cooldown, try only the last fallback once
+                listOfNotNull(chain.lastOrNull())
+            }
+
             var lastErr: Throwable? = null
             val failures = mutableListOf<String>()
-            for (modelId in chain) {
+            for (modelId in activeChain) {
                 try {
                     return attempt(modelId)
                 } catch (e: GeminiHttpException) {
                     lastErr = e
                     val detail = "$modelId -> HTTP ${e.httpCode}: ${e.message}"
                     failures += detail
+                    if (e.httpCode == 404 || e.httpCode == 429) {
+                        cooldownUntilMs[modelId] = nowMs() + MODEL_COOLDOWN_MS
+                    }
                     Log.w(
                         TAG,
                         "[$role] Model '$modelId' failed (HTTP ${e.httpCode}, fallbackEligible=${e.isFallbackEligible}): ${e.message}"
@@ -190,6 +256,9 @@ class AiModelRouter @Inject constructor(
                         TAG,
                         "[$role] Model '$modelId' failed (${e.javaClass.simpleName}): $msg"
                     )
+                    if (isFastFailIoException(e)) {
+                        throw e
+                    }
                     continue
                 }
             }
@@ -202,17 +271,21 @@ class AiModelRouter @Inject constructor(
         }
 
         /**
-         * Resolves the ordered fallback chain of wire model IDs for [role].
+         * Resolves the ordered fallback chain of wire model IDs for [role] (capped to [MAX_CHAIN_LENGTH]).
          * Matches discovered `/v1beta/models` IDs against active Gemini 3.x/4.x priority families,
-         * honors any non-deprecated custom [preferredModel], and guarantees [GUARANTEED_FALLBACK_MODEL].
+         * honors any non-deprecated custom [preferredModel], never routes Gemma ahead of Flash-Lite
+         * when [jsonMode] is true, and guarantees [GUARANTEED_FALLBACK_MODEL] (or its discovered variant).
          */
         fun resolveChainForRole(
             role: AiTaskRole,
             discoveredModels: List<String>,
             estimatedTokens: Int = 1000,
-            preferredModel: String? = null
+            preferredModel: String? = null,
+            jsonMode: Boolean = false
         ): List<String> {
-            val lowerDiscovered = discoveredModels.map { it to it.lowercase() }
+            val lowerDiscovered = discoveredModels
+                .filterNot { UserPreferences.isDeprecatedGeminiModel(it) }
+                .map { it to it.lowercase() }
             val result = linkedSetOf<String>()
 
             val customPreferred = preferredModel
@@ -246,7 +319,7 @@ class AiModelRouter @Inject constructor(
             val sizeBeforeRole = result.size
             when (role) {
                 AiTaskRole.FAST_TEXT -> {
-                    val allowGemma = estimatedTokens <= GEMMA_SAFE_TOKEN_CEILING
+                    val allowGemma = !jsonMode && estimatedTokens <= GEMMA_SAFE_TOKEN_CEILING
                     if (allowGemma) {
                         addMatching(
                             Regex("gemma-4-31b"),
@@ -297,6 +370,8 @@ class AiModelRouter @Inject constructor(
 
                 AiTaskRole.DEEP_ANALYSIS -> {
                     addMatching(
+                        Regex("gemini-4-carbon"),
+                        Regex("gemini-4-neon"),
                         Regex("gemini-4-hydrogen"),
                         Regex("gemini-3\\.8-flash"),
                         Regex("gemini-3\\.6-flash"),
@@ -305,20 +380,30 @@ class AiModelRouter @Inject constructor(
                         Regex("gemini-3\\.1-flash-lite")
                     )
                     if (result.size == sizeBeforeRole) {
+                        result += "gemini-4-carbon"
+                        result += "gemini-4-neon"
                         result += "gemini-4-hydrogen"
                         result += "gemini-3.8-flash"
                         result += "gemini-3.6-flash"
                         result += "gemini-3-flash"
                         result += "gemini-3.5-flash-lite"
-                        result += "gemini-3.1-flash-lite"
                     }
                 }
             }
 
-            if (result.none { it.contains(GUARANTEED_FALLBACK_MODEL, ignoreCase = true) }) {
-                result += GUARANTEED_FALLBACK_MODEL
+            val guaranteedHit = result.firstOrNull { it.contains(GUARANTEED_FALLBACK_MODEL, ignoreCase = true) }
+                ?: lowerDiscovered.firstOrNull { it.second.contains(GUARANTEED_FALLBACK_MODEL) }?.first
+                ?: GUARANTEED_FALLBACK_MODEL
+
+            val capped = result.take(MAX_CHAIN_LENGTH).toMutableList()
+            if (capped.none { it.contains(GUARANTEED_FALLBACK_MODEL, ignoreCase = true) }) {
+                if (capped.size >= MAX_CHAIN_LENGTH) {
+                    capped[MAX_CHAIN_LENGTH - 1] = guaranteedHit
+                } else {
+                    capped += guaranteedHit
+                }
             }
-            return result.toList()
+            return capped
         }
 
         fun resolveEffectiveMood(

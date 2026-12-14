@@ -61,10 +61,12 @@ import com.gymtracker.app.domain.SmartCheckupEngine
 import com.gymtracker.app.domain.VitalsMetric
 import com.gymtracker.app.domain.affectedMuscles
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -147,6 +149,7 @@ data class HealthUiState(
 
 @HiltViewModel
 class HealthViewModel @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
     private val bodyWeightDao: BodyWeightDao,
     private val workoutRepository: WorkoutRepository,
     private val prefsRepo: UserPreferencesRepository,
@@ -373,7 +376,8 @@ class HealthViewModel @Inject constructor(
             showWeightOverlay = ctrl.overlay,
             metricSeries = series
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HealthUiState())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HealthUiState())
 
     init {
         syncVitalsFromWatch()
@@ -406,7 +410,7 @@ class HealthViewModel @Inject constructor(
     }
 
     fun syncVitalsOnResume() {
-        if (syncingVitals.value || System.currentTimeMillis() - lastVitalsSyncFinishedMs < 1500L) return
+        if (syncingVitals.value || System.currentTimeMillis() - lastVitalsSyncFinishedMs < AUTO_RESUME_SYNC_DEBOUNCE_MS) return
         syncVitalsFromWatch()
     }
 
@@ -499,6 +503,12 @@ class HealthViewModel @Inject constructor(
         }
     }
 
+    fun deleteBodyWeight(entry: BodyWeightEntity) {
+        viewModelScope.launch {
+            scaleReadingsRepository.deleteWeighIn(entry)
+        }
+    }
+
     fun saveBodyStats(
         kg: Double,
         fatPercent: Double?,
@@ -535,9 +545,13 @@ class HealthViewModel @Inject constructor(
                     forearmsCm = forearmsCm,
                     flaggedOutlier = false,
                     remoteId = existing?.remoteId ?: java.util.UUID.randomUUID().toString(),
-                    updatedAt = Instant.now()
+                    updatedAt = Instant.now(),
+                    deletedAt = null,
+                    syncState = com.gymtracker.app.data.db.SyncState.PENDING_UPLOAD
                 )
             )
+            com.gymtracker.app.widget.WidgetRefresher.refreshAll(appContext)
+            com.gymtracker.app.work.CloudSyncWorker.enqueueDebouncedIncremental(appContext)
             savedFlag.value = true
         }
     }
@@ -659,13 +673,14 @@ class HealthViewModel @Inject constructor(
         }
     }
 
-    fun enhanceLabDraftWithGeminiVision() {
-        val path = pendingLabPathFlow.value ?: return
+    fun enhanceLabDraftWithGeminiVision(pathOverride: String? = null) {
+        val path = pathOverride?.takeIf { it.isNotBlank() } ?: pendingLabPathFlow.value ?: return
         viewModelScope.launch {
             ocrScanning.value = true
             pendingOcrErrFlow.value = null
             aiCoachRepository.extractTextWithGeminiVision(path, useFlagship = true)
                 .onSuccess { visionText ->
+                    pendingLabPathFlow.value = path
                     pendingLabDraftFlow.value = LabDocumentTextParser.parseSingleReport(visionText)
                 }
                 .onFailure { err ->
@@ -675,13 +690,14 @@ class HealthViewModel @Inject constructor(
         }
     }
 
-    fun enhanceVisitDraftWithGeminiVision() {
-        val path = pendingOcrPathFlow.value ?: return
+    fun enhanceVisitDraftWithGeminiVision(pathOverride: String? = null) {
+        val path = pathOverride?.takeIf { it.isNotBlank() } ?: pendingOcrPathFlow.value ?: return
         viewModelScope.launch {
             ocrScanning.value = true
             pendingOcrErrFlow.value = null
             aiCoachRepository.extractTextWithGeminiVision(path, useFlagship = true)
                 .onSuccess { visionText ->
+                    pendingOcrPathFlow.value = path
                     pendingOcrDraftFlow.value = PrescriptionTextParser.parse(visionText)
                 }
                 .onFailure { err ->
@@ -767,6 +783,19 @@ class HealthViewModel @Inject constructor(
     }
 
     fun dismissLabDraft() {
+        val orphanPath = pendingLabPathFlow.value
+        pendingLabDraftFlow.value = null
+        pendingLabPathFlow.value = null
+        pendingOcrErrFlow.value = null
+        if (!orphanPath.isNullOrBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                emrAttachmentStorage.deleteAttachment(orphanPath)
+            }
+        }
+    }
+
+    /** Clears pending lab OCR state after successful save WITHOUT deleting the saved attachment file. */
+    fun clearLabDraftAfterSave() {
         pendingLabDraftFlow.value = null
         pendingLabPathFlow.value = null
         pendingOcrErrFlow.value = null
@@ -857,6 +886,19 @@ class HealthViewModel @Inject constructor(
     }
 
     fun dismissOcrDraft() {
+        val orphanPath = pendingOcrPathFlow.value
+        pendingOcrDraftFlow.value = null
+        pendingOcrPathFlow.value = null
+        pendingOcrErrFlow.value = null
+        if (!orphanPath.isNullOrBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                emrAttachmentStorage.deleteAttachment(orphanPath)
+            }
+        }
+    }
+
+    /** Clears pending visit OCR state after successful save WITHOUT deleting the saved attachment file. */
+    fun clearOcrDraftAfterSave() {
         pendingOcrDraftFlow.value = null
         pendingOcrPathFlow.value = null
         pendingOcrErrFlow.value = null
@@ -993,4 +1035,8 @@ class HealthViewModel @Inject constructor(
         val emr: EmrBundle,
         val ocr: OcrUiBundle
     )
+
+    companion object {
+        const val AUTO_RESUME_SYNC_DEBOUNCE_MS = 5L * 60L * 1000L
+    }
 }

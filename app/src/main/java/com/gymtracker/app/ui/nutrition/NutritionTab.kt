@@ -1,5 +1,6 @@
 package com.gymtracker.app.ui.nutrition
 
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -74,9 +76,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
+import com.gymtracker.app.data.ai.FoodParseStage
 import com.gymtracker.app.data.db.FoodLogEntity
 import com.gymtracker.app.data.db.MealType
 import com.gymtracker.app.domain.AdaptiveEnergyStatus
+import com.gymtracker.app.domain.DailyEnergyBalanceCalculator
 import com.gymtracker.app.domain.MealRecommendationPlan
 import com.gymtracker.app.domain.MealSuggestion
 import com.gymtracker.app.domain.MealSuggestionTag
@@ -98,6 +102,8 @@ import kotlin.math.roundToInt
 @Composable
 fun NutritionTab(
     snackbarHostState: SnackbarHostState,
+    openQuickAdd: Boolean = false,
+    onOpenQuickAddConsumed: () -> Unit = {},
     viewModel: NutritionViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -110,6 +116,13 @@ fun NutritionTab(
     var showGoalsDialog by rememberSaveable { mutableStateOf(false) }
     var mealIdeasExpanded by rememberSaveable { mutableStateOf(false) }
     var tdeeExpanded by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(openQuickAdd) {
+        if (openQuickAdd) {
+            showCatalogSheet = true
+            onOpenQuickAddConsumed()
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.scanFoodPhoto(uri)
@@ -127,18 +140,33 @@ fun NutritionTab(
 
     val loggedPattern = stringResource(R.string.nutrition_snackbar_logged)
     val deletedMsg = stringResource(R.string.nutrition_snackbar_deleted)
+    val undoLabel = stringResource(R.string.action_undo)
     val appliedPattern = stringResource(R.string.nutrition_snackbar_tdee_applied)
     val goalsSavedMsg = stringResource(R.string.nutrition_snackbar_goals_saved)
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
-            val msg = when (event) {
-                is NutritionSnackbarEvent.LoggedItems -> String.format(Locale.US, loggedPattern, event.count)
-                NutritionSnackbarEvent.DeletedLog -> deletedMsg
-                is NutritionSnackbarEvent.AppliedRecommendedKcal -> String.format(Locale.US, appliedPattern, event.kcal)
-                NutritionSnackbarEvent.GoalsSaved -> goalsSavedMsg
+            when (event) {
+                is NutritionSnackbarEvent.DeletedLog -> {
+                    val res = snackbarHostState.showSnackbar(
+                        message = deletedMsg,
+                        actionLabel = undoLabel,
+                        duration = SnackbarDuration.Short
+                    )
+                    if (res == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                        viewModel.restoreFoodLog(event.logId)
+                    }
+                }
+                else -> {
+                    val msg = when (event) {
+                        is NutritionSnackbarEvent.LoggedItems -> String.format(Locale.US, loggedPattern, event.count)
+                        is NutritionSnackbarEvent.AppliedRecommendedKcal -> String.format(Locale.US, appliedPattern, event.kcal)
+                        NutritionSnackbarEvent.GoalsSaved -> goalsSavedMsg
+                        is NutritionSnackbarEvent.DeletedLog -> deletedMsg
+                    }
+                    snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
+                }
             }
-            snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
         }
     }
 
@@ -160,11 +188,16 @@ fun NutritionTab(
 
         // 2. Daily Macro Summary Card (Kcal, P/F/C/Fiber, Meal Distribution, From Stack read-only badge)
         item(key = "nutrition_summary_card") {
-            DailyMacroSummaryCard(state = state)
+            DailyMacroSummaryCard(
+                state = state,
+                onEditGoals = { showGoalsDialog = true }
+            )
         }
 
-        // 2b. Compact Collapsible Smart Meal Recommendations Card ("What to eat next" / "Чим добрати день")
-        state.mealRecommendationPlan?.let { plan ->
+        // 2b. Compact Collapsible Smart Meal Recommendations Card — hidden when kcal & protein are already on target
+        val isOnTarget = state.summary.totalKcal >= state.targetKcal * 0.95 &&
+            state.summary.totalProteinG >= state.targetProteinG * 0.95
+        state.mealRecommendationPlan?.takeIf { !isOnTarget }?.let { plan ->
             item(key = "nutrition_meal_recommendations") {
                 SmartMealRecommendationsCard(
                     plan = plan,
@@ -189,6 +222,8 @@ fun NutritionTab(
                 onInputChanged = { viewModel.setQuickInputText(it) },
                 onMealSelected = { viewModel.setSelectedMealType(it) },
                 onCalculateAi = { viewModel.calculateFromText() },
+                onCancelParsing = { viewModel.cancelFoodParsing() },
+                onRestoreLastDraft = { viewModel.restoreLastAiDraft() },
                 onPickPhoto = { photoPicker.launch(arrayOf("image/*")) },
                 onOpenCatalog = { showCatalogSheet = true },
                 onOpenManual = { showManualAddDialog = true }
@@ -260,6 +295,7 @@ fun NutritionTab(
             selectedMealType = state.selectedMealType,
             onSelectMealType = { viewModel.setSelectedMealType(it) },
             onLogSavedFood = { id, grams, meal -> viewModel.logFromSavedFood(id, grams, meal) },
+            onUpdateSavedFood = { updated -> viewModel.updateSavedFood(updated) },
             onDeleteSavedFood = { id -> viewModel.deleteSavedFood(id) },
             onOpenManualAdd = { showManualAddDialog = true },
             onDismiss = { showCatalogSheet = false }
@@ -270,12 +306,26 @@ fun NutritionTab(
         FoodLogEditorDialog(
             initial = editingLog,
             defaultMealType = state.selectedMealType,
+            defaultDate = state.selectedDate,
             onDismiss = {
                 showManualAddDialog = false
                 editingLog = null
             },
-            onSaveNew = { name, grams, kcal, p, f, c, fib, meal, upsert ->
-                viewModel.addManualFood(name, grams, kcal, p, f, c, fib, meal, upsert)
+            onSaveNew = { name, grams, kcal, p, f, c, fib, caf, meal, upsert, date, loggedAt ->
+                viewModel.addManualFood(
+                    name = name,
+                    grams = grams,
+                    kcal = kcal,
+                    proteinG = p,
+                    fatG = f,
+                    carbsG = c,
+                    fiberG = fib,
+                    mealType = meal,
+                    upsertToCatalog = upsert,
+                    caffeineMg = caf,
+                    loggedAtOverride = loggedAt,
+                    logicalDateOverride = date
+                )
                 showManualAddDialog = false
             },
             onSaveEdit = { updated ->
@@ -373,6 +423,20 @@ private fun NutritionDateSwitcher(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (state.summary.foodCaffeineMg > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = GoldPr.copy(alpha = 0.18f)
+                    ) {
+                        Text(
+                            text = "☕ ${state.summary.foodCaffeineMg} mg",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = GoldPr,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 if (!isToday) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -410,7 +474,10 @@ private fun NutritionDateSwitcher(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DailyMacroSummaryCard(state: NutritionUiState) {
+private fun DailyMacroSummaryCard(
+    state: NutritionUiState,
+    onEditGoals: () -> Unit
+) {
     val summary = state.summary
     val totalKcalInt = summary.totalKcal.roundToInt()
     val targetKcal = state.targetKcal.coerceAtLeast(1)
@@ -442,21 +509,34 @@ private fun DailyMacroSummaryCard(state: NutritionUiState) {
                         fontWeight = FontWeight.Bold
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = (if (isOverKcal) CoralEnergy else EmeraldRest).copy(alpha = 0.16f)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = if (isOverKcal) {
-                            stringResource(R.string.nutrition_kcal_over, abs(kcalDiff))
-                        } else {
-                            stringResource(R.string.nutrition_kcal_remaining, kcalDiff)
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isOverKcal) CoralEnergy else EmeraldRest,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = (if (isOverKcal) CoralEnergy else EmeraldRest).copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = if (isOverKcal) {
+                                stringResource(R.string.nutrition_kcal_over, abs(kcalDiff))
+                            } else {
+                                stringResource(R.string.nutrition_kcal_remaining, kcalDiff)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isOverKcal) CoralEnergy else EmeraldRest,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    IconButton(onClick = onEditGoals) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = stringResource(R.string.nutrition_edit_goals_cd),
+                            tint = ElectricBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
@@ -618,6 +698,31 @@ private fun DailyMacroSummaryCard(state: NutritionUiState) {
                     }
                 }
             }
+
+            state.energyBalance?.let { bal ->
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                val signedBalance = DailyEnergyBalanceCalculator.formatSignedBalance(bal.netBalanceKcal)
+                val footerText = if (bal.smartGymDeltaKcal > 0) {
+                    stringResource(
+                        R.string.nutrition_energy_balance_footer_gym,
+                        bal.estimatedTotalBurnKcal,
+                        signedBalance
+                    )
+                } else {
+                    stringResource(
+                        R.string.nutrition_energy_balance_footer,
+                        bal.estimatedTotalBurnKcal,
+                        signedBalance
+                    )
+                }
+                Text(
+                    text = footerText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -675,6 +780,8 @@ private fun QuickFoodInputCard(
     onInputChanged: (String) -> Unit,
     onMealSelected: (MealType) -> Unit,
     onCalculateAi: () -> Unit,
+    onCancelParsing: () -> Unit,
+    onRestoreLastDraft: () -> Unit,
     onPickPhoto: () -> Unit,
     onOpenCatalog: () -> Unit,
     onOpenManual: () -> Unit
@@ -742,8 +849,13 @@ private fun QuickFoodInputCard(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = stringResource(
-                            if (state.isParsingText) R.string.nutrition_btn_calculating
-                            else R.string.nutrition_btn_calculate_ai
+                            when {
+                                state.isParsingText && state.parseStage == FoodParseStage.CHECKING_CATALOG ->
+                                    R.string.nutrition_stage_checking_catalog
+                                state.isParsingText ->
+                                    R.string.nutrition_stage_calculating_ai
+                                else -> R.string.nutrition_btn_calculate_ai
+                            }
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -776,6 +888,46 @@ private fun QuickFoodInputCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            if (isBusy) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(
+                            when {
+                                state.isScanningPhoto -> R.string.nutrition_btn_scanning_photo
+                                state.parseStage == FoodParseStage.CHECKING_CATALOG -> R.string.nutrition_stage_checking_catalog
+                                else -> R.string.nutrition_stage_calculating_ai
+                            }
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = onCancelParsing,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(stringResource(R.string.action_cancel), maxLines = 1)
+                    }
+                }
+            }
+
+            if (state.canRestoreLastDraft && !isBusy) {
+                AssistChip(
+                    onClick = onRestoreLastDraft,
+                    label = {
+                        Text(
+                            text = stringResource(R.string.nutrition_restore_last_draft, state.lastDismissedDraftCount),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
             }
 
             Row(
@@ -886,6 +1038,7 @@ private fun MealGroupCard(
                 if (idx > 0) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                 }
+                val isUkLocal = LocalConfiguration.current.locales[0]?.language == "uk"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -897,13 +1050,26 @@ private fun MealGroupCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = log.name,
+                                text = log.localizedName(isUkLocal),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (log.caffeineMg > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = GoldPr.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = "☕ ${log.caffeineMg} mg",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = GoldPr,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant
@@ -1043,7 +1209,20 @@ private fun AdaptiveTdeeCard(
                 ) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
-                    if (rec == null || rec.status == AdaptiveEnergyStatus.INSUFFICIENT_DATA) {
+                    if (state.isLoadingAdaptiveEnergy) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = stringResource(R.string.nutrition_tdee_loading),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else if (rec == null || rec.status == AdaptiveEnergyStatus.INSUFFICIENT_DATA) {
                         Text(
                             text = stringResource(R.string.nutrition_tdee_insufficient_hint),
                             style = MaterialTheme.typography.bodySmall,

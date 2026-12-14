@@ -38,7 +38,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SavedFoodEntity::class,
         FoodLogEntity::class
     ],
-    version = 6,
+    version = 8,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -245,6 +245,80 @@ abstract class GymTrackerDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_food_logs_logicalDate` ON `food_logs` (`logicalDate`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_food_logs_savedFoodId` ON `food_logs` (`savedFoodId`)")
+            }
+        }
+
+        /** Lossless additive migration from v6 to v7 adding remoteId indices across all 23 synced tables. */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val tablesWithRemoteId = listOf(
+                    "exercises",
+                    "routines",
+                    "routine_days",
+                    "routine_day_exercises",
+                    "workouts",
+                    "workout_exercises",
+                    "workout_sets",
+                    "body_weights",
+                    "supplement_items",
+                    "supplement_schedules",
+                    "supplement_logs",
+                    "lab_reports",
+                    "lab_markers",
+                    "daily_vitals",
+                    "health_events",
+                    "body_pain_logs",
+                    "periodic_reports",
+                    "medical_cases",
+                    "doctor_visits",
+                    "medical_prescriptions",
+                    "allergy_records",
+                    "saved_foods",
+                    "food_logs"
+                )
+                for (table in tablesWithRemoteId) {
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_${table}_remoteId` ON `$table` (`remoteId`)")
+                }
+            }
+        }
+
+        /**
+         * Lossless additive migration from v7 to v8 (Sprint 2):
+         * - Unified food caffeine (`caffeineMg`) and bilingual food names (`nameUk`, `nameEn`)
+         * - Workout-day-only supplement schedules (`onlyOnWorkoutDays`) & item `createdAt`
+         * - Unified EMR illness linking (`health_events.medicalCaseId`)
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1. Saved foods: bilingual names + caffeine per 100g/ml
+                db.execSQL("ALTER TABLE `saved_foods` ADD COLUMN `nameUk` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `saved_foods` ADD COLUMN `nameEn` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `saved_foods` ADD COLUMN `caffeineMg` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `saved_foods` SET `nameUk` = `name`, `nameEn` = `name` WHERE `nameUk` = '' AND `nameEn` = ''")
+
+                // 2. Food logs: bilingual names + logged caffeine mg
+                db.execSQL("ALTER TABLE `food_logs` ADD COLUMN `nameUk` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `food_logs` ADD COLUMN `nameEn` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `food_logs` ADD COLUMN `caffeineMg` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `food_logs` SET `nameUk` = `name`, `nameEn` = `name` WHERE `nameUk` = '' AND `nameEn` = ''")
+
+                // 3. Supplements: workout-day-only flag on schedules + createdAt on items
+                db.execSQL("ALTER TABLE `supplement_schedules` ADD COLUMN `onlyOnWorkoutDays` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `supplement_items` ADD COLUMN `createdAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    UPDATE `supplement_items`
+                    SET `createdAt` = COALESCE(
+                        (SELECT MIN(`takenAt`) FROM `supplement_logs` WHERE `supplement_logs`.`supplementId` = `supplement_items`.`id` AND `supplement_logs`.`deletedAt` IS NULL),
+                        `updatedAt`
+                    )
+                    WHERE `createdAt` = 0
+                    """.trimIndent()
+                )
+
+                // 4. Unified EMR: nullable medicalCaseId on health_events
+                db.execSQL("ALTER TABLE `health_events` ADD COLUMN `medicalCaseId` INTEGER")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_health_events_medicalCaseId` ON `health_events` (`medicalCaseId`)")
             }
         }
     }

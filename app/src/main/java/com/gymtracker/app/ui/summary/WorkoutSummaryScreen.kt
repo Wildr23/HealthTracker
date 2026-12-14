@@ -48,6 +48,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -157,8 +158,21 @@ fun WorkoutSummaryScreen(
             )
         }
     ) { padding ->
-        if (wf == null) return@Scaffold
+        if (wf == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.material3.CircularProgressIndicator()
+            }
+            return@Scaffold
+        }
 
+        var editingSetTarget by remember {
+            mutableStateOf<Pair<com.gymtracker.app.data.db.WorkoutSetEntity, com.gymtracker.app.data.db.WorkoutExerciseEntity>?>(null)
+        }
         val orderedExercises = remember(wf) {
             wf.exercises
                 .sortedBy { it.workoutExercise.orderIndex }
@@ -724,7 +738,14 @@ fun WorkoutSummaryScreen(
                             val e1 = sm?.e1rmEpley
                             val isBestSet = e1 != null && bestE1rm != null && kotlin.math.abs(e1 - bestE1rm) < 0.01
 
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { editingSetTarget = s to exWithSets.workoutExercise }
+                                    .padding(vertical = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
@@ -785,6 +806,62 @@ fun WorkoutSummaryScreen(
                     }
                 }
             }
+        }
+
+        editingSetTarget?.let { (targetSet, targetWe) ->
+            var weightStr by remember(targetSet.id) {
+                mutableStateOf(targetSet.weightKg?.let { PrEngine.formatKg(it) } ?: "")
+            }
+            var repsStr by remember(targetSet.id) {
+                mutableStateOf(targetSet.reps?.toString() ?: "")
+            }
+            var noteStr by remember(targetSet.id) {
+                mutableStateOf(targetWe.note.orEmpty())
+            }
+            AlertDialog(
+                onDismissRequest = { editingSetTarget = null },
+                title = { Text(stringResource(R.string.summary_edit_set_title, targetSet.setIndex + 1)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = weightStr,
+                            onValueChange = { weightStr = it },
+                            label = { Text(stringResource(R.string.unit_kg)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = repsStr,
+                            onValueChange = { repsStr = it.filter(Char::isDigit) },
+                            label = { Text(stringResource(R.string.summary_edit_set_reps)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = noteStr,
+                            onValueChange = { noteStr = it },
+                            label = { Text(stringResource(R.string.summary_edit_set_note)) },
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        val w = weightStr.replace(',', '.').toDoubleOrNull()
+                        val r = repsStr.toIntOrNull()
+                        viewModel.updateCompletedSet(targetSet, targetWe, w, r, noteStr)
+                        editingSetTarget = null
+                    }) {
+                        Text(stringResource(R.string.action_save))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingSetTarget = null }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                }
+            )
         }
 
         if (showBodyMapModal) {

@@ -1,5 +1,6 @@
 package com.gymtracker.app.domain
 
+import com.gymtracker.app.data.db.FoodLogEntity
 import com.gymtracker.app.data.db.SupplementCategory
 import com.gymtracker.app.data.db.SupplementItemEntity
 import com.gymtracker.app.data.db.SupplementLogEntity
@@ -45,16 +46,42 @@ object StackProteinEstimator {
         "протеїн", "білок", "альбумін", "казеїн", "ізолят", "сироватк"
     )
 
+    private val COLLAGEN_KEYWORDS = listOf(
+        "collagen", "колаген", "коллаген", "gelatin", "желатин"
+    )
+
+    private val FOOD_PROTEIN_POWDER_KEYWORDS = listOf(
+        "whey", "protein", "casein", "albumin", "isolate", "hydrolysate", "gainer",
+        "протеїн", "протеин", "сироватк", "казеїн", "альбумін", "ізолят", "гейнер"
+    )
+
     private val EXPLICIT_PROTEIN_G_REGEX = Regex(
         """(\d+(?:[.,]\d+)?)\s*(?:g|г)\s*(?:protein|протеїн|білк)""",
         RegexOption.IGNORE_CASE
     )
 
-    fun isProteinSupplement(item: SupplementItemEntity): Boolean {
-        if (item.deletedAt != null) return false
+    fun isCollagenSupplement(item: SupplementItemEntity): Boolean {
+        val combined = "${item.nameEn} ${item.nameUk}".lowercase()
+        return COLLAGEN_KEYWORDS.any { combined.contains(it) }
+    }
+
+    fun isProteinSupplement(
+        item: SupplementItemEntity,
+        includeDeleted: Boolean = false
+    ): Boolean {
+        if (!includeDeleted && item.deletedAt != null) return false
+        // Collagen is an incomplete protein (lacks tryptophan) and must not count toward complete protein totals.
+        if (isCollagenSupplement(item)) return false
         if (item.category == SupplementCategory.PROTEIN) return true
         val combined = "${item.nameEn} ${item.nameUk}".lowercase()
         return PROTEIN_NAME_KEYWORDS.any { combined.contains(it) }
+    }
+
+    fun isProteinPowderFoodLog(log: FoodLogEntity): Boolean {
+        if (log.deletedAt != null || log.proteinG < 8.0) return false
+        val combined = "${log.name} ${log.nameUk} ${log.nameEn}".lowercase()
+        if (COLLAGEN_KEYWORDS.any { combined.contains(it) }) return false
+        return FOOD_PROTEIN_POWDER_KEYWORDS.any { combined.contains(it) }
     }
 
     /**
@@ -63,9 +90,10 @@ object StackProteinEstimator {
      */
     fun estimateLogContribution(
         item: SupplementItemEntity,
-        log: SupplementLogEntity
+        log: SupplementLogEntity,
+        includeDeletedItem: Boolean = false
     ): Pair<Double, Double>? {
-        if (!isProteinSupplement(item)) return null
+        if (!isProteinSupplement(item, includeDeleted = includeDeletedItem)) return null
         if (log.deletedAt != null || log.dose <= 0.0 || !log.dose.isFinite()) return null
 
         // If notes explicitly specify protein grams per serving (e.g. "24g protein"), honor it
@@ -125,10 +153,18 @@ object StackProteinEstimator {
         items: List<SupplementItemEntity>,
         logs: List<SupplementLogEntity>,
         zoneId: ZoneId = ZoneId.systemDefault(),
-        cutoffHour: Int = StackDayClock.DEFAULT_CUTOFF_HOUR
+        cutoffHour: Int = StackDayClock.DEFAULT_CUTOFF_HOUR,
+        foodLogs: List<FoodLogEntity> = emptyList()
     ): StackProteinContribution {
         val (windowStart, windowEnd) = StackDayClock.windowForLogicalDate(logicalDate, zoneId, cutoffHour)
-        val itemById = items.filter { it.deletedAt == null }.associateBy { it.id }
+        // Include soft-deleted supplement items so historical stack protein calories are preserved if a tub is later deleted.
+        val itemById = items.associateBy { it.id }
+
+        // Deduplicate against protein powder already logged in Food on the same logical day.
+        var remainingFoodProteinPowderGrams = foodLogs
+            .asSequence()
+            .filter { it.deletedAt == null && it.logicalDate == logicalDate && isProteinPowderFoodLog(it) }
+            .sumOf { it.proteinG }
 
         val entries = logs
             .asSequence()
@@ -141,18 +177,38 @@ object StackProteinEstimator {
             .sortedBy { it.takenAt }
             .mapNotNull { log ->
                 val item = itemById[log.supplementId] ?: return@mapNotNull null
-                val (proteinG, kcal) = estimateLogContribution(item, log) ?: return@mapNotNull null
-                StackProteinEntry(
-                    supplementLogId = log.id,
-                    supplementId = item.id,
-                    nameEn = item.nameEn,
-                    nameUk = item.nameUk,
-                    dose = log.dose,
-                    unit = item.unit,
-                    proteinG = proteinG,
-                    estimatedKcal = kcal,
-                    takenAt = log.takenAt
-                )
+                val (proteinG, kcal) = estimateLogContribution(item, log, includeDeletedItem = true)
+                    ?: return@mapNotNull null
+                if (remainingFoodProteinPowderGrams > 0.0) {
+                    val overlap = minOf(remainingFoodProteinPowderGrams, proteinG)
+                    remainingFoodProteinPowderGrams -= overlap
+                    val remainingProtein = round1((proteinG - overlap).coerceAtLeast(0.0))
+                    if (remainingProtein <= 1.0) return@mapNotNull null
+                    val ratio = remainingProtein / proteinG
+                    StackProteinEntry(
+                        supplementLogId = log.id,
+                        supplementId = item.id,
+                        nameEn = item.nameEn,
+                        nameUk = item.nameUk,
+                        dose = log.dose,
+                        unit = item.unit,
+                        proteinG = remainingProtein,
+                        estimatedKcal = round1(kcal * ratio),
+                        takenAt = log.takenAt
+                    )
+                } else {
+                    StackProteinEntry(
+                        supplementLogId = log.id,
+                        supplementId = item.id,
+                        nameEn = item.nameEn,
+                        nameUk = item.nameUk,
+                        dose = log.dose,
+                        unit = item.unit,
+                        proteinG = proteinG,
+                        estimatedKcal = kcal,
+                        takenAt = log.takenAt
+                    )
+                }
             }
             .toList()
 

@@ -9,6 +9,7 @@ import com.gymtracker.app.data.db.FoodLogSource
 import com.gymtracker.app.data.db.HcStatus
 import com.gymtracker.app.data.db.MealType
 import com.gymtracker.app.data.db.Muscle
+import com.gymtracker.app.data.db.OneRmFormula
 import com.gymtracker.app.data.db.PrType
 import com.gymtracker.app.data.db.SetType
 import com.gymtracker.app.data.prefs.NutritionGoalMode
@@ -71,6 +72,13 @@ fun PrType.labelRes(): Int = when (this) {
     PrType.MAX_REPS_AT_WEIGHT -> R.string.pr_max_reps_weight
     PrType.MAX_SET_VOLUME -> R.string.pr_max_set_vol
     PrType.MAX_SESSION_VOLUME -> R.string.pr_max_session_vol
+}
+
+@StringRes
+fun OneRmFormula.labelRes(): Int = when (this) {
+    OneRmFormula.EPLEY -> R.string.formula_epley
+    OneRmFormula.BRZYCKI -> R.string.formula_brzycki
+    OneRmFormula.LOMBARDI -> R.string.formula_lombardi
 }
 
 @StringRes

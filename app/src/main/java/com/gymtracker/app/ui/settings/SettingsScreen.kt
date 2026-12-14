@@ -2,6 +2,8 @@ package com.gymtracker.app.ui.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -28,6 +31,8 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Watch
@@ -59,9 +64,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,6 +104,13 @@ fun SettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val focusManager = LocalFocusManager.current
+    var diagnosticsExpanded by rememberSaveable { mutableStateOf(false) }
+
+    // Refresh device statuses ONCE on screen entry (not inside LazyColumn item!)
+    LaunchedEffect(Unit) {
+        viewModel.refreshDeviceStatuses()
+    }
 
     LaunchedEffect(state.statusMessage) {
         state.statusMessage?.let { msg ->
@@ -221,7 +236,6 @@ fun SettingsScreen(
 
             // Connected Devices Hub (Watch HC + Xiaomi Scale BLE)
             item {
-                LaunchedEffect(Unit) { viewModel.refreshDeviceStatuses() }
                 SectionLabel(stringResource(R.string.devices_title))
                 ObsidianCard(
                     onClick = onOpenConnectedDevices,
@@ -277,49 +291,142 @@ fun SettingsScreen(
                 }
             }
 
-            // Physiology & Timers
+            // Profile & Physiology (Height, Birth Year, Sex, HRmax, Sec/Rep, Default Rest — buffered until Done / focus loss)
             item {
+                var heightText by remember(state.prefs.heightCm) { mutableStateOf(state.prefs.heightCm.toString()) }
+                var birthYearText by remember(state.prefs.birthYear) { mutableStateOf(state.prefs.birthYear.toString()) }
                 var hrMaxText by remember(state.prefs.hrMax) { mutableStateOf(state.prefs.hrMax.toString()) }
                 var secRepText by remember(state.prefs.estSecPerRep) { mutableStateOf(state.prefs.estSecPerRep.toString()) }
                 var restText by remember(state.prefs.defaultRestSec) { mutableStateOf(state.prefs.defaultRestSec.toString()) }
 
-                SectionLabel(stringResource(R.string.settings_physiology))
+                fun commitHeight() {
+                    val v = heightText.toIntOrNull()?.coerceIn(100, 240)
+                    if (v != null) {
+                        heightText = v.toString()
+                        if (v != state.prefs.heightCm) viewModel.setHeightCm(v)
+                    } else {
+                        heightText = state.prefs.heightCm.toString()
+                    }
+                }
+                fun commitBirthYear() {
+                    val v = birthYearText.toIntOrNull()?.coerceIn(1920, 2020)
+                    if (v != null) {
+                        birthYearText = v.toString()
+                        if (v != state.prefs.birthYear) viewModel.setBirthYear(v)
+                    } else {
+                        birthYearText = state.prefs.birthYear.toString()
+                    }
+                }
+                fun commitHrMax() {
+                    val v = hrMaxText.toIntOrNull()?.coerceIn(120, 230)
+                    if (v != null) {
+                        hrMaxText = v.toString()
+                        if (v != state.prefs.hrMax) viewModel.setHrMax(v)
+                    } else {
+                        hrMaxText = state.prefs.hrMax.toString()
+                    }
+                }
+                fun commitSecPerRep() {
+                    val v = secRepText.toIntOrNull()?.coerceIn(1, 15)
+                    if (v != null) {
+                        secRepText = v.toString()
+                        if (v != state.prefs.estSecPerRep) viewModel.setEstSecPerRep(v)
+                    } else {
+                        secRepText = state.prefs.estSecPerRep.toString()
+                    }
+                }
+                fun commitDefaultRest() {
+                    val v = restText.toIntOrNull()?.coerceIn(15, 600)
+                    if (v != null) {
+                        restText = v.toString()
+                        if (v != state.prefs.defaultRestSec) viewModel.setDefaultRestSec(v)
+                    } else {
+                        restText = state.prefs.defaultRestSec.toString()
+                    }
+                }
+
+                SectionLabel(stringResource(R.string.settings_section_profile))
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                value = hrMaxText,
-                                onValueChange = {
-                                    hrMaxText = it
-                                    it.toIntOrNull()?.let(viewModel::setHrMax)
-                                },
-                                label = { Text(stringResource(R.string.settings_hrmax)) },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                value = heightText,
+                                onValueChange = { heightText = it.filter { ch -> ch.isDigit() }.take(3) },
+                                label = { Text("${stringResource(R.string.stat_height)} (${stringResource(R.string.unit_cm)})") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { commitHeight(); focusManager.clearFocus() }),
                                 singleLine = true,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onFocusChanged { if (!it.isFocused) commitHeight() }
+                            )
+                            OutlinedTextField(
+                                value = birthYearText,
+                                onValueChange = { birthYearText = it.filter { ch -> ch.isDigit() }.take(4) },
+                                label = { Text(stringResource(R.string.settings_birth_year_label)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { commitBirthYear(); focusManager.clearFocus() }),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onFocusChanged { if (!it.isFocused) commitBirthYear() }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_sex_label),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FilterChip(
+                                selected = state.prefs.isMale,
+                                onClick = { viewModel.setIsMale(true) },
+                                label = { Text(stringResource(R.string.settings_sex_male)) }
+                            )
+                            FilterChip(
+                                selected = !state.prefs.isMale,
+                                onClick = { viewModel.setIsMale(false) },
+                                label = { Text(stringResource(R.string.settings_sex_female)) }
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = hrMaxText,
+                                onValueChange = { hrMaxText = it.filter { ch -> ch.isDigit() }.take(3) },
+                                label = { Text(stringResource(R.string.settings_hrmax)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { commitHrMax(); focusManager.clearFocus() }),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onFocusChanged { if (!it.isFocused) commitHrMax() }
                             )
                             OutlinedTextField(
                                 value = secRepText,
-                                onValueChange = {
-                                    secRepText = it
-                                    it.toIntOrNull()?.let(viewModel::setEstSecPerRep)
-                                },
+                                onValueChange = { secRepText = it.filter { ch -> ch.isDigit() }.take(2) },
                                 label = { Text(stringResource(R.string.settings_sec_per_rep)) },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { commitSecPerRep(); focusManager.clearFocus() }),
                                 singleLine = true,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onFocusChanged { if (!it.isFocused) commitSecPerRep() }
                             )
                         }
                         OutlinedTextField(
                             value = restText,
-                            onValueChange = {
-                                restText = it
-                                it.toIntOrNull()?.let(viewModel::setDefaultRestSec)
-                            },
+                            onValueChange = { restText = it.filter { ch -> ch.isDigit() }.take(3) },
                             label = { Text(stringResource(R.string.settings_default_rest)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { commitDefaultRest(); focusManager.clearFocus() }),
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { if (!it.isFocused) commitDefaultRest() }
                         )
                     }
                 }
@@ -417,45 +524,6 @@ fun SettingsScreen(
                                     shape = RoundedCornerShape(20.dp)
                                 ) {
                                     Text(stringResource(R.string.settings_ai_clear), maxLines = 1)
-                                }
-                            }
-                        }
-
-                        if (isGeminiConfigured && state.resolvedAiModels.isNotEmpty()) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                            Text(
-                                text = if (isUkAi) "Активна маршрутизація моделей" else "Active Multi-Model Routing",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            val roleLabels = listOf(
-                                AiTaskRole.FAST_TEXT to (if (isUkAi) "Швидкий текст / Техніка" else "Fast Text / Technique"),
-                                AiTaskRole.VISION_OCR to (if (isUkAi) "OCR / Баночки БАДів" else "OCR / Supplement Labels"),
-                                AiTaskRole.WEB_SEARCH to (if (isUkAi) "Веб-пошук (Search)" else "Web Search Grounding"),
-                                AiTaskRole.DEEP_ANALYSIS to (if (isUkAi) "Глибокий аналіз / Звіти" else "Deep Analysis / Reports")
-                            )
-                            roleLabels.forEach { (role, lbl) ->
-                                val primary = state.resolvedAiModels[role]?.firstOrNull() ?: "—"
-                                val used = state.prefs.aiUsageCounts[primary] ?: 0
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = lbl,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = if (used > 0) "$primary ($used)" else primary,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ElectricBlue,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
                             }
                         }
@@ -789,6 +857,110 @@ fun SettingsScreen(
                                 Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(stringResource(R.string.cloud_sign_out))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Collapsible Diagnostics & Advanced Section (Multi-Model Routing + Supabase URL/Key)
+            item {
+                val isUkDiag = isUkrainianLocale()
+                var diagUrlText by remember(state.prefs.supabaseUrl) { mutableStateOf(state.prefs.supabaseUrl) }
+                var diagKeyText by remember(state.prefs.supabasePublishableKey) { mutableStateOf(state.prefs.supabasePublishableKey) }
+
+                SectionLabel(stringResource(R.string.settings_section_diagnostics))
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { diagnosticsExpanded = !diagnosticsExpanded },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_section_diagnostics),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_diagnostics_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = if (diagnosticsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        AnimatedVisibility(visible = diagnosticsExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (!state.prefs.geminiApiKey.isNullOrBlank() && state.resolvedAiModels.isNotEmpty()) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                                    Text(
+                                        text = if (isUkDiag) "Активна маршрутизація моделей" else "Active Multi-Model Routing",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    val roleLabels = listOf(
+                                        AiTaskRole.FAST_TEXT to (if (isUkDiag) "Швидкий текст / Техніка" else "Fast Text / Technique"),
+                                        AiTaskRole.VISION_OCR to (if (isUkDiag) "OCR / Баночки БАДів" else "OCR / Supplement Labels"),
+                                        AiTaskRole.WEB_SEARCH to (if (isUkDiag) "Веб-пошук (Search)" else "Web Search Grounding"),
+                                        AiTaskRole.DEEP_ANALYSIS to (if (isUkDiag) "Глибокий аналіз / Звіти" else "Deep Analysis / Reports")
+                                    )
+                                    roleLabels.forEach { (role, lbl) ->
+                                        val primary = state.resolvedAiModels[role]?.firstOrNull() ?: "—"
+                                        val used = state.prefs.aiUsageCounts[primary] ?: 0
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = lbl,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = if (used > 0) "$primary ($used)" else primary,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ElectricBlue,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                                OutlinedTextField(
+                                    value = diagUrlText,
+                                    onValueChange = { diagUrlText = it },
+                                    label = { Text(stringResource(R.string.cloud_url_label)) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = diagKeyText,
+                                    onValueChange = { diagKeyText = it },
+                                    label = { Text(stringResource(R.string.cloud_key_label)) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedButton(
+                                    onClick = { viewModel.saveSupabaseConfig(diagUrlText, diagKeyText) },
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(stringResource(R.string.cloud_save_config))
+                                }
                             }
                         }
                     }

@@ -313,4 +313,78 @@ class AiPayloadBuilderTest {
         assertFalse(preJson.contains(canaryLabName))
         assertFalse(preJson.contains("hrv", ignoreCase = true))
     }
+
+    @Test
+    fun `payload caps unbounded arrays and deduplicates redundant fields`() {
+        val manyPainLogs = (1..12).map { idx ->
+            BodyPainLogEntity(
+                id = idx.toLong(),
+                loggedAt = Instant.now(),
+                bodyZone = BodyZone.entries[idx % BodyZone.entries.size],
+                painLevel1To10 = (idx % 10).coerceAtLeast(1)
+            )
+        }
+        val snapshot = TrainingInsightsSnapshot(
+            periodDays = 7,
+            startDate = LocalDate.of(2026, 11, 20),
+            endDate = LocalDate.of(2026, 11, 27),
+            workoutCount = 3,
+            totalTonnageKg = 12000.0,
+            totalWorkSets = 45,
+            avgDurationMin = 50,
+            muscleVolumes = listOf(
+                MuscleVolumeInsight(
+                    group = RecoveryMuscleGroup.CHEST,
+                    effectiveSets = 12.0,
+                    mev = 6,
+                    mavLow = 10,
+                    mavHigh = 18,
+                    mrv = 22,
+                    status = VolumeZoneStatus.OPTIMAL_MAV,
+                    tonnageKg = 4200.0
+                )
+            ),
+            progressing = emptyList(),
+            plateaus = emptyList(),
+            regressing = emptyList(),
+            correlations = emptyList(),
+            activePainZones = manyPainLogs
+        )
+        val recovery = MuscleRecoverySnapshot(
+            items = emptyList(),
+            muscleFreshnessMap = emptyMap(),
+            muscleFatigueMap = emptyMap(),
+            injuredMuscleSet = emptySet(),
+            overallReadinessPercent = 80,
+            sleepImpact = RecoverySleepImpact.GOOD_SLEEP
+        )
+        val holistic = HolisticHealthSnapshotBuilder.build(
+            periodDays = 7,
+            painLogs = manyPainLogs,
+            now = Instant.now(),
+            zoneId = ZoneOffset.UTC
+        )
+
+        val json = AiPayloadBuilder.buildPeriodicMetricsJson(
+            snapshot = snapshot,
+            periodType = ReportPeriodType.WEEKLY,
+            vitals = emptyList(),
+            recovery = recovery,
+            labs = emptyList(),
+            stack = emptyList(),
+            ageYears = 33,
+            isMale = true,
+            heightCm = 182,
+            weightKg = 100.0,
+            fatPercent = null,
+            lbmKg = null,
+            holisticSnapshot = holistic
+        )
+
+        assertFalse("plainStatus should not duplicate status", json.contains("\"plainStatus\""))
+        assertFalse("supplementCategories should be omitted when holistic stackAdherence is present", json.contains("\"supplementCategories\""))
+        assertFalse("currentTargetKcal should not duplicate targetKcal", json.contains("\"currentTargetKcal\""))
+        val painOccurrences = Regex("\"bodyZone\"").findAll(json).count()
+        assertTrue("activePainZones should be capped at ${AiPayloadBuilder.MAX_PAIN_ZONES}, was $painOccurrences", painOccurrences <= AiPayloadBuilder.MAX_PAIN_ZONES)
+    }
 }

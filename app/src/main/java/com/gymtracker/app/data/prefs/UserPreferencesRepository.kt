@@ -136,12 +136,14 @@ data class UserPreferences(
     val targetCarbsG: Int = 250,
     val targetFiberG: Int = 30,
     val targetWeightKg: Double? = null,
-    val targetWeeklyWeightDeltaKg: Double = 0.0
+    val targetWeeklyWeightDeltaKg: Double = 0.0,
+    val nutritionCatalogSeededV1: Boolean = false,
+    val savedFoodsNormalizedV1: Boolean = false
 ) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
-        private val DEPRECATED_GEMINI_REGEX = Regex("^gemini-(1\\.|2\\.(0|5))", RegexOption.IGNORE_CASE)
+        private val DEPRECATED_GEMINI_REGEX = Regex("^gemini-(1\\.|2\\.(0|5)|4-argon)", RegexOption.IGNORE_CASE)
 
         fun isDeprecatedGeminiModel(model: String?): Boolean {
             val trimmed = model?.trim().orEmpty()
@@ -221,6 +223,8 @@ class UserPreferencesRepository @Inject constructor(
         val TARGET_FIBER_G = intPreferencesKey("nutrition_target_fiber_g")
         val TARGET_WEIGHT_KG = doublePreferencesKey("nutrition_target_weight_kg")
         val TARGET_WEEKLY_WEIGHT_DELTA_KG = doublePreferencesKey("nutrition_target_weekly_weight_delta_kg")
+        val NUTRITION_CATALOG_SEEDED_V1 = booleanPreferencesKey("nutrition_catalog_seeded_v1")
+        val SAVED_FOODS_NORMALIZED_V1 = booleanPreferencesKey("saved_foods_normalized_v1")
     }
 
     private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -333,7 +337,9 @@ class UserPreferencesRepository @Inject constructor(
             targetCarbsG = prefs[Keys.TARGET_CARBS_G] ?: 250,
             targetFiberG = prefs[Keys.TARGET_FIBER_G] ?: 30,
             targetWeightKg = prefs[Keys.TARGET_WEIGHT_KG],
-            targetWeeklyWeightDeltaKg = prefs[Keys.TARGET_WEEKLY_WEIGHT_DELTA_KG] ?: 0.0
+            targetWeeklyWeightDeltaKg = prefs[Keys.TARGET_WEEKLY_WEIGHT_DELTA_KG] ?: 0.0,
+            nutritionCatalogSeededV1 = prefs[Keys.NUTRITION_CATALOG_SEEDED_V1] ?: false,
+            savedFoodsNormalizedV1 = prefs[Keys.SAVED_FOODS_NORMALIZED_V1] ?: false
         )
     }
 
@@ -807,5 +813,13 @@ class UserPreferencesRepository @Inject constructor(
             }
             prefs[Keys.TARGET_WEEKLY_WEIGHT_DELTA_KG] = targetWeeklyWeightDeltaKg.coerceIn(-2.0, 2.0)
         }
+    }
+
+    suspend fun setNutritionCatalogSeededV1(done: Boolean = true) {
+        context.dataStore.edit { it[Keys.NUTRITION_CATALOG_SEEDED_V1] = done }
+    }
+
+    suspend fun setSavedFoodsNormalizedV1(done: Boolean = true) {
+        context.dataStore.edit { it[Keys.SAVED_FOODS_NORMALIZED_V1] = done }
     }
 }

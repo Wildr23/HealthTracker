@@ -229,14 +229,15 @@ class HealthSyncRepository @Inject constructor(
         }
 
         val now = Instant.now()
+        var effectiveStatus = outcome.status
         database.withTransaction {
             val mDao = database.metricsDao()
-            mDao.deleteHrSamples(workoutId)
-            mDao.deleteCalorieBuckets(workoutId)
             if (finalHr.isNotEmpty()) {
+                mDao.deleteHrSamples(workoutId)
                 mDao.insertHrSamples(finalHr.map { HrSampleEntity(workoutId, it.time, it.bpm) })
             }
             if (calSlices.isNotEmpty()) {
+                mDao.deleteCalorieBuckets(workoutId)
                 mDao.insertCalorieBuckets(
                     calSlices.map {
                         CalorieBucketEntity(
@@ -249,22 +250,28 @@ class HealthSyncRepository @Inject constructor(
                     }
                 )
             }
+            // Never downgrade a previously matched/HR-synced workout to NO_DATA/ERROR on an empty read
+            val preserveExistingStatus = (outcome.status == HcStatus.NO_DATA || outcome.status == HcStatus.ERROR) &&
+                (workout.hcStatus == HcStatus.MATCHED || workout.hcStatus == HcStatus.HR_ONLY)
+            if (preserveExistingStatus) {
+                effectiveStatus = workout.hcStatus
+            }
             workoutDao.updateWorkout(
                 workout.copy(
-                    hcStatus = outcome.status,
-                    hcSessionId = outcome.matchedCandidate?.id,
-                    hcSessionStart = outcome.matchedCandidate?.startTime,
-                    hcSessionEnd = outcome.matchedCandidate?.endTime,
-                    hcExerciseType = outcome.matchedCandidate?.exerciseTypeName,
+                    hcStatus = effectiveStatus,
+                    hcSessionId = outcome.matchedCandidate?.id ?: workout.hcSessionId,
+                    hcSessionStart = outcome.matchedCandidate?.startTime ?: workout.hcSessionStart,
+                    hcSessionEnd = outcome.matchedCandidate?.endTime ?: workout.hcSessionEnd,
+                    hcExerciseType = outcome.matchedCandidate?.exerciseTypeName ?: workout.hcExerciseType,
                     hcLastAttemptAt = now,
-                    updatedAt = now,
-                    syncState = SyncState.PENDING_UPLOAD
+                    updatedAt = if (preserveExistingStatus && finalHr.isEmpty() && calSlices.isEmpty()) workout.updatedAt else now,
+                    syncState = if (preserveExistingStatus && finalHr.isEmpty() && calSlices.isEmpty()) workout.syncState else SyncState.PENDING_UPLOAD
                 )
             )
         }
 
         metricsRecomputer.recompute(workoutId)
-        outcome.status
+        effectiveStatus
     }
 
     suspend fun syncPendingWorkouts() {

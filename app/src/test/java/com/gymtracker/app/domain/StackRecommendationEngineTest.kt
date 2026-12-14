@@ -128,4 +128,44 @@ class StackRecommendationEngineTest {
             }
         )
     }
+
+    @Test
+    fun `never recommends adding protein powder to stack and routes low dietary protein to Food tab`() {
+        // Even with high LBM and no nutrition data, never recommend adding protein powder to Stack
+        val noDataCards = StackRecommendationEngine.evaluate(
+            StackRecommendationInput(
+                weightKg = 102.0,
+                leanBodyMassKg = 84.0,
+                stack = emptyList(),
+                adherence14dPercent = 95,
+                hasScheduledStackItems = false,
+                hasNutritionData = false
+            )
+        )
+        assertFalse(
+            "Must never recommend adding protein powder to Stack",
+            noDataCards.any { it.id == "dose_protein_lbm" || it.targetTag == IngredientTag.PROTEIN }
+        )
+
+        // When dietary protein is low, phrase as hitting target in Food tab with FIX_ADHERENCE_FOOD_FIRST
+        val lowProtCards = StackRecommendationEngine.evaluate(
+            StackRecommendationInput(
+                weightKg = 92.0,
+                leanBodyMassKg = 76.0,
+                stack = emptyList(),
+                adherence14dPercent = 95,
+                hasScheduledStackItems = false,
+                dailyFoodProteinG = 100.0,
+                dailyTotalProteinG = 100.0,
+                targetProteinG = 180,
+                hasNutritionData = true
+            )
+        )
+        val protCard = lowProtCards.firstOrNull { it.id == "food_first_protein_gap" }
+        assertTrue("Expected food_first_protein_gap card", protCard != null)
+        assertTrue(protCard!!.category == StackRecommendationCategory.FIX_ADHERENCE_FOOD_FIRST)
+        assertTrue(protCard.targetTag == null)
+        assertTrue(protCard.summaryEn.contains("Food tab", ignoreCase = true))
+        assertTrue(protCard.summaryUk.contains("Їжа", ignoreCase = true))
+    }
 }

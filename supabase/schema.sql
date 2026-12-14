@@ -562,6 +562,65 @@ create table if not exists public.allergy_records (
 create index if not exists idx_allergy_records_user_id
   on public.allergy_records (user_id);
 
+-- 7f. v2.1.0 Nutrition Tables (saved_foods, food_logs)
+create table if not exists public.saved_foods (
+  remote_id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null,
+  name_uk text not null default '',
+  name_en text not null default '',
+  default_grams double precision not null default 100.0,
+  kcal_per_100g double precision not null default 0.0,
+  protein_per_100g double precision not null default 0.0,
+  fat_per_100g double precision not null default 0.0,
+  carbs_per_100g double precision not null default 0.0,
+  fiber_per_100g double precision not null default 0.0,
+  caffeine_mg int not null default 0,
+  use_count int not null default 1,
+  last_used_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  deleted_at timestamptz
+);
+
+create index if not exists idx_saved_foods_user_id
+  on public.saved_foods (user_id);
+
+create table if not exists public.food_logs (
+  remote_id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  logical_date date not null,
+  logged_at timestamptz not null default now(),
+  meal_type text not null default 'SNACK',
+  name text not null,
+  name_uk text not null default '',
+  name_en text not null default '',
+  grams double precision not null default 100.0,
+  kcal double precision not null default 0.0,
+  protein_g double precision not null default 0.0,
+  fat_g double precision not null default 0.0,
+  carbs_g double precision not null default 0.0,
+  fiber_g double precision not null default 0.0,
+  caffeine_mg int not null default 0,
+  source text not null default 'MANUAL',
+  saved_food_remote_id uuid references public.saved_foods(remote_id) on delete set null,
+  updated_at timestamptz not null default now(),
+  deleted_at timestamptz
+);
+
+create index if not exists idx_food_logs_user_date
+  on public.food_logs (user_id, logical_date desc);
+
+-- 7g. Sprint 2 (Room v8) Additive Columns (idempotent for existing DBs)
+alter table public.saved_foods add column if not exists name_uk text not null default '';
+alter table public.saved_foods add column if not exists name_en text not null default '';
+alter table public.saved_foods add column if not exists caffeine_mg int not null default 0;
+alter table public.food_logs add column if not exists name_uk text not null default '';
+alter table public.food_logs add column if not exists name_en text not null default '';
+alter table public.food_logs add column if not exists caffeine_mg int not null default 0;
+alter table public.supplement_schedules add column if not exists only_on_workout_days boolean not null default false;
+alter table public.supplement_items add column if not exists created_at timestamptz not null default now();
+alter table public.health_events add column if not exists medical_case_remote_id uuid;
+
 -- 8. Row-Level Security & Least-Privilege Grants
 grant usage on schema public to authenticated;
 revoke all on all tables in schema public from anon;
@@ -577,7 +636,8 @@ begin
     'body_weights','scale_readings','watch_activities','user_preferences_sync',
     'supplement_items','supplement_schedules','supplement_logs','lab_reports','lab_markers',
     'daily_vitals','health_events','body_pain_logs','periodic_reports',
-    'medical_cases','doctor_visits','medical_prescriptions','allergy_records'
+    'medical_cases','doctor_visits','medical_prescriptions','allergy_records',
+    'saved_foods','food_logs'
   ]
   loop
     execute format('alter table public.%I enable row level security;', tbl);

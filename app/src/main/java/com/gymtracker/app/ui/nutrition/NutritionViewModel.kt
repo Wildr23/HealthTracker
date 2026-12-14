@@ -5,18 +5,30 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gymtracker.app.data.ai.FoodAiParser
+import com.gymtracker.app.data.ai.FoodParseStage
 import com.gymtracker.app.data.ai.ParsedFoodItem
+import com.gymtracker.app.data.db.DailyVitalsEntity
 import com.gymtracker.app.data.db.FoodLogEntity
 import com.gymtracker.app.data.db.FoodLogSource
 import com.gymtracker.app.data.db.MealType
+import com.gymtracker.app.data.db.NutritionCatalogSeeder
 import com.gymtracker.app.data.db.SavedFoodEntity
 import com.gymtracker.app.data.db.WorkoutDao
+import com.gymtracker.app.data.db.WorkoutFull
+import com.gymtracker.app.data.health.CachedDailyActivity
+import com.gymtracker.app.data.health.WatchActivityRepository
 import com.gymtracker.app.data.prefs.NutritionGoalMode
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.DailyNutritionSummary
 import com.gymtracker.app.data.repo.NutritionRepository
+import com.gymtracker.app.data.repo.VitalsRepository
+import com.gymtracker.app.data.scale.ScaleReadingSnapshot
+import com.gymtracker.app.data.scale.ScaleReadingsRepository
 import com.gymtracker.app.domain.AdaptiveEnergyRecommendation
+import com.gymtracker.app.domain.DailyEnergyBalance
+import com.gymtracker.app.domain.DailyEnergyBalanceCalculator
+import com.gymtracker.app.domain.DayClockFlow
 import com.gymtracker.app.domain.MealRecommendationEngine
 import com.gymtracker.app.domain.MealRecommendationInput
 import com.gymtracker.app.domain.MealRecommendationPlan
@@ -24,7 +36,9 @@ import com.gymtracker.app.domain.MealSuggestion
 import com.gymtracker.app.domain.StackDayClock
 import com.gymtracker.app.domain.StackProteinContribution
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -32,6 +46,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -58,23 +73,47 @@ data class NutritionDraftItem(
     val fatG: Double,
     val carbsG: Double,
     val fiberG: Double = 0.0,
+    val caffeineMg: Int = 0,
+    val nameUk: String = "",
+    val nameEn: String = "",
     val mealType: MealType = MealType.SNACK,
     val source: FoodLogSource = FoodLogSource.AI_TEXT,
-    val matchedSavedFoodId: Long? = null
+    val matchedSavedFoodId: Long? = null,
+    val baseGrams: Double = grams.coerceAtLeast(1.0),
+    val baseKcal: Double = kcal,
+    val baseProteinG: Double = proteinG,
+    val baseFatG: Double = fatG,
+    val baseCarbsG: Double = carbsG,
+    val baseFiberG: Double = fiberG,
+    val baseCaffeineMg: Int = caffeineMg
 ) {
+    fun localizedName(isUk: Boolean): String =
+        if (isUk) nameUk.ifBlank { name } else nameEn.ifBlank { name }
+
     fun scaledToGrams(newGrams: Double): NutritionDraftItem {
         val safeNew = newGrams.coerceAtLeast(1.0)
-        val safeOld = grams.coerceAtLeast(1.0)
-        val ratio = safeNew / safeOld
+        val safeBase = baseGrams.coerceAtLeast(1.0)
+        val ratio = safeNew / safeBase
         return copy(
             grams = round1(safeNew),
-            kcal = round1(kcal * ratio),
-            proteinG = round1(proteinG * ratio),
-            fatG = round1(fatG * ratio),
-            carbsG = round1(carbsG * ratio),
-            fiberG = round1(fiberG * ratio)
+            kcal = round1(baseKcal * ratio),
+            proteinG = round1(baseProteinG * ratio),
+            fatG = round1(baseFatG * ratio),
+            carbsG = round1(baseCarbsG * ratio),
+            fiberG = round1(baseFiberG * ratio),
+            caffeineMg = (baseCaffeineMg * ratio).roundToInt().coerceAtLeast(0)
         )
     }
+
+    fun reanchored(): NutritionDraftItem = copy(
+        baseGrams = grams.coerceAtLeast(1.0),
+        baseKcal = kcal,
+        baseProteinG = proteinG,
+        baseFatG = fatG,
+        baseCarbsG = carbsG,
+        baseFiberG = fiberG,
+        baseCaffeineMg = caffeineMg
+    )
 
     fun toParsedFoodItem(): ParsedFoodItem = ParsedFoodItem(
         name = name.trim(),
@@ -84,6 +123,9 @@ data class NutritionDraftItem(
         fatG = fatG.coerceAtLeast(0.0),
         carbsG = carbsG.coerceAtLeast(0.0),
         fiberG = fiberG.coerceAtLeast(0.0),
+        caffeineMg = caffeineMg.coerceAtLeast(0),
+        nameUk = nameUk.trim().ifBlank { name.trim() },
+        nameEn = nameEn.trim().ifBlank { name.trim() },
         mealType = mealType,
         source = source,
         matchedSavedFoodId = matchedSavedFoodId
@@ -99,6 +141,9 @@ data class NutritionDraftItem(
                 fatG = item.fatG,
                 carbsG = item.carbsG,
                 fiberG = item.fiberG,
+                caffeineMg = item.caffeineMg.coerceAtLeast(0),
+                nameUk = item.nameUk.ifBlank { item.name },
+                nameEn = item.nameEn.ifBlank { item.name },
                 mealType = item.mealType ?: fallbackMealType,
                 source = item.source,
                 matchedSavedFoodId = item.matchedSavedFoodId
@@ -128,6 +173,7 @@ data class NutritionUiState(
     val quickInputText: String = "",
     val selectedMealType: MealType = NutritionViewModel.defaultMealTypeForTime(LocalTime.now()),
     val isParsingText: Boolean = false,
+    val parseStage: FoodParseStage? = null,
     val isScanningPhoto: Boolean = false,
     val parseErrorKind: NutritionErrorKind? = null,
     val parseErrorDetail: String? = null,
@@ -135,9 +181,12 @@ data class NutritionUiState(
     val previewUsedOfflineFallback: Boolean = false,
     val previewModelUsed: String? = null,
     val showPreviewSheet: Boolean = false,
+    val canRestoreLastDraft: Boolean = false,
+    val lastDismissedDraftCount: Int = 0,
     val adaptiveEnergy: AdaptiveEnergyRecommendation? = null,
     val isLoadingAdaptiveEnergy: Boolean = false,
     val isTrainingDay: Boolean = false,
+    val energyBalance: DailyEnergyBalance? = null,
     val mealRecommendationPlan: MealRecommendationPlan? = null,
     val aiMealIdeas: List<MealSuggestion> = emptyList(),
     val isLoadingAiMealIdeas: Boolean = false,
@@ -146,7 +195,7 @@ data class NutritionUiState(
 
 sealed interface NutritionSnackbarEvent {
     data class LoggedItems(val count: Int) : NutritionSnackbarEvent
-    data object DeletedLog : NutritionSnackbarEvent
+    data class DeletedLog(val logId: Long) : NutritionSnackbarEvent
     data class AppliedRecommendedKcal(val kcal: Int) : NutritionSnackbarEvent
     data object GoalsSaved : NutritionSnackbarEvent
 }
@@ -155,10 +204,15 @@ sealed interface NutritionSnackbarEvent {
 @HiltViewModel
 class NutritionViewModel @Inject constructor(
     private val nutritionRepository: NutritionRepository,
+    private val catalogSeeder: NutritionCatalogSeeder,
     private val foodAiParser: FoodAiParser,
     private val prefsRepo: UserPreferencesRepository,
     private val photoEncoder: FoodPhotoEncoder,
-    private val workoutDao: WorkoutDao
+    private val workoutDao: WorkoutDao,
+    private val vitalsRepository: VitalsRepository,
+    private val watchActivityRepository: WatchActivityRepository,
+    private val scaleReadingsRepository: ScaleReadingsRepository,
+    private val dayClockFlow: DayClockFlow
 ) : ViewModel() {
 
     private val clockTick = MutableStateFlow(0L)
@@ -166,13 +220,12 @@ class NutritionViewModel @Inject constructor(
     private val inputStateFlow = MutableStateFlow(InputState())
     private val adaptiveStateFlow = MutableStateFlow(AdaptiveState())
     private val aiIdeasStateFlow = MutableStateFlow(AiMealIdeasState())
+    private var activeParseJob: Job? = null
 
     private val _events = MutableSharedFlow<NutritionSnackbarEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
 
-    private val dateTriggerFlow = combine(clockTick, selectedDayOffsetFlow) { _, rawOffset ->
-        val zone = ZoneId.systemDefault()
-        val logicalToday = StackDayClock.logicalToday(zoneId = zone)
+    private val dateTriggerFlow = combine(dayClockFlow.logicalToday, clockTick, selectedDayOffsetFlow) { logicalToday, _, rawOffset ->
         val clamped = rawOffset.coerceIn(MIN_DAY_OFFSET, 0)
         val selectedDate = logicalToday.plusDays(clamped.toLong())
         DateSelection(logicalToday, selectedDate, clamped)
@@ -198,23 +251,31 @@ class NutritionViewModel @Inject constructor(
         activeOnDate || completedOnDate
     }
 
-    private val auxStateFlow = combine(
-        inputStateFlow,
-        adaptiveStateFlow,
-        aiIdeasStateFlow,
-        trainingDayFlow
-    ) { input, adaptive, aiIdeas, isTrainingDay ->
-        AuxBundle(input, adaptive, aiIdeas, isTrainingDay)
+    private val energySourcesFlow = combine(
+        watchActivityRepository.dailyHistory,
+        vitalsRepository.observeVitals(30),
+        scaleReadingsRepository.readingsByDate,
+        workoutDao.observeCompletedWorkoutsFull()
+    ) { dailyWatch, vitals30d, scaleReadings, completedWorkouts ->
+        EnergySources(dailyWatch, vitals30d, scaleReadings, completedWorkouts)
     }
 
-    val uiState: StateFlow<NutritionUiState> = combine(
+    private val auxStateFlow = combine(
+        adaptiveStateFlow,
+        aiIdeasStateFlow,
+        trainingDayFlow,
+        energySourcesFlow
+    ) { adaptive, aiIdeas, isTrainingDay, energySources ->
+        AuxBundle(adaptive, aiIdeas, isTrainingDay, energySources)
+    }
+
+    private val domainStateFlow = combine(
         dateTriggerFlow,
         dailySummaryFlow,
         nutritionRepository.observeSavedFoods(),
         prefsRepo.preferences,
         auxStateFlow
     ) { dateSel, summary, savedFoods, prefs, aux ->
-        val input = aux.input
         val adaptive = aux.adaptive
         val aiIdeas = aux.aiIdeas
         val isTrainingDay = aux.isTrainingDay
@@ -242,6 +303,29 @@ class NutritionViewModel @Inject constructor(
             )
         )
 
+        val zone = ZoneId.systemDefault()
+        val selectedDate = dateSel.selectedDate
+        val bmrKcal = DailyEnergyBalanceCalculator.resolveBmrKcalForDate(
+            date = selectedDate,
+            scaleReadingsByDate = aux.energySources.scaleReadings,
+            prefs = prefs
+        )
+        val watchActiveKcal = aux.energySources.dailyWatch
+            .firstOrNull { it.dateIso == selectedDate.toString() }
+            ?.activeKcal?.takeIf { it > 0.0 }
+            ?: aux.energySources.vitals30d
+                .firstOrNull { it.date == selectedDate && it.deletedAt == null }
+                ?.activeKcal?.takeIf { it > 0.0 }
+        val gymDelta = DailyEnergyBalanceCalculator
+            .smartGymDeltaByDate(aux.energySources.completedWorkouts, zone)[selectedDate] ?: 0.0
+        val energyBalance = DailyEnergyBalanceCalculator.calculate(
+            date = selectedDate,
+            bmrKcal = bmrKcal,
+            watchActiveKcal = watchActiveKcal,
+            smartGymDeltaKcal = gymDelta,
+            intakeKcal = summary.totalKcal
+        )
+
         NutritionUiState(
             logicalToday = dateSel.logicalToday,
             selectedDate = dateSel.selectedDate,
@@ -259,9 +343,26 @@ class NutritionViewModel @Inject constructor(
             targetWeightKg = prefs.targetWeightKg,
             targetWeeklyWeightDeltaKg = prefs.targetWeeklyWeightDeltaKg,
             hasGeminiKey = !prefs.geminiApiKey.isNullOrBlank(),
+            adaptiveEnergy = adaptive.recommendation,
+            isLoadingAdaptiveEnergy = adaptive.isLoading,
+            isTrainingDay = isTrainingDay,
+            energyBalance = energyBalance,
+            mealRecommendationPlan = mealPlan,
+            aiMealIdeas = aiIdeas.ideas,
+            isLoadingAiMealIdeas = aiIdeas.isLoading,
+            aiMealIdeasError = aiIdeas.error
+        )
+    }.flowOn(Dispatchers.Default)
+
+    val uiState: StateFlow<NutritionUiState> = combine(
+        domainStateFlow,
+        inputStateFlow
+    ) { domain, input ->
+        domain.copy(
             quickInputText = input.quickInputText,
             selectedMealType = input.selectedMealType,
             isParsingText = input.isParsingText,
+            parseStage = input.parseStage,
             isScanningPhoto = input.isScanningPhoto,
             parseErrorKind = input.parseErrorKind,
             parseErrorDetail = input.parseErrorDetail,
@@ -269,21 +370,21 @@ class NutritionViewModel @Inject constructor(
             previewUsedOfflineFallback = input.previewUsedOfflineFallback,
             previewModelUsed = input.previewModelUsed,
             showPreviewSheet = input.showPreviewSheet,
-            adaptiveEnergy = adaptive.recommendation,
-            isLoadingAdaptiveEnergy = adaptive.isLoading,
-            isTrainingDay = isTrainingDay,
-            mealRecommendationPlan = mealPlan,
-            aiMealIdeas = aiIdeas.ideas,
-            isLoadingAiMealIdeas = aiIdeas.isLoading,
-            aiMealIdeasError = aiIdeas.error
+            canRestoreLastDraft = !input.showPreviewSheet && input.lastDismissedDrafts.isNotEmpty(),
+            lastDismissedDraftCount = input.lastDismissedDrafts.size
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NutritionUiState())
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { catalogSeeder.seedIfNeeded() }
+                .onFailure { err -> Log.w(TAG, "catalogSeeder.seedIfNeeded failed: ${err.message}", err) }
+        }
         refreshNow()
     }
 
     fun refreshNow() {
+        dayClockFlow.refresh()
         clockTick.value++
         refreshAdaptiveEnergy()
     }
@@ -311,21 +412,43 @@ class NutritionViewModel @Inject constructor(
         inputStateFlow.update { it.copy(parseErrorKind = null, parseErrorDetail = null) }
     }
 
+    fun cancelFoodParsing() {
+        activeParseJob?.cancel()
+        activeParseJob = null
+        inputStateFlow.update {
+            it.copy(
+                isParsingText = false,
+                isScanningPhoto = false,
+                parseStage = null
+            )
+        }
+    }
+
     fun calculateFromText() {
         val cur = inputStateFlow.value
         val trimmed = cur.quickInputText.trim()
         if (trimmed.isBlank() || cur.isParsingText || cur.isScanningPhoto) return
 
-        viewModelScope.launch {
+        activeParseJob?.cancel()
+        activeParseJob = viewModelScope.launch {
             inputStateFlow.update {
-                it.copy(isParsingText = true, parseErrorKind = null, parseErrorDetail = null)
+                it.copy(
+                    isParsingText = true,
+                    parseStage = FoodParseStage.CHECKING_CATALOG,
+                    parseErrorKind = null,
+                    parseErrorDetail = null
+                )
             }
             val result = runCatching {
                 foodAiParser.parseText(
                     input = trimmed,
-                    defaultMealType = cur.selectedMealType
+                    defaultMealType = cur.selectedMealType,
+                    onStageChanged = { stage ->
+                        inputStateFlow.update { it.copy(parseStage = stage) }
+                    }
                 )
             }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
                 Log.w(TAG, "calculateFromText threw: ${err.message}", err)
             }.getOrNull()
 
@@ -340,6 +463,7 @@ class NutritionViewModel @Inject constructor(
                 inputStateFlow.update {
                     it.copy(
                         isParsingText = false,
+                        parseStage = null,
                         parseErrorKind = kind,
                         parseErrorDetail = conciseDetail(warn)
                     )
@@ -353,10 +477,14 @@ class NutritionViewModel @Inject constructor(
             inputStateFlow.update {
                 it.copy(
                     isParsingText = false,
+                    parseStage = null,
                     previewDrafts = drafts,
                     previewUsedOfflineFallback = result.usedOfflineFallback,
                     previewModelUsed = result.modelUsed,
                     showPreviewSheet = true,
+                    lastDismissedDrafts = drafts,
+                    lastDismissedUsedOfflineFallback = result.usedOfflineFallback,
+                    lastDismissedModelUsed = result.modelUsed,
                     parseErrorKind = null,
                     parseErrorDetail = null
                 )
@@ -368,9 +496,10 @@ class NutritionViewModel @Inject constructor(
         val cur = inputStateFlow.value
         if (cur.isScanningPhoto || cur.isParsingText) return
 
-        viewModelScope.launch {
+        activeParseJob?.cancel()
+        activeParseJob = viewModelScope.launch {
             inputStateFlow.update {
-                it.copy(isScanningPhoto = true, parseErrorKind = null, parseErrorDetail = null)
+                it.copy(isScanningPhoto = true, parseStage = FoodParseStage.CALCULATING_AI, parseErrorKind = null, parseErrorDetail = null)
             }
             Log.d(TAG, "scanFoodPhoto started uri=$uri")
             val encoded = photoEncoder.encodeUriToJpeg(uri)
@@ -379,6 +508,7 @@ class NutritionViewModel @Inject constructor(
                 inputStateFlow.update {
                     it.copy(
                         isScanningPhoto = false,
+                        parseStage = null,
                         parseErrorKind = NutritionErrorKind.IMAGE_READ_FAILED,
                         parseErrorDetail = conciseDetail(encoded.reason)
                     )
@@ -397,6 +527,7 @@ class NutritionViewModel @Inject constructor(
                     defaultMealType = cur.selectedMealType
                 )
             }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
                 Log.w(TAG, "scanFoodPhoto parseVision threw: ${err.message}", err)
             }.getOrNull()
 
@@ -411,6 +542,7 @@ class NutritionViewModel @Inject constructor(
                 inputStateFlow.update {
                     it.copy(
                         isScanningPhoto = false,
+                        parseStage = null,
                         parseErrorKind = kind,
                         parseErrorDetail = conciseDetail(warn)
                     )
@@ -425,10 +557,14 @@ class NutritionViewModel @Inject constructor(
             inputStateFlow.update {
                 it.copy(
                     isScanningPhoto = false,
+                    parseStage = null,
                     previewDrafts = drafts,
                     previewUsedOfflineFallback = result.usedOfflineFallback,
                     previewModelUsed = result.modelUsed,
                     showPreviewSheet = true,
+                    lastDismissedDrafts = drafts,
+                    lastDismissedUsedOfflineFallback = result.usedOfflineFallback,
+                    lastDismissedModelUsed = result.modelUsed,
                     parseErrorKind = null,
                     parseErrorDetail = null
                 )
@@ -474,9 +610,24 @@ class NutritionViewModel @Inject constructor(
         inputStateFlow.update {
             it.copy(
                 showPreviewSheet = false,
+                lastDismissedDrafts = it.previewDrafts.ifEmpty { it.lastDismissedDrafts },
+                lastDismissedUsedOfflineFallback = if (it.previewDrafts.isNotEmpty()) it.previewUsedOfflineFallback else it.lastDismissedUsedOfflineFallback,
+                lastDismissedModelUsed = if (it.previewDrafts.isNotEmpty()) it.previewModelUsed else it.lastDismissedModelUsed,
                 previewDrafts = emptyList(),
                 previewUsedOfflineFallback = false,
                 previewModelUsed = null
+            )
+        }
+    }
+
+    fun restoreLastAiDraft() {
+        inputStateFlow.update { st ->
+            if (st.lastDismissedDrafts.isEmpty()) return@update st
+            st.copy(
+                previewDrafts = st.lastDismissedDrafts,
+                previewUsedOfflineFallback = st.lastDismissedUsedOfflineFallback,
+                previewModelUsed = st.lastDismissedModelUsed,
+                showPreviewSheet = true
             )
         }
     }
@@ -503,7 +654,10 @@ class NutritionViewModel @Inject constructor(
                     showPreviewSheet = false,
                     previewDrafts = emptyList(),
                     previewUsedOfflineFallback = false,
-                    previewModelUsed = null
+                    previewModelUsed = null,
+                    lastDismissedDrafts = emptyList(),
+                    lastDismissedUsedOfflineFallback = false,
+                    lastDismissedModelUsed = null
                 )
             }
             if (inserted.isNotEmpty()) {
@@ -534,6 +688,12 @@ class NutritionViewModel @Inject constructor(
         }
     }
 
+    fun updateSavedFood(entity: SavedFoodEntity) {
+        viewModelScope.launch {
+            nutritionRepository.updateSavedFood(entity)
+        }
+    }
+
     fun deleteSavedFood(savedFoodId: Long) {
         viewModelScope.launch {
             nutritionRepository.deleteSavedFood(savedFoodId)
@@ -549,11 +709,14 @@ class NutritionViewModel @Inject constructor(
         carbsG: Double,
         fiberG: Double,
         mealType: MealType,
-        upsertToCatalog: Boolean = true
+        upsertToCatalog: Boolean = true,
+        caffeineMg: Int = 0,
+        loggedAtOverride: Instant? = null,
+        logicalDateOverride: LocalDate? = null
     ) {
         val trimmed = name.trim()
         if (trimmed.isBlank()) return
-        val targetDate = uiState.value.selectedDate
+        val targetDate = logicalDateOverride ?: uiState.value.selectedDate
         viewModelScope.launch {
             val inserted = nutritionRepository.logFoodItems(
                 items = listOf(
@@ -565,13 +728,16 @@ class NutritionViewModel @Inject constructor(
                         fatG = fatG.coerceAtLeast(0.0),
                         carbsG = carbsG.coerceAtLeast(0.0),
                         fiberG = fiberG.coerceAtLeast(0.0),
+                        caffeineMg = caffeineMg.coerceAtLeast(0),
+                        nameUk = trimmed,
+                        nameEn = trimmed,
                         mealType = mealType,
                         source = FoodLogSource.MANUAL
                     )
                 ),
                 logicalDate = targetDate,
                 defaultMealType = mealType,
-                loggedAt = resolvedLoggedAt(targetDate),
+                loggedAt = loggedAtOverride ?: resolvedLoggedAt(targetDate),
                 upsertToCatalog = upsertToCatalog
             )
             if (inserted.isNotEmpty()) {
@@ -591,7 +757,14 @@ class NutritionViewModel @Inject constructor(
     fun deleteFoodLog(id: Long) {
         viewModelScope.launch {
             nutritionRepository.deleteFoodLog(id)
-            _events.tryEmit(NutritionSnackbarEvent.DeletedLog)
+            _events.tryEmit(NutritionSnackbarEvent.DeletedLog(id))
+            refreshAdaptiveEnergy()
+        }
+    }
+
+    fun restoreFoodLog(id: Long) {
+        viewModelScope.launch {
+            nutritionRepository.restoreFoodLog(id)
             refreshAdaptiveEnergy()
         }
     }
@@ -772,13 +945,17 @@ class NutritionViewModel @Inject constructor(
         val quickInputText: String = "",
         val selectedMealType: MealType = NutritionViewModel.defaultMealTypeForTime(LocalTime.now()),
         val isParsingText: Boolean = false,
+        val parseStage: FoodParseStage? = null,
         val isScanningPhoto: Boolean = false,
         val parseErrorKind: NutritionErrorKind? = null,
         val parseErrorDetail: String? = null,
         val previewDrafts: List<NutritionDraftItem> = emptyList(),
         val previewUsedOfflineFallback: Boolean = false,
         val previewModelUsed: String? = null,
-        val showPreviewSheet: Boolean = false
+        val showPreviewSheet: Boolean = false,
+        val lastDismissedDrafts: List<NutritionDraftItem> = emptyList(),
+        val lastDismissedUsedOfflineFallback: Boolean = false,
+        val lastDismissedModelUsed: String? = null
     )
 
     private data class AdaptiveState(
@@ -792,11 +969,18 @@ class NutritionViewModel @Inject constructor(
         val error: String? = null
     )
 
+    private data class EnergySources(
+        val dailyWatch: List<CachedDailyActivity>,
+        val vitals30d: List<DailyVitalsEntity>,
+        val scaleReadings: Map<LocalDate, ScaleReadingSnapshot>,
+        val completedWorkouts: List<WorkoutFull>
+    )
+
     private data class AuxBundle(
-        val input: InputState,
         val adaptive: AdaptiveState,
         val aiIdeas: AiMealIdeasState,
-        val isTrainingDay: Boolean
+        val isTrainingDay: Boolean,
+        val energySources: EnergySources
     )
 
     companion object {
@@ -837,7 +1021,8 @@ class NutritionViewModel @Inject constructor(
                 proteinG = round1(food.proteinPer100g * factor),
                 fatG = round1(food.fatPer100g * factor),
                 carbsG = round1(food.carbsPer100g * factor),
-                fiberG = round1(food.fiberPer100g * factor)
+                fiberG = round1(food.fiberPer100g * factor),
+                caffeineMg = (food.caffeineMg * factor).roundToInt().coerceAtLeast(0)
             )
         }
 
@@ -849,6 +1034,7 @@ class NutritionViewModel @Inject constructor(
             foodFatG = 0.0,
             foodCarbsG = 0.0,
             foodFiberG = 0.0,
+            foodCaffeineMg = 0,
             stackProteinContribution = StackProteinContribution(),
             totalKcal = 0.0,
             totalProteinG = 0.0,
@@ -867,5 +1053,6 @@ data class ScaledSavedFoodPreview(
     val proteinG: Double,
     val fatG: Double,
     val carbsG: Double,
-    val fiberG: Double
+    val fiberG: Double,
+    val caffeineMg: Int = 0
 )

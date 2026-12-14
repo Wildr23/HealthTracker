@@ -56,23 +56,23 @@ object BodyMetricSeries {
         heightCm: Int,
         today: LocalDate = LocalDate.now()
     ): BodyMetricSeriesResult {
-        val validBwByDate = bodyWeights
-            .filter { !it.flaggedOutlier && it.deletedAt == null }
+        val validBwByDate = CanonicalBodyWeightResolver.validBodyWeights(bodyWeights)
             .sortedBy { it.updatedAt }
             .associateBy { it.date }
+        val validScaleByDate = CanonicalBodyWeightResolver.validScaleReadings(bodyWeights, scaleReadingsByDate)
 
         val cutoffDate = range.days?.let { today.minusDays(it) }
         val heightM = (heightCm.coerceIn(100, 240)) / 100.0
 
-        val allDates = (validBwByDate.keys + scaleReadingsByDate.keys)
+        val allDates = (validBwByDate.keys + validScaleByDate.keys)
             .distinct()
             .filter { d -> cutoffDate == null || !d.isBefore(cutoffDate) }
             .sorted()
 
         val points = allDates.mapNotNull { d ->
             val bw = validBwByDate[d]
-            val scale = scaleReadingsByDate[d]
-            val weightOnDay = scale?.weightKg ?: bw?.kg
+            val scale = validScaleByDate[d]
+            val weightOnDay = bw?.kg ?: scale?.weightKg
             val value = when (metric) {
                 BodyCompositionMetric.WEIGHT_KG -> weightOnDay
                 BodyCompositionMetric.BMI -> scale?.bmi ?: bw?.kg?.let { w -> round1(w / (heightM * heightM)) }

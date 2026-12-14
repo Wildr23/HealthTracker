@@ -110,7 +110,10 @@ class SmartCheckupEngineTest {
                         labRefMax = 41.0,
                         athleteOptMin = 10.0,
                         athleteOptMax = 30.0
-                    )
+                    ),
+                    LabMarkerEntity(labReportId = 2L, markerCode = "SHBG", markerName = "SHBG", value = 35.0, unit = "nmol/L"),
+                    LabMarkerEntity(labReportId = 2L, markerCode = "LH", markerName = "LH", value = 4.5, unit = "mIU/mL"),
+                    LabMarkerEntity(labReportId = 2L, markerCode = "FSH", markerName = "FSH", value = 4.2, unit = "mIU/mL")
                 )
             )
         )

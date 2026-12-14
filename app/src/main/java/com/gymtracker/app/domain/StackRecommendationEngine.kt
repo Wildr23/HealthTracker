@@ -69,11 +69,6 @@ object StackRecommendationEngine {
         val cards = mutableListOf<StackRecommendationCard>()
         val existingTags = input.stack.map { SupplementInteractionEngine.classify(it.item) }.toSet()
 
-        val foodProteinMeetsTarget = input.hasNutritionData &&
-            input.dailyFoodProteinG != null &&
-            input.targetProteinG > 0 &&
-            input.dailyFoodProteinG >= input.targetProteinG * 0.90
-
         val lowAdherence = input.hasScheduledStackItems && input.adherence14dPercent < 70
 
         // 1. Adherence-First Guard: suggest consistency before adding new supplements
@@ -109,8 +104,9 @@ object StackRecommendationEngine {
         )
 
         for (advice in baseAdvices) {
-            // Food-first guard: do NOT recommend adding protein powder if whole-food protein already hits target
-            if (advice.id == "dose_protein_lbm" && foodProteinMeetsTarget) {
+            // Nutrition-first policy: protein is a macronutrient tracked in the Food tab,
+            // never recommended as a mandatory Stack supplement addition.
+            if (advice.id == "dose_protein_lbm") {
                 continue
             }
 
@@ -217,26 +213,21 @@ object StackRecommendationEngine {
         if (input.hasNutritionData &&
             input.dailyTotalProteinG != null &&
             input.targetProteinG > 0 &&
-            input.dailyTotalProteinG < input.targetProteinG * 0.70 &&
-            cards.none { it.targetTag == IngredientTag.PROTEIN }
+            input.dailyTotalProteinG < input.targetProteinG * 0.70
         ) {
             val curP = input.dailyTotalProteinG.roundToInt()
             val gapP = (input.targetProteinG - curP).coerceAtLeast(0)
             cards += StackRecommendationCard(
                 id = "food_first_protein_gap",
-                category = if (IngredientTag.PROTEIN in existingTags) {
-                    StackRecommendationCategory.FIX_ADHERENCE_FOOD_FIRST
-                } else {
-                    StackRecommendationCategory.ADD_CONSIDER
-                },
+                category = StackRecommendationCategory.FIX_ADHERENCE_FOOD_FIRST,
                 priority = AdvicePriority.INFO,
-                targetTag = IngredientTag.PROTEIN,
+                targetTag = null,
                 titleUk = "Недобір білка: $curP / ${input.targetProteinG} г (−$gapP г)",
                 titleEn = "Protein gap: $curP / ${input.targetProteinG} g (−$gapP g)",
-                summaryUk = "Спочатку додай білковий прийом їжі (філе, риба, кисломолочний сир). Якщо не встигаєш добирати їжею, порція протеїну допоможе закрити залишок.",
-                summaryEn = "Aim to close the gap with whole protein foods first (poultry, fish, cottage cheese); a protein shake can serve as a convenient backup.",
-                evidenceUk = "Загальний білок (їжа + стек): $curP г при цілі ${input.targetProteinG} г.",
-                evidenceEn = "Total protein (food + stack): $curP g vs ${input.targetProteinG} g target."
+                summaryUk = "Добери добову норму білка у вкладці «Їжа» через білкові продукти (філе, риба, яйця, кисломолочний сир) або протеїновий коктейль як їжу.",
+                summaryEn = "Hit your daily protein target in the Food tab via whole protein foods (poultry, fish, eggs, cottage cheese) or log a protein shake as food.",
+                evidenceUk = "Загальний білок сьогодні: $curP г при цілі ${input.targetProteinG} г.",
+                evidenceEn = "Total protein today: $curP g vs ${input.targetProteinG} g target."
             )
         }
 

@@ -46,13 +46,15 @@ class StackProteinDeduplicationTest {
         val prefs = UserPreferencesRepository(context)
         val scaleRepo = ScaleReadingsRepository(context, db.bodyWeightDao(), FakeHealthDataSource())
         nutritionRepo = NutritionRepository(
+            context = context,
             database = db,
             foodLogDao = db.foodLogDao(),
             savedFoodDao = db.savedFoodDao(),
             supplementDao = db.supplementDao(),
             bodyWeightDao = db.bodyWeightDao(),
             scaleReadingsRepository = scaleRepo,
-            prefsRepo = prefs
+            prefsRepo = prefs,
+            dayClockFlow = DayClockFlow()
         )
     }
 

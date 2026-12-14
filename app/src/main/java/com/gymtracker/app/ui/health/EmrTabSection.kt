@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -90,6 +91,8 @@ import com.gymtracker.app.data.db.AllergyRecordEntity
 import com.gymtracker.app.data.db.AllergyType
 import com.gymtracker.app.data.db.DoctorVisitEntity
 import com.gymtracker.app.data.db.MealRelation
+import androidx.compose.material.icons.filled.Edit
+import com.gymtracker.app.data.db.MedicalCaseEntity
 import com.gymtracker.app.data.db.MedicalCaseStatus
 import com.gymtracker.app.data.db.MedicalPrescriptionEntity
 import com.gymtracker.app.data.db.SupplementUnit
@@ -181,6 +184,7 @@ fun EmrMedicalCardContent(
     onSaveVisit: (DoctorVisitEntity, List<MedicalPrescriptionEntity>, String?) -> Unit,
     onDeleteVisit: (Long) -> Unit,
     onUpdateCaseStatus: (Long, MedicalCaseStatus) -> Unit,
+    onSaveCase: (MedicalCaseEntity) -> Unit = {},
     onDeleteCase: (Long) -> Unit,
     onImportRxToStack: (Long) -> Unit,
     onDeleteRx: (Long) -> Unit,
@@ -190,8 +194,9 @@ fun EmrMedicalCardContent(
     onBriefCopied: () -> Unit,
     onEvaluateDraftAlerts: (String, String?) -> List<MedicalSafetyAlert>,
     onDismissOcrDraft: () -> Unit,
+    onClearOcrDraftAfterSave: () -> Unit = onDismissOcrDraft,
     onSwitchDraftToLab: () -> Unit = {},
-    onEnhanceOcrWithGemini: () -> Unit = {},
+    onEnhanceOcrWithGemini: (String?) -> Unit = {},
     onRunDeepMedicalAi: () -> Unit = {},
     onDismissDeepMedicalAi: () -> Unit = {}
 ) {
@@ -200,8 +205,15 @@ fun EmrMedicalCardContent(
     var allergiesExpanded by rememberSaveable { mutableStateOf(false) }
     var showBriefDialog by rememberSaveable { mutableStateOf(false) }
     var showManualVisitSheet by rememberSaveable { mutableStateOf(false) }
+    var editingVisitId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editingCaseId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingDeleteCaseId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingDeleteVisitId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingDeleteAllergyId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingDeleteRxId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val activeSuppIds = remember(state.activeStack) {
+        state.activeStack.filter { it.item.deletedAt == null }.map { it.item.id }.toSet()
+    }
 
     val scanPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onScanUri(uri)
@@ -389,8 +401,11 @@ fun EmrMedicalCardContent(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        IconButton(onClick = { onDeleteAllergy(a.id) }) {
-                                            Icon(Icons.Default.Delete, contentDescription = null)
+                                        IconButton(
+                                            onClick = { pendingDeleteAllergyId = a.id },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete))
                                         }
                                     }
                                 }
@@ -441,7 +456,10 @@ fun EmrMedicalCardContent(
                                 modifier = Modifier.weight(1f)
                             )
                             ScaleBadgePill(text = statusLbl, color = badgeCol)
-                            IconButton(onClick = { pendingDeleteCaseId = mc.id }, modifier = Modifier.size(28.dp)) {
+                            IconButton(onClick = { editingCaseId = mc.id }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.health_emr_edit_case_cd), tint = ElectricBlue, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { pendingDeleteCaseId = mc.id }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -508,8 +526,13 @@ fun EmrMedicalCardContent(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            IconButton(onClick = { pendingDeleteVisitId = visit.id }) {
-                                Icon(Icons.Default.Delete, contentDescription = null)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { editingVisitId = visit.id }) {
+                                    Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.health_emr_edit_visit_cd), tint = ElectricBlue)
+                                }
+                                IconButton(onClick = { pendingDeleteVisitId = visit.id }) {
+                                    Icon(Icons.Default.Delete, contentDescription = null)
+                                }
                             }
                         }
 
@@ -578,7 +601,8 @@ fun EmrMedicalCardContent(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
-                                            if (rx.linkedSupplementId != null) {
+                                            val isStillInStack = rx.linkedSupplementId != null && rx.linkedSupplementId in activeSuppIds
+                                            if (isStillInStack) {
                                                 ScaleBadgePill(stringResource(R.string.health_emr_in_stack), EmeraldRest)
                                             } else {
                                                 OutlinedButton(
@@ -589,8 +613,15 @@ fun EmrMedicalCardContent(
                                                     Text(stringResource(R.string.health_emr_to_stack), maxLines = 1)
                                                 }
                                             }
-                                            IconButton(onClick = { onDeleteRx(rx.id) }, modifier = Modifier.size(28.dp)) {
-                                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            IconButton(
+                                                onClick = { pendingDeleteRxId = rx.id },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Delete,
+                                                    contentDescription = stringResource(R.string.action_delete),
+                                                    modifier = Modifier.size(20.dp)
+                                                )
                                             }
                                         }
                                         alerts.forEach { alert ->
@@ -722,17 +753,27 @@ fun EmrMedicalCardContent(
     }
 
     val ocrDraft = state.pendingOcrDraft
-    if (showManualVisitSheet || ocrDraft != null) {
+    val editingVisit = remember(editingVisitId, state.doctorVisits) {
+        editingVisitId?.let { id -> state.doctorVisits.firstOrNull { it.id == id } }
+    }
+    if (showManualVisitSheet || ocrDraft != null || editingVisit != null) {
+        val editingRxs = remember(editingVisit?.id, state.prescriptions) {
+            editingVisit?.let { v -> state.prescriptions.filter { it.visitId == v.id && it.deletedAt == null } }.orEmpty()
+        }
         VisitEditorDialog(
-            initialDraft = ocrDraft,
-            initialAttachmentPath = state.pendingOcrAttachmentPath,
+            initialDraft = if (editingVisit != null) null else ocrDraft,
+            editingVisit = editingVisit,
+            editingPrescriptions = editingRxs,
+            existingCases = state.medicalCases.filter { it.deletedAt == null },
+            initialAttachmentPath = if (editingVisit != null) null else state.pendingOcrAttachmentPath,
             ocrError = state.pendingOcrError,
+            isScanningOcr = state.isOcrScanning,
             hasGeminiApiKey = state.hasGeminiApiKey,
             isUk = isUk,
             onImportAttachment = onImportAttachment,
             onEvaluateAlerts = onEvaluateDraftAlerts,
             onEnhanceWithGemini = onEnhanceOcrWithGemini,
-            onSwitchToLab = if (ocrDraft != null && ocrDraft.rawText.isNotBlank()) {
+            onSwitchToLab = if (editingVisit == null && ocrDraft != null && ocrDraft.rawText.isNotBlank()) {
                 {
                     showManualVisitSheet = false
                     onSwitchDraftToLab()
@@ -740,12 +781,29 @@ fun EmrMedicalCardContent(
             } else null,
             onDismiss = {
                 showManualVisitSheet = false
+                editingVisitId = null
                 if (ocrDraft != null) onDismissOcrDraft()
             },
             onSave = { visit, rxs, caseTitle ->
                 onSaveVisit(visit, rxs, caseTitle)
                 showManualVisitSheet = false
-                if (ocrDraft != null) onDismissOcrDraft()
+                editingVisitId = null
+                if (ocrDraft != null) onClearOcrDraftAfterSave()
+            }
+        )
+    }
+
+    val editingCase = remember(editingCaseId, state.medicalCases) {
+        editingCaseId?.let { id -> state.medicalCases.firstOrNull { it.id == id } }
+    }
+    if (editingCase != null) {
+        MedicalCaseEditorDialog(
+            medicalCase = editingCase,
+            isUk = isUk,
+            onDismiss = { editingCaseId = null },
+            onSave = { updated ->
+                onSaveCase(updated)
+                editingCaseId = null
             }
         )
     }
@@ -791,39 +849,268 @@ fun EmrMedicalCardContent(
             }
         )
     }
+
+    pendingDeleteAllergyId?.let { allergyId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAllergyId = null },
+            title = { Text(stringResource(R.string.confirm_delete_allergy_title)) },
+            text = { Text(stringResource(R.string.confirm_delete_allergy_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteAllergy(allergyId)
+                    pendingDeleteAllergyId = null
+                }) {
+                    Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteAllergyId = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    pendingDeleteRxId?.let { rxId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteRxId = null },
+            title = { Text(stringResource(R.string.confirm_delete_rx_title)) },
+            text = { Text(stringResource(R.string.confirm_delete_rx_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteRx(rxId)
+                    pendingDeleteRxId = null
+                }) {
+                    Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteRxId = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MedicalCaseEditorDialog(
+    medicalCase: MedicalCaseEntity,
+    isUk: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (MedicalCaseEntity) -> Unit
+) {
+    var title by remember(medicalCase.id) { mutableStateOf(medicalCase.title) }
+    var status by remember(medicalCase.id) { mutableStateOf(medicalCase.status) }
+    var startStr by remember(medicalCase.id) { mutableStateOf(medicalCase.startDate.toString()) }
+    var endStr by remember(medicalCase.id) { mutableStateOf(medicalCase.endDate?.toString().orEmpty()) }
+    var followUpStr by remember(medicalCase.id) { mutableStateOf(medicalCase.followUpDate?.toString().orEmpty()) }
+    var notes by remember(medicalCase.id) { mutableStateOf(medicalCase.summaryNotes.orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.health_emr_edit_case_title)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text(if (isUk) "Назва кейсу" else "Case Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MedicalCaseStatus.entries.forEach { st ->
+                        FilterChip(
+                            selected = status == st,
+                            onClick = {
+                                status = st
+                                if (st == MedicalCaseStatus.RESOLVED && endStr.isBlank()) {
+                                    endStr = LocalDate.now().toString()
+                                }
+                            },
+                            label = {
+                                Text(
+                                    when (st) {
+                                        MedicalCaseStatus.ACTIVE -> if (isUk) "Активний" else "Active"
+                                        MedicalCaseStatus.CHRONIC -> if (isUk) "Хронічний" else "Chronic"
+                                        MedicalCaseStatus.RESOLVED -> if (isUk) "Завершений" else "Resolved"
+                                    },
+                                    maxLines = 1
+                                )
+                            }
+                        )
+                    }
+                }
+                if (status != MedicalCaseStatus.RESOLVED) {
+                    OutlinedButton(
+                        onClick = {
+                            onSave(
+                                medicalCase.copy(
+                                    title = title.trim().ifBlank { medicalCase.title },
+                                    status = MedicalCaseStatus.RESOLVED,
+                                    endDate = LocalDate.now(),
+                                    summaryNotes = notes.trim().ifBlank { null }
+                                )
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldRest, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.health_emr_mark_recovered), color = EmeraldRest)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = startStr,
+                        onValueChange = { startStr = it },
+                        label = { Text(if (isUk) "Початок" else "Start") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = endStr,
+                        onValueChange = { endStr = it },
+                        label = { Text(if (isUk) "Кінець" else "End") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = followUpStr,
+                    onValueChange = { followUpStr = it },
+                    label = { Text(if (isUk) "Контроль РРРР-ММ-ДД" else "Follow-up YYYY-MM-DD") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text(if (isUk) "Нотатки" else "Notes") },
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = title.isNotBlank(),
+                onClick = {
+                    val sDate = runCatching { LocalDate.parse(startStr.trim()) }.getOrDefault(medicalCase.startDate)
+                    val eDate = endStr.trim().takeIf { it.isNotEmpty() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                    val fDate = followUpStr.trim().takeIf { it.isNotEmpty() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                    onSave(
+                        medicalCase.copy(
+                            title = title.trim(),
+                            status = status,
+                            startDate = sDate,
+                            endDate = if (status == MedicalCaseStatus.RESOLVED) eDate ?: LocalDate.now() else eDate,
+                            followUpDate = fDate,
+                            summaryNotes = notes.trim().ifBlank { null }
+                        )
+                    )
+                }
+            ) { Text(stringResource(R.string.action_save)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+        }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun VisitEditorDialog(
     initialDraft: ParsedVisitDraft?,
+    editingVisit: DoctorVisitEntity? = null,
+    editingPrescriptions: List<MedicalPrescriptionEntity> = emptyList(),
+    existingCases: List<MedicalCaseEntity> = emptyList(),
     initialAttachmentPath: String?,
     ocrError: String?,
+    isScanningOcr: Boolean = false,
     hasGeminiApiKey: Boolean = false,
     isUk: Boolean,
     onImportAttachment: (Uri, (String) -> Unit) -> Unit,
     onEvaluateAlerts: (String, String?) -> List<MedicalSafetyAlert>,
-    onEnhanceWithGemini: () -> Unit = {},
+    onEnhanceWithGemini: (String?) -> Unit = {},
     onSwitchToLab: (() -> Unit)?,
     onDismiss: () -> Unit,
     onSave: (DoctorVisitEntity, List<MedicalPrescriptionEntity>, String?) -> Unit
 ) {
-    var dateStr by remember(initialDraft) { mutableStateOf((initialDraft?.visitDate ?: LocalDate.now()).toString()) }
-    var clinic by remember(initialDraft) { mutableStateOf(initialDraft?.clinicName.orEmpty()) }
-    var doctor by remember(initialDraft) { mutableStateOf(initialDraft?.doctorName.orEmpty()) }
-    var specialty by remember(initialDraft) { mutableStateOf(initialDraft?.specialty.orEmpty()) }
-    var diagnosis by remember(initialDraft) { mutableStateOf(initialDraft?.diagnosis.orEmpty()) }
-    var complaints by remember(initialDraft) { mutableStateOf(initialDraft?.complaints.orEmpty()) }
-    var conclusionNotes by remember(initialDraft) { mutableStateOf(initialDraft?.conclusionNotes.orEmpty()) }
-    var caseTitle by remember(initialDraft) { mutableStateOf(initialDraft?.diagnosis.orEmpty()) }
-    var followUpStr by remember(initialDraft) { mutableStateOf(initialDraft?.followUpDate?.toString().orEmpty()) }
-    var attachedPaths by remember(initialAttachmentPath) {
-        mutableStateOf(listOfNotNull(initialAttachmentPath))
+    val draftKey = editingVisit?.id?.hashCode() ?: (initialDraft?.rawText?.hashCode() ?: 0)
+    val defaultActiveCase = remember(existingCases) {
+        existingCases.firstOrNull { it.status == MedicalCaseStatus.ACTIVE }
+    }
+    var dateStr by rememberSaveable(draftKey) {
+        mutableStateOf((editingVisit?.visitDate ?: initialDraft?.visitDate ?: LocalDate.now()).toString())
+    }
+    var clinic by rememberSaveable(draftKey) {
+        mutableStateOf(editingVisit?.clinicName ?: initialDraft?.clinicName.orEmpty())
+    }
+    var doctor by rememberSaveable(draftKey) {
+        mutableStateOf(editingVisit?.doctorName ?: initialDraft?.doctorName.orEmpty())
+    }
+    var specialty by rememberSaveable(draftKey) {
+        mutableStateOf(editingVisit?.specialty ?: initialDraft?.specialty.orEmpty())
+    }
+    var diagnosis by rememberSaveable(draftKey) {
+        mutableStateOf(editingVisit?.diagnosis ?: initialDraft?.diagnosis.orEmpty())
+    }
+    var complaints by rememberSaveable(draftKey) {
+        mutableStateOf(editingVisit?.complaints ?: initialDraft?.complaints.orEmpty())
+    }
+    var conclusionNotes by rememberSaveable(draftKey) {
+        mutableStateOf(editingVisit?.conclusionNotes ?: initialDraft?.conclusionNotes.orEmpty())
+    }
+    // Explicit case linkage: pre-select editingVisit.caseId, or active Illness/Case when scanning a new doc, else null
+    var selectedCaseId by rememberSaveable(draftKey) {
+        mutableStateOf<Long?>(editingVisit?.caseId ?: defaultActiveCase?.id)
+    }
+    var createNewCase by rememberSaveable(draftKey) {
+        mutableStateOf(editingVisit == null && defaultActiveCase == null && !initialDraft?.diagnosis.isNullOrBlank())
+    }
+    var caseTitle by rememberSaveable(draftKey) {
+        mutableStateOf(
+            initialDraft?.diagnosis?.takeIf { !com.gymtracker.app.data.repo.MedicalRecordsRepository.isGenericPlaceholderCaseTitle(it) }
+                ?: initialDraft?.specialty.orEmpty()
+        )
+    }
+    var followUpStr by rememberSaveable(draftKey) {
+        mutableStateOf((editingVisit?.followUpDate ?: initialDraft?.followUpDate)?.toString().orEmpty())
+    }
+    var attachedPaths by rememberSaveable(draftKey, initialAttachmentPath) {
+        val existingList = editingVisit?.attachmentPathsJson?.let { raw ->
+            runCatching { Json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+        }.orEmpty()
+        mutableStateOf((existingList + listOfNotNull(initialAttachmentPath)).distinct())
     }
 
-    val rxDrafts = remember(initialDraft) {
+    val rxDrafts = remember(draftKey, editingPrescriptions) {
         mutableStateListOf<ParsedPrescriptionDraft>().apply {
-            if (initialDraft != null) addAll(initialDraft.prescriptions)
+            if (editingPrescriptions.isNotEmpty()) {
+                addAll(
+                    editingPrescriptions.map { rx ->
+                        ParsedPrescriptionDraft(
+                            medicationName = rx.medicationName,
+                            activeIngredient = rx.activeIngredient,
+                            doseAmount = rx.doseAmount,
+                            unit = rx.unit,
+                            timesPerDay = rx.timesPerDay,
+                            mealRelation = rx.mealRelation,
+                            durationDays = rx.durationDays,
+                            instructions = rx.instructions
+                        )
+                    }
+                )
+            } else if (initialDraft != null) {
+                addAll(initialDraft.prescriptions)
+            }
         }
     }
     var showAddRxRow by rememberSaveable { mutableStateOf(false) }
@@ -855,6 +1142,7 @@ private fun VisitEditorDialog(
             dismissOnBackPress = false
         )
     ) {
+        BackHandler(onBack = requestClose)
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
@@ -880,7 +1168,11 @@ private fun VisitEditorDialog(
                                 val vDate = runCatching { LocalDate.parse(dateStr.trim()) }.getOrDefault(LocalDate.now())
                                 val fDate = followUpStr.trim().takeIf { it.isNotEmpty() }
                                     ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-                                val visit = DoctorVisitEntity(
+                                val visit = (editingVisit ?: DoctorVisitEntity(
+                                    visitDate = vDate,
+                                    specialty = ""
+                                )).copy(
+                                    caseId = if (createNewCase) null else selectedCaseId,
                                     visitDate = vDate,
                                     clinicName = clinic.trim().takeIf { it.isNotEmpty() },
                                     doctorName = doctor.trim().takeIf { it.isNotEmpty() },
@@ -891,8 +1183,12 @@ private fun VisitEditorDialog(
                                     attachmentPathsJson = Json.encodeToString(attachedPaths),
                                     followUpDate = fDate
                                 )
-                                val rxEntities = rxDrafts.map { d ->
-                                    MedicalPrescriptionEntity(
+                                val rxEntities = rxDrafts.mapIndexed { idx, d ->
+                                    val prev = editingPrescriptions.getOrNull(idx)
+                                    (prev ?: MedicalPrescriptionEntity(
+                                        medicationName = d.medicationName,
+                                        startDate = vDate
+                                    )).copy(
                                         medicationName = d.medicationName,
                                         activeIngredient = d.activeIngredient,
                                         doseAmount = d.doseAmount,
@@ -900,12 +1196,13 @@ private fun VisitEditorDialog(
                                         timesPerDay = d.timesPerDay,
                                         mealRelation = d.mealRelation,
                                         durationDays = d.durationDays,
-                                        startDate = vDate,
-                                        endDate = d.durationDays?.let { vDate.plusDays((it - 1).coerceAtLeast(0).toLong()) },
+                                        startDate = prev?.startDate ?: vDate,
+                                        endDate = d.durationDays?.let { (prev?.startDate ?: vDate).plusDays((it - 1).coerceAtLeast(0).toLong()) },
                                         instructions = d.instructions
                                     )
                                 }
-                                onSave(visit, rxEntities, caseTitle.trim().takeIf { it.isNotEmpty() })
+                                val newCaseTitle = if (createNewCase) caseTitle.trim().takeIf { it.isNotEmpty() } else null
+                                onSave(visit, rxEntities, newCaseTitle)
                             }
                         ) {
                             Text(stringResource(R.string.action_save), fontWeight = FontWeight.Bold)
@@ -931,9 +1228,21 @@ private fun VisitEditorDialog(
                     )
                 }
 
-                if (hasGeminiApiKey && !attachedPaths.isEmpty()) {
+                if (isScanningOcr) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            text = stringResource(R.string.health_enhancing_vision_progress),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ElectricBlue
+                        )
+                    }
+                }
+
+                if (hasGeminiApiKey && attachedPaths.isNotEmpty()) {
                     AssistChip(
-                        onClick = onEnhanceWithGemini,
+                        onClick = { onEnhanceWithGemini(attachedPaths.firstOrNull()) },
+                        enabled = !isScanningOcr,
                         label = { Text(stringResource(R.string.health_ocr_gemini_btn)) }
                     )
                 }
@@ -1012,6 +1321,17 @@ private fun VisitEditorDialog(
                         }
                     )
                 }
+                if (attachedPaths.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        attachedPaths.forEachIndexed { idx, path ->
+                            AssistChip(
+                                onClick = { attachedPaths = attachedPaths.filterNot { it == path } },
+                                trailingIcon = { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_delete), modifier = Modifier.size(14.dp)) },
+                                label = { Text(File(path).name.take(20).ifBlank { "Doc ${idx + 1}" }, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
 
                 OutlinedTextField(
                     value = specialty,
@@ -1057,13 +1377,48 @@ private fun VisitEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = caseTitle,
-                    onValueChange = { caseTitle = it },
-                    label = { Text(if (isUk) "Назва кейсу (групує візити й ліки)" else "Medical Case Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = if (isUk) "Медичний кейс" else "Medical Case",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
                 )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(
+                        selected = !createNewCase && selectedCaseId == null,
+                        onClick = {
+                            createNewCase = false
+                            selectedCaseId = null
+                        },
+                        label = { Text(if (isUk) "Без кейсу" else "No case", maxLines = 1) }
+                    )
+                    existingCases.forEach { mc ->
+                        FilterChip(
+                            selected = !createNewCase && selectedCaseId == mc.id,
+                            onClick = {
+                                createNewCase = false
+                                selectedCaseId = mc.id
+                            },
+                            label = { Text(mc.title.take(24), maxLines = 1) }
+                        )
+                    }
+                    FilterChip(
+                        selected = createNewCase,
+                        onClick = {
+                            createNewCase = true
+                            selectedCaseId = null
+                        },
+                        label = { Text(if (isUk) "+ Новий кейс" else "+ New case", maxLines = 1) }
+                    )
+                }
+                if (createNewCase) {
+                    OutlinedTextField(
+                        value = caseTitle,
+                        onValueChange = { caseTitle = it },
+                        label = { Text(if (isUk) "Назва нового кейсу" else "New Case Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

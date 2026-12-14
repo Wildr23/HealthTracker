@@ -124,7 +124,8 @@ class ReportPdfExporter @Inject constructor(
 
             fun drawFooter() {
                 canvas.drawText("Health Tracker • ${docModel.subtitle}", margin, pageHeight - 20f, footerPaint)
-                canvas.drawText("p. $pageNum", pageWidth - margin - 24f, pageHeight - 20f, footerPaint)
+                val pageLabel = if (isUk) "стор. $pageNum" else "p. $pageNum"
+                canvas.drawText(pageLabel, pageWidth - margin - 40f, pageHeight - 20f, footerPaint)
             }
 
             fun newPage() {

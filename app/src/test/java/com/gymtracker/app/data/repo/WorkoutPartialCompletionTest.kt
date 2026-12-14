@@ -52,6 +52,7 @@ class WorkoutPartialCompletionTest {
             prefsRepo = prefsRepo
         )
         val supplementRepo = SupplementRepository(
+            context = context,
             database = db,
             supplementDao = db.supplementDao(),
             workoutDao = db.workoutDao(),

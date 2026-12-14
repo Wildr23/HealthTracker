@@ -168,6 +168,7 @@ fun MesocyclePeriodizationCard(
         var enabledDraft by rememberSaveable(cycleConfig.enabled) { mutableStateOf(cycleConfig.enabled) }
         var focusDraftName by rememberSaveable(cycleConfig.focus.name) { mutableStateOf(cycleConfig.focus.name) }
         var weeksDraft by rememberSaveable(cycleConfig.cycleWeeks) { mutableIntStateOf(cycleConfig.cycleWeeks) }
+        var restartWeek1 by rememberSaveable(cycleConfig.enabled) { mutableStateOf(!cycleConfig.enabled) }
         val focusDraft = runCatching { TrainingCycleFocus.valueOf(focusDraftName) }
             .getOrDefault(TrainingCycleFocus.STRENGTH_PEAK)
 
@@ -210,15 +211,34 @@ fun MesocyclePeriodizationCard(
                             )
                         }
                     }
+                    if (enabledDraft) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.insights_mesocycle_restart_week1),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(checked = restartWeek1, onCheckedChange = { restartWeek1 = it })
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(onClick = {
+                    val startDate = if (restartWeek1 || cycleConfig.cycleStartDateIso.isNullOrBlank()) {
+                        LocalDate.now().toString()
+                    } else {
+                        cycleConfig.cycleStartDateIso
+                    }
                     onSaveCycleConfig(
                         cycleConfig.copy(
                             enabled = enabledDraft,
                             focus = focusDraft,
-                            cycleStartDateIso = cycleConfig.cycleStartDateIso ?: LocalDate.now().toString(),
+                            cycleStartDateIso = startDate,
                             cycleWeeks = weeksDraft
                         )
                     )

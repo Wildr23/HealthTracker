@@ -1143,6 +1143,119 @@ fun WatchDailyBarChart(
 }
 
 @Composable
+fun EnergyBalancePairedBarChart(
+    dates: List<LocalDate>,
+    burnValues: List<Double>,
+    intakeValues: List<Double>,
+    burnColor: Color = CoralEnergy,
+    intakeColor: Color = ElectricBlue,
+    selectedIndex: Int?,
+    onSelectIndex: (Int?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val measurer = rememberTextMeasurer()
+    val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val gridColor = LocalAppSemanticColors.current.chartGrid.copy(alpha = 0.55f)
+    val fmt = remember { DateTimeFormatter.ofPattern("dd.MM") }
+    val latestOnSelect by rememberUpdatedState(onSelectIndex)
+    val latestSelectedIndex by rememberUpdatedState(selectedIndex)
+
+    if (dates.isEmpty() || dates.size != burnValues.size || dates.size != intakeValues.size) {
+        Box(modifier = modifier.fillMaxWidth().height(170.dp))
+        return
+    }
+
+    val maxBurn = burnValues.maxOrNull() ?: 0.0
+    val maxIntake = intakeValues.maxOrNull() ?: 0.0
+    val maxBound = maxOf(maxBurn, maxIntake, 1000.0) * 1.12
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(190.dp)
+            .pointerInput(dates, burnValues, intakeValues) {
+                detectTapGestures { offset ->
+                    val leftPad = 38.dp.toPx()
+                    val rightPad = 10.dp.toPx()
+                    val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                    val slotW = plotW / dates.size.toFloat()
+                    val tappedIdx = ((offset.x - leftPad) / slotW).toInt().coerceIn(0, dates.lastIndex)
+                    latestOnSelect(if (latestSelectedIndex == tappedIdx) null else tappedIdx)
+                }
+            }
+    ) {
+        val leftPad = 38.dp.toPx()
+        val rightPad = 10.dp.toPx()
+        val topPad = 10.dp.toPx()
+        val bottomPad = 24.dp.toPx()
+        val plotW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+        val plotH = (size.height - topPad - bottomPad).coerceAtLeast(1f)
+
+        fun yFor(v: Double): Float {
+            val ratio = (v / maxBound).toFloat().coerceIn(0f, 1f)
+            return topPad + plotH * (1f - ratio)
+        }
+
+        // Grid + Y labels
+        listOf(0.0, maxBound * 0.5, maxBound).forEach { v ->
+            val y = yFor(v)
+            drawLine(gridColor, Offset(leftPad, y), Offset(size.width - rightPad, y), 1.dp.toPx())
+            val labelStr = if (v < 1.0) "0" else String.format(Locale.US, "%.1fk", v / 1000.0)
+            val txt = measurer.measure(labelStr, TextStyle(color = axisColor, fontSize = 9.sp))
+            drawText(txt, topLeft = Offset(2.dp.toPx(), y - txt.size.height / 2f))
+        }
+
+        val slotW = plotW / dates.size.toFloat()
+        val gap = (slotW * 0.07f).coerceIn(1.dp.toPx(), 2.5.dp.toPx())
+        val pairW = (slotW * 0.78f).coerceIn(6.dp.toPx(), 26.dp.toPx())
+        val barW = ((pairW - gap) / 2f).coerceAtLeast(2.dp.toPx())
+        val radius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+
+        dates.indices.forEach { idx ->
+            val xCenter = leftPad + slotW * (idx + 0.5f)
+            val xLeft = xCenter - pairW / 2f
+            val xRight = xLeft + barW + gap
+            val alpha = when {
+                selectedIndex == null -> 0.88f
+                selectedIndex == idx -> 1f
+                else -> 0.38f
+            }
+
+            val burn = burnValues[idx]
+            if (burn > 0.0) {
+                val barTop = yFor(burn)
+                val barH = (topPad + plotH - barTop).coerceAtLeast(3.dp.toPx())
+                drawRoundRect(
+                    color = burnColor.copy(alpha = alpha),
+                    topLeft = Offset(xLeft, topPad + plotH - barH),
+                    size = Size(barW, barH),
+                    cornerRadius = radius
+                )
+            }
+
+            val intake = intakeValues[idx]
+            if (intake > 0.0) {
+                val barTop = yFor(intake)
+                val barH = (topPad + plotH - barTop).coerceAtLeast(3.dp.toPx())
+                drawRoundRect(
+                    color = intakeColor.copy(alpha = alpha),
+                    topLeft = Offset(xRight, topPad + plotH - barH),
+                    size = Size(barW, barH),
+                    cornerRadius = radius
+                )
+            }
+        }
+
+        val firstLbl = measurer.measure(dates.first().format(fmt), TextStyle(color = axisColor, fontSize = 9.sp))
+        drawText(firstLbl, topLeft = Offset(leftPad, topPad + plotH + 4.dp.toPx()))
+        if (dates.size > 1) {
+            val lastLbl = measurer.measure(dates.last().format(fmt), TextStyle(color = axisColor, fontSize = 9.sp))
+            drawText(lastLbl, topLeft = Offset(size.width - rightPad - lastLbl.size.width, topPad + plotH + 4.dp.toPx()))
+        }
+    }
+}
+
+@Composable
 fun CaffeineDecayChart(
     analysis: CaffeineAnalysis,
     now: Instant,

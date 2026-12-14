@@ -4,9 +4,9 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.LocalHospital
-import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.MonitorWeight
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
@@ -71,7 +71,7 @@ private data class TopTab(
 private val TOP_TABS = listOf(
     TopTab(Routes.TODAY, R.string.tab_today, Icons.Default.Today),
     TopTab(Routes.GYM, R.string.tab_gym, Icons.Default.FitnessCenter),
-    TopTab(Routes.STACK, R.string.tab_stack, Icons.Default.Medication),
+    TopTab(Routes.STACK, R.string.tab_food_stack, Icons.Default.Bolt),
     TopTab(Routes.HEALTH, R.string.tab_health, Icons.Default.LocalHospital),
     TopTab(Routes.INSIGHTS, R.string.tab_insights, Icons.Default.AutoAwesome)
 )
@@ -81,6 +81,8 @@ private val TOP_TABS = listOf(
 fun GymTrackerApp(
     openRoute: String? = null,
     onOpenRouteHandled: () -> Unit = {},
+    openStackSubTab: Int? = null,
+    onOpenStackSubTabHandled: () -> Unit = {},
     sharedEmrPath: String? = null,
     onSharedEmrPathHandled: () -> Unit = {}
 ) {
@@ -94,6 +96,8 @@ fun GymTrackerApp(
     var requestedGymTab by rememberSaveable { mutableStateOf<Int?>(null) }
     var requestedHealthTab by rememberSaveable { mutableStateOf<Int?>(null) }
     var requestedStackTab by rememberSaveable { mutableStateOf<Int?>(null) }
+    var activeStackSegment by rememberSaveable { mutableIntStateOf(0) }
+    var openFoodQuickAdd by rememberSaveable { mutableStateOf(false) }
     var pendingStackPrefill by remember { mutableStateOf<StackOptimizationItem?>(null) }
 
     fun navigateTopTab(route: String) {
@@ -106,7 +110,11 @@ fun GymTrackerApp(
         }
     }
 
-    LaunchedEffect(openRoute) {
+    LaunchedEffect(openRoute, openStackSubTab) {
+        if (openStackSubTab != null) {
+            requestedStackTab = openStackSubTab
+            onOpenStackSubTabHandled()
+        }
         if (!openRoute.isNullOrBlank()) {
             navigateTopTab(openRoute)
             onOpenRouteHandled()
@@ -117,9 +125,14 @@ fun GymTrackerApp(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             if (currentTopTab != null) {
+                val topBarTitleRes = if (currentRoute == Routes.STACK) {
+                    if (activeStackSegment == 1) R.string.stack_tab_stack else R.string.stack_tab_food
+                } else {
+                    currentTopTab.labelRes
+                }
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    title = { Text(stringResource(currentTopTab.labelRes), style = MaterialTheme.typography.headlineSmall) },
+                    title = { Text(stringResource(topBarTitleRes), style = MaterialTheme.typography.headlineSmall) },
                     actions = {
                         if (currentRoute == Routes.TODAY) {
                             IconButton(onClick = { todaySyncTrigger++ }) {
@@ -201,6 +214,11 @@ fun GymTrackerApp(
                         requestedStackTab = 0
                         navigateTopTab(Routes.STACK)
                     },
+                    onOpenFoodQuickAdd = {
+                        requestedStackTab = 0
+                        openFoodQuickAdd = true
+                        navigateTopTab(Routes.STACK)
+                    },
                     syncTrigger = todaySyncTrigger
                 )
             }
@@ -228,12 +246,17 @@ fun GymTrackerApp(
                     prefillOptimization = pendingStackPrefill,
                     onPrefillConsumed = { pendingStackPrefill = null },
                     requestedTab = requestedStackTab,
-                    onRequestedTabConsumed = { requestedStackTab = null }
+                    onRequestedTabConsumed = { requestedStackTab = null },
+                    openFoodQuickAdd = openFoodQuickAdd,
+                    onOpenFoodQuickAddConsumed = { openFoodQuickAdd = false },
+                    onSelectedTabChanged = { activeStackSegment = it }
                 )
             }
             composable(Routes.HEALTH) {
                 HealthScreen(
                     onOpenSleepDetail = { dateIso -> navController.navigate(Routes.sleepDetail(dateIso)) },
+                    onOpenWatchActivity = { navController.navigate(Routes.WATCH_ACTIVITY) },
+                    onOpenXiaomiScale = { navController.navigate(Routes.XIAOMI_SCALE) },
                     sharedEmrPath = sharedEmrPath,
                     onSharedEmrPathHandled = onSharedEmrPathHandled,
                     requestedTab = requestedHealthTab,

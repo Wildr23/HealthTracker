@@ -23,6 +23,7 @@ import com.gymtracker.app.data.db.SupplementScheduleEntity
 import com.gymtracker.app.data.db.SupplementUnit
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.SupplementRepository
+import com.gymtracker.app.domain.StackDayClock
 import com.gymtracker.app.domain.SupplementScheduleEngine
 import com.gymtracker.app.ui.navigation.Routes
 import dagger.hilt.android.AndroidEntryPoint
@@ -87,9 +88,10 @@ class StackReminderReceiver : BroadcastReceiver() {
                             val ids = intent.getLongArrayExtra(EXTRA_ITEM_IDS) ?: LongArray(0)
                             val schedIds = intent.getLongArrayExtra(EXTRA_SCHEDULE_IDS) ?: LongArray(0)
                             val zone = ZoneId.systemDefault()
-                            val todayStart = LocalDate.now(zone).atStartOfDay(zone).toInstant()
-                            val todayLogs = supplementDao.observeLogsSince(todayStart).first()
-                                .filter { it.deletedAt == null }
+                            val logicalToday = StackDayClock.logicalToday(zone)
+                            val (dayStart, dayEnd) = StackDayClock.windowForLogicalDate(logicalToday, zone)
+                            val todayLogs = supplementDao.observeLogsSince(dayStart).first()
+                                .filter { it.deletedAt == null && it.takenAt.isBefore(dayEnd) }
                             val logScheduleMap = prefsRepo.getLogScheduleMapOnce()
                             val targets = ids.indices.mapNotNull { idx ->
                                 val itemId = ids[idx]
@@ -141,14 +143,14 @@ class StackReminderReceiver : BroadcastReceiver() {
         if (!prefs.stackRemindersEnabled || !hasNotificationPermission(context)) return
 
         val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
-        val todayStart = today.atStartOfDay(zone).toInstant()
+        val today = StackDayClock.logicalToday(zone)
+        val (todayStart, todayEnd) = StackDayClock.windowForLogicalDate(today, zone)
         val bedtimeMin = ((prefs.bedtimeMinutesOfDay % 1440) + 1440) % 1440
 
         val stack = supplementDao.getActiveWithSchedulesOnce()
             .filter { it.item.notes != SupplementRepository.QUICK_CAFFEINE_TAG }
         val todayLogs = supplementDao.observeLogsSince(todayStart).first()
-            .filter { it.deletedAt == null }
+            .filter { it.deletedAt == null && it.takenAt.isBefore(todayEnd) }
         val logScheduleMap = prefsRepo.getLogScheduleMapOnce()
 
         val duePairs = mutableListOf<Pair<SupplementItemEntity, SupplementScheduleEntity>>()
@@ -185,15 +187,15 @@ class StackReminderReceiver : BroadcastReceiver() {
         if (!prefs.stackRemindersEnabled || !hasNotificationPermission(context)) return
 
         val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
-        val todayStart = today.atStartOfDay(zone).toInstant()
+        val today = StackDayClock.logicalToday(zone)
+        val (todayStart, todayEnd) = StackDayClock.windowForLogicalDate(today, zone)
         val bedtimeMin = ((prefs.bedtimeMinutesOfDay % 1440) + 1440) % 1440
 
         val stackById = supplementDao.getActiveWithSchedulesOnce()
             .filter { it.item.notes != SupplementRepository.QUICK_CAFFEINE_TAG }
             .associateBy { it.item.id }
         val todayLogs = supplementDao.observeLogsSince(todayStart).first()
-            .filter { it.deletedAt == null }
+            .filter { it.deletedAt == null && it.takenAt.isBefore(todayEnd) }
         val logScheduleMap = prefsRepo.getLogScheduleMapOnce()
 
         val remaining = mutableListOf<Pair<SupplementItemEntity, SupplementScheduleEntity>>()
@@ -241,6 +243,7 @@ class StackReminderReceiver : BroadcastReceiver() {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_OPEN_ROUTE, Routes.STACK)
+            putExtra(MainActivity.EXTRA_STACK_SUBTAB, 1)
         }
         val openPi = PendingIntent.getActivity(
             context,
@@ -322,6 +325,7 @@ class StackReminderReceiver : BroadcastReceiver() {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_OPEN_ROUTE, Routes.STACK)
+            putExtra(MainActivity.EXTRA_STACK_SUBTAB, 1)
         }
         val openPi = PendingIntent.getActivity(
             context,

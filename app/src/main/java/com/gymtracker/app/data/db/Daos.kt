@@ -119,6 +119,19 @@ data class ExerciseUsageCount(
     val cnt: Int
 )
 
+data class ExerciseHistorySetRow(
+    val workoutId: Long,
+    val startedAt: Instant,
+    val workoutTitle: String,
+    val note: String?,
+    val setId: Long,
+    val setIndex: Int,
+    val weightKg: Double?,
+    val reps: Int?,
+    val rpe: Float?,
+    val setType: SetType
+)
+
 @Dao
 interface RoutineDao {
     @Transaction
@@ -166,11 +179,20 @@ interface RoutineDao {
     @Query("SELECT * FROM routines WHERE deletedAt IS NULL")
     suspend fun getAllRoutinesOnce(): List<RoutineEntity>
 
+    @Query("SELECT * FROM routines")
+    suspend fun getAllRoutinesIncludingDeletedOnce(): List<RoutineEntity>
+
     @Query("SELECT * FROM routine_days WHERE deletedAt IS NULL")
     suspend fun getAllDaysOnce(): List<RoutineDayEntity>
 
+    @Query("SELECT * FROM routine_days")
+    suspend fun getAllDaysIncludingDeletedOnce(): List<RoutineDayEntity>
+
     @Query("SELECT * FROM routine_day_exercises WHERE deletedAt IS NULL")
     suspend fun getAllDayExercisesOnce(): List<RoutineDayExerciseEntity>
+
+    @Query("SELECT * FROM routine_day_exercises")
+    suspend fun getAllDayExercisesIncludingDeletedOnce(): List<RoutineDayExerciseEntity>
 
     @Query("SELECT * FROM routines WHERE remoteId = :remoteId LIMIT 1")
     suspend fun findRoutineByRemoteId(remoteId: String): RoutineEntity?
@@ -206,6 +228,9 @@ interface RoutineDao {
 
     @Query("DELETE FROM routine_day_exercises WHERE id = :id")
     suspend fun deleteDayExerciseById(id: Long)
+
+    @Query("UPDATE routine_day_exercises SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :id")
+    suspend fun softDeleteDayExerciseById(id: Long, now: Instant)
 }
 
 @Dao
@@ -248,11 +273,66 @@ interface WorkoutDao {
     @Query("SELECT * FROM workouts WHERE deletedAt IS NULL")
     suspend fun getAllWorkoutsOnce(): List<WorkoutEntity>
 
+    @Query("SELECT * FROM workouts")
+    suspend fun getAllWorkoutsIncludingDeletedOnce(): List<WorkoutEntity>
+
     @Query("SELECT * FROM workout_exercises WHERE deletedAt IS NULL")
     suspend fun getAllWorkoutExercisesOnce(): List<WorkoutExerciseEntity>
 
+    @Query("SELECT * FROM workout_exercises")
+    suspend fun getAllWorkoutExercisesIncludingDeletedOnce(): List<WorkoutExerciseEntity>
+
     @Query("SELECT * FROM workout_sets WHERE deletedAt IS NULL")
     suspend fun getAllWorkoutSetsOnce(): List<WorkoutSetEntity>
+
+    @Query("SELECT * FROM workout_sets")
+    suspend fun getAllWorkoutSetsIncludingDeletedOnce(): List<WorkoutSetEntity>
+
+    @Query("UPDATE workouts SET deletedAt = :now, updatedAt = :now, isInProgress = 0, syncState = 'PENDING_UPLOAD' WHERE id = :id")
+    suspend fun softDeleteWorkoutById(id: Long, now: Instant)
+
+    @Query("UPDATE workout_exercises SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE workoutId = :workoutId AND deletedAt IS NULL")
+    suspend fun softDeleteWorkoutExercisesForWorkout(workoutId: Long, now: Instant)
+
+    @Query("UPDATE workout_sets SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE workoutExerciseId IN (SELECT id FROM workout_exercises WHERE workoutId = :workoutId) AND deletedAt IS NULL")
+    suspend fun softDeleteWorkoutSetsForWorkout(workoutId: Long, now: Instant)
+
+    @Query("UPDATE workout_exercises SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :id")
+    suspend fun softDeleteWorkoutExerciseById(id: Long, now: Instant)
+
+    @Query("UPDATE workout_sets SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE workoutExerciseId = :workoutExerciseId AND deletedAt IS NULL")
+    suspend fun softDeleteWorkoutSetsForExercise(workoutExerciseId: Long, now: Instant)
+
+    @Query("UPDATE workout_sets SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :id")
+    suspend fun softDeleteWorkoutSetById(id: Long, now: Instant)
+
+    @Query("SELECT * FROM workout_exercises WHERE id = :id LIMIT 1")
+    suspend fun getWorkoutExerciseById(id: Long): WorkoutExerciseEntity?
+
+    @Query("SELECT MAX(setIndex) FROM workout_sets WHERE workoutExerciseId = :workoutExerciseId AND deletedAt IS NULL")
+    suspend fun getMaxSetIndexForWorkoutExercise(workoutExerciseId: Long): Int?
+
+    @Query("SELECT * FROM workout_sets WHERE workoutExerciseId = :workoutExerciseId AND deletedAt IS NULL ORDER BY setIndex DESC LIMIT 1")
+    suspend fun getLastSetForWorkoutExercise(workoutExerciseId: Long): WorkoutSetEntity?
+
+    @Query(
+        """
+        SELECT w.id AS workoutId, w.startedAt AS startedAt, w.title AS workoutTitle, we.note AS note,
+               ws.id AS setId, ws.setIndex AS setIndex, ws.weightKg AS weightKg, ws.reps AS reps,
+               ws.rpe AS rpe, ws.setType AS setType
+        FROM workout_sets ws
+        INNER JOIN workout_exercises we ON ws.workoutExerciseId = we.id
+        INNER JOIN workouts w ON we.workoutId = w.id
+        WHERE we.exerciseId = :exerciseId
+          AND w.isInProgress = 0
+          AND w.excludedFromStats = 0
+          AND w.deletedAt IS NULL
+          AND we.deletedAt IS NULL
+          AND ws.deletedAt IS NULL
+        ORDER BY w.startedAt DESC, ws.setIndex ASC
+        """
+    )
+    suspend fun getExerciseHistorySetsDesc(exerciseId: Long): List<ExerciseHistorySetRow>
 
     @Query("SELECT * FROM workouts WHERE remoteId = :remoteId LIMIT 1")
     suspend fun findWorkoutByRemoteId(remoteId: String): WorkoutEntity?
@@ -466,14 +546,23 @@ interface BodyWeightDao {
     @Query("SELECT * FROM body_weights WHERE deletedAt IS NULL ORDER BY date ASC")
     suspend fun getAllAsc(): List<BodyWeightEntity>
 
+    @Query("SELECT * FROM body_weights ORDER BY date ASC")
+    suspend fun getAllIncludingDeletedOnce(): List<BodyWeightEntity>
+
     @Query("SELECT * FROM body_weights WHERE deletedAt IS NULL AND flaggedOutlier = 0 ORDER BY date DESC LIMIT 1")
     suspend fun getLatestValid(): BodyWeightEntity?
 
     @Query("SELECT * FROM body_weights WHERE date = :date AND source = :source LIMIT 1")
     suspend fun findByDateAndSource(date: LocalDate, source: DataSource): BodyWeightEntity?
 
+    @Query("SELECT * FROM body_weights WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): BodyWeightEntity?
+
     @Query("SELECT * FROM body_weights WHERE remoteId = :remoteId LIMIT 1")
     suspend fun findByRemoteId(remoteId: String): BodyWeightEntity?
+
+    @Query("UPDATE body_weights SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :id")
+    suspend fun softDelete(id: Long, now: Instant)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(entry: BodyWeightEntity): Long
@@ -519,6 +608,9 @@ interface SupplementDao {
     @Transaction
     @Query("SELECT * FROM supplement_items WHERE deletedAt IS NULL ORDER BY id ASC")
     suspend fun getActiveWithSchedulesOnce(): List<SupplementWithSchedules>
+
+    @Query("SELECT * FROM supplement_items ORDER BY id ASC")
+    fun observeAllItems(): Flow<List<SupplementItemEntity>>
 
     @Query("SELECT * FROM supplement_items ORDER BY id ASC")
     suspend fun getAllItemsOnce(): List<SupplementItemEntity>
@@ -672,12 +764,15 @@ interface DailyVitalsDao {
             sleepHrNadirPct = incoming.sleepHrNadirPct ?: existing.sleepHrNadirPct,
             sleepHrMinNight = incoming.sleepHrMinNight ?: existing.sleepHrMinNight,
             sleepDebt3dMinutes = incoming.sleepDebt3dMinutes ?: existing.sleepDebt3dMinutes,
-            deletedAt = null,
-            updatedAt = incoming.updatedAt,
-            syncState = SyncState.PENDING_UPLOAD
+            deletedAt = null
         )
         if (merged != existing) {
-            update(merged)
+            update(
+                merged.copy(
+                    updatedAt = incoming.updatedAt,
+                    syncState = SyncState.PENDING_UPLOAD
+                )
+            )
         }
         return existing.id
     }
@@ -745,6 +840,9 @@ interface HealthJournalDao {
 
     @Query("SELECT * FROM health_events WHERE remoteId = :remoteId LIMIT 1")
     suspend fun findEventByRemoteId(remoteId: String): HealthEventEntity?
+
+    @Query("SELECT * FROM health_events WHERE medicalCaseId = :caseId AND deletedAt IS NULL LIMIT 1")
+    suspend fun findEventByMedicalCaseId(caseId: Long): HealthEventEntity?
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertEvent(event: HealthEventEntity): Long
@@ -830,6 +928,9 @@ interface MedicalRecordDao {
     @Update
     suspend fun updatePrescription(entity: MedicalPrescriptionEntity)
 
+    @Query("UPDATE medical_prescriptions SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE visitId = :visitId AND deletedAt IS NULL")
+    suspend fun softDeletePrescriptionsForVisit(visitId: Long, now: Instant)
+
     @Query("SELECT * FROM allergy_records WHERE deletedAt IS NULL ORDER BY severity1To5 DESC, recordedDate DESC")
     fun observeAllergies(): Flow<List<AllergyRecordEntity>>
 
@@ -892,14 +993,18 @@ interface SavedFoodDao {
 
     suspend fun findByNormalizedName(name: String): SavedFoodEntity? {
         val target = name.trim().lowercase()
-        return getActiveOnce().firstOrNull { it.name.trim().lowercase() == target }
+        return getActiveOnce().firstOrNull {
+            it.name.trim().lowercase() == target ||
+                (it.nameUk.isNotBlank() && it.nameUk.trim().lowercase() == target) ||
+                (it.nameEn.isNotBlank() && it.nameEn.trim().lowercase() == target)
+        }
     }
 
     suspend fun searchByName(query: String, limit: Int = 20): List<SavedFoodEntity> {
         val target = query.trim().lowercase()
         if (target.isBlank()) return getActiveOnce().take(limit)
         return getActiveOnce()
-            .filter { it.name.lowercase().contains(target) }
+            .filter { it.matchesQuery(target) }
             .take(limit)
     }
 
@@ -930,6 +1035,12 @@ interface FoodLogDao {
     @Query("SELECT * FROM food_logs WHERE deletedAt IS NULL AND logicalDate >= :startDate AND logicalDate <= :endDate ORDER BY logicalDate ASC, loggedAt ASC")
     suspend fun getRangeOnce(startDate: LocalDate, endDate: LocalDate): List<FoodLogEntity>
 
+    @Query("SELECT * FROM food_logs WHERE deletedAt IS NULL AND caffeineMg > 0 AND loggedAt >= :since ORDER BY loggedAt DESC")
+    fun observeCaffeinatedSince(since: Instant): Flow<List<FoodLogEntity>>
+
+    @Query("SELECT * FROM food_logs WHERE deletedAt IS NULL AND caffeineMg > 0 AND loggedAt >= :since ORDER BY loggedAt DESC")
+    suspend fun getCaffeinatedSinceOnce(since: Instant): List<FoodLogEntity>
+
     @Query("SELECT * FROM food_logs ORDER BY loggedAt DESC, id DESC")
     suspend fun getAllOnce(): List<FoodLogEntity>
 
@@ -950,6 +1061,9 @@ interface FoodLogDao {
 
     @Query("UPDATE food_logs SET deletedAt = :now, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :id")
     suspend fun softDelete(id: Long, now: Instant)
+
+    @Query("UPDATE food_logs SET deletedAt = NULL, updatedAt = :now, syncState = 'PENDING_UPLOAD' WHERE id = :id")
+    suspend fun restore(id: Long, now: Instant)
 }
 
 @Dao
@@ -969,10 +1083,10 @@ interface SyncStateDao {
     @Query("UPDATE workouts SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND isInProgress = 0 AND updatedAt <= :cutoff")
     suspend fun markWorkoutsSynced(cutoff: Instant)
 
-    @Query("UPDATE workout_exercises SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    @Query("UPDATE workout_exercises SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff AND workoutId IN (SELECT id FROM workouts WHERE isInProgress = 0)")
     suspend fun markWorkoutExercisesSynced(cutoff: Instant)
 
-    @Query("UPDATE workout_sets SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")
+    @Query("UPDATE workout_sets SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff AND workoutExerciseId IN (SELECT we.id FROM workout_exercises we INNER JOIN workouts w ON we.workoutId = w.id WHERE w.isInProgress = 0)")
     suspend fun markWorkoutSetsSynced(cutoff: Instant)
 
     @Query("UPDATE body_weights SET syncState = 'SYNCED' WHERE syncState != 'SYNCED' AND updatedAt <= :cutoff")

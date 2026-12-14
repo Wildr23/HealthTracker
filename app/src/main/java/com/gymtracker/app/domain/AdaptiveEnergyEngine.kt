@@ -81,7 +81,8 @@ object AdaptiveEnergyEngine {
         currentTargetKcal: Int,
         targetWeeklyWeightDeltaKg: Double,
         referenceDate: LocalDate = LocalDate.now(),
-        minValidDailyKcal: Double = MIN_VALID_DAILY_KCAL
+        minValidDailyKcal: Double = MIN_VALID_DAILY_KCAL,
+        excludeDate: LocalDate? = null
     ): AdaptiveEnergyRecommendation {
         val windowStart = referenceDate.minusDays(13)
         val recentStart = referenceDate.minusDays(6)
@@ -107,11 +108,12 @@ object AdaptiveEnergyEngine {
             .values
             .toList()
 
-        // Filter valid calorie days within the 14-day window
+        // Filter valid calorie days within the 14-day window (excluding incomplete current day when specified)
         val validCalories = dailyCalories
             .filter { pt ->
                 !pt.date.isBefore(windowStart) &&
                     !pt.date.isAfter(referenceDate) &&
+                    (excludeDate == null || pt.date != excludeDate) &&
                     pt.totalKcal.isFinite()
             }
             .groupBy { it.date }

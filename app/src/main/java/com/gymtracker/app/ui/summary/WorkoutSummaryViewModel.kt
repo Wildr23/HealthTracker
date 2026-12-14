@@ -66,6 +66,7 @@ data class SummaryUiState(
 
 @HiltViewModel
 class WorkoutSummaryViewModel @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
     savedStateHandle: SavedStateHandle,
     private val workoutRepository: WorkoutRepository,
     private val routineDao: RoutineDao,
@@ -74,6 +75,7 @@ class WorkoutSummaryViewModel @Inject constructor(
     private val healthSyncRepository: HealthSyncRepository,
     private val supplementRepository: SupplementRepository,
     private val aiCoachRepository: AiCoachRepository,
+    private val metricsRecomputer: com.gymtracker.app.data.repo.WorkoutMetricsRecomputer,
     prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
 
@@ -278,6 +280,40 @@ class WorkoutSummaryViewModel @Inject constructor(
                 linkedWorkoutId = workoutId,
                 scheduleId = scheduleId
             )
+        }
+    }
+
+    fun updateCompletedSet(
+        set: com.gymtracker.app.data.db.WorkoutSetEntity,
+        workoutExercise: com.gymtracker.app.data.db.WorkoutExerciseEntity,
+        newWeightKg: Double?,
+        newReps: Int?,
+        newNote: String?
+    ) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val now = Instant.now()
+                database.workoutDao().updateWorkoutSet(
+                    set.copy(
+                        weightKg = newWeightKg,
+                        reps = newReps,
+                        updatedAt = now,
+                        syncState = com.gymtracker.app.data.db.SyncState.PENDING_UPLOAD
+                    )
+                )
+                val cleanNote = newNote?.trim()?.ifBlank { null }
+                if (cleanNote != workoutExercise.note) {
+                    database.workoutDao().updateWorkoutExercise(
+                        workoutExercise.copy(
+                            note = cleanNote,
+                            updatedAt = now,
+                            syncState = com.gymtracker.app.data.db.SyncState.PENDING_UPLOAD
+                        )
+                    )
+                }
+                metricsRecomputer.recompute(workoutId)
+            }
+            com.gymtracker.app.work.CloudSyncWorker.enqueueDebouncedIncremental(appContext)
         }
     }
 

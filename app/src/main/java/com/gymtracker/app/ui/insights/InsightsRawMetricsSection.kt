@@ -121,10 +121,10 @@ fun UnderTheHoodRawMetricsCard(
                                 VolumeZoneStatus.ABOVE_MRV -> semantic.statusAlert
                             }
                             val zoneLabel = when (mv.status) {
-                                VolumeZoneStatus.BELOW_MEV -> "< MEV (${mv.mev})"
-                                VolumeZoneStatus.OPTIMAL_MAV -> "MAV (${mv.mavLow}–${mv.mavHigh})"
-                                VolumeZoneStatus.APPROACHING_MRV -> "Near MRV (${mv.mrv})"
-                                VolumeZoneStatus.ABOVE_MRV -> "> MRV (${mv.mrv})"
+                                VolumeZoneStatus.BELOW_MEV -> stringResource(R.string.insights_vol_below_mev, mv.mev)
+                                VolumeZoneStatus.OPTIMAL_MAV -> stringResource(R.string.insights_vol_optimal_mav, mv.mavLow, mv.mavHigh)
+                                VolumeZoneStatus.APPROACHING_MRV -> stringResource(R.string.insights_vol_near_mrv, mv.mrv)
+                                VolumeZoneStatus.ABOVE_MRV -> stringResource(R.string.insights_vol_above_mrv, mv.mrv)
                             }
                             val setsLabel = if (mv.effectiveSets % 1.0 == 0.0) {
                                 "${mv.effectiveSets.toInt()}"
@@ -200,7 +200,7 @@ fun UnderTheHoodRawMetricsCard(
                                 plat.forEach { item ->
                                     RawTrendExerciseRow(
                                         name = if (isUk) item.nameUk else item.nameEn,
-                                        badge = "${item.sessionsCount} sess.",
+                                        badge = stringResource(R.string.insights_sessions_short, item.sessionsCount),
                                         sub = "${PrEngine.formatKg(item.latestE1rmKg)} ${stringResource(R.string.unit_kg)} e1RM",
                                         color = semantic.statusCaution,
                                         icon = Icons.Default.HorizontalRule,

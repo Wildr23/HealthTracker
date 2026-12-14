@@ -1,10 +1,12 @@
 package com.gymtracker.app.ui.settings
 
+import android.content.Context
 import android.net.Uri
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gymtracker.app.R
 import com.gymtracker.app.data.ai.AiModelRouter
 import com.gymtracker.app.data.ai.AiTaskRole
 import com.gymtracker.app.data.cloud.CloudSyncManager
@@ -23,6 +25,7 @@ import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.BackupRepository
 import com.gymtracker.app.data.scale.XiaomiScaleBleController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +50,7 @@ data class SettingsUiState(
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val prefsRepo: UserPreferencesRepository,
     private val healthDataSource: HealthDataSource,
     private val backupRepository: BackupRepository,
@@ -144,14 +148,18 @@ class SettingsViewModel @Inject constructor(
             prefsRepo.setGeminiApiKey(apiKey)
             prefsRepo.setGeminiModel(model)
             if (apiKey.isBlank()) {
-                statusMsg.value = "Gemini API key cleared"
+                statusMsg.value = context.getString(R.string.settings_msg_ai_key_cleared)
             } else {
                 syncingAiModels.value = true
                 val synced = aiModelRouter.syncAvailableModels(apiKey)
                 syncingAiModels.value = false
                 statusMsg.value = synced.fold(
-                    onSuccess = { map -> "Gemini AI configured • ${map.values.flatten().distinct().size} models synced ✓" },
-                    onFailure = { "Gemini API key saved (model sync failed: ${it.message ?: "network"})" }
+                    onSuccess = { map ->
+                        context.getString(R.string.settings_msg_ai_configured, map.values.flatten().distinct().size)
+                    },
+                    onFailure = {
+                        context.getString(R.string.settings_msg_ai_saved_sync_failed, it.message ?: "network")
+                    }
                 )
             }
         }
@@ -164,8 +172,12 @@ class SettingsViewModel @Inject constructor(
             val res = aiModelRouter.syncAvailableModels()
             syncingAiModels.value = false
             statusMsg.value = res.fold(
-                onSuccess = { map -> "Synced ${map.values.flatten().distinct().size} Gemini models ✓" },
-                onFailure = { err -> "Model sync failed: ${err.message ?: "error"}" }
+                onSuccess = { map ->
+                    context.getString(R.string.settings_msg_ai_models_synced, map.values.flatten().distinct().size)
+                },
+                onFailure = { err ->
+                    context.getString(R.string.settings_msg_ai_models_sync_failed, err.message ?: "error")
+                }
             )
         }
     }
@@ -182,7 +194,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             prefsRepo.setGeminiApiKey(null)
             prefsRepo.setAiDiscoveredModelsJson(null)
-            statusMsg.value = "Gemini API key cleared"
+            statusMsg.value = context.getString(R.string.settings_msg_ai_key_cleared)
         }
     }
 
@@ -214,7 +226,7 @@ class SettingsViewModel @Inject constructor(
             runningAudit.value = true
             runCatching { healthDataSource.runFullHealthConnectAudit(days) }
                 .onSuccess { report -> auditReportFlow.value = report }
-                .onFailure { err -> statusMsg.value = err.message ?: "Audit failed" }
+                .onFailure { err -> statusMsg.value = err.message ?: context.getString(R.string.settings_msg_audit_failed) }
             runningAudit.value = false
         }
     }
@@ -239,6 +251,18 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { prefsRepo.setWatchSourcePackage(pkg) }
     }
 
+    fun setHeightCm(cm: Int) {
+        viewModelScope.launch { prefsRepo.setHeightCm(cm) }
+    }
+
+    fun setBirthYear(year: Int) {
+        viewModelScope.launch { prefsRepo.setBirthYear(year) }
+    }
+
+    fun setIsMale(isMale: Boolean) {
+        viewModelScope.launch { prefsRepo.setIsMale(isMale) }
+    }
+
     fun setHrMax(hrMax: Int) {
         viewModelScope.launch { prefsRepo.setHrMax(hrMax) }
     }
@@ -254,16 +278,16 @@ class SettingsViewModel @Inject constructor(
     fun exportBackup(uri: Uri) {
         viewModelScope.launch {
             runCatching { backupRepository.exportJsonToUri(uri) }
-                .onSuccess { cnt -> statusMsg.value = "Backup exported ($cnt workouts)" }
-                .onFailure { err -> statusMsg.value = err.message ?: "Export error" }
+                .onSuccess { cnt -> statusMsg.value = context.getString(R.string.settings_msg_backup_exported, cnt) }
+                .onFailure { err -> statusMsg.value = err.message ?: context.getString(R.string.settings_msg_export_error) }
         }
     }
 
     fun importBackup(uri: Uri) {
         viewModelScope.launch {
             runCatching { backupRepository.importJsonFromUri(uri) }
-                .onSuccess { cnt -> statusMsg.value = "Restored $cnt workouts" }
-                .onFailure { err -> statusMsg.value = err.message ?: "Restore error" }
+                .onSuccess { cnt -> statusMsg.value = context.getString(R.string.settings_msg_backup_restored, cnt) }
+                .onFailure { err -> statusMsg.value = err.message ?: context.getString(R.string.settings_msg_restore_error) }
         }
     }
 
@@ -278,7 +302,7 @@ class SettingsViewModel @Inject constructor(
     fun saveSupabaseConfig(url: String, key: String) {
         viewModelScope.launch {
             prefsRepo.setSupabaseConfig(url, key)
-            statusMsg.value = "Supabase server config saved"
+            statusMsg.value = context.getString(R.string.settings_msg_supabase_saved)
         }
     }
 
@@ -287,10 +311,10 @@ class SettingsViewModel @Inject constructor(
             syncingCloud.value = true
             runCatching { cloudSyncManager.signIn(email, password) }
                 .onSuccess { session ->
-                    statusMsg.value = "Signed in as ${session.email ?: session.userId}"
+                    statusMsg.value = context.getString(R.string.settings_msg_signed_in, session.email ?: session.userId)
                 }
                 .onFailure { err ->
-                    statusMsg.value = err.message ?: "Sign-in failed"
+                    statusMsg.value = err.message ?: context.getString(R.string.settings_msg_sign_in_failed)
                 }
             syncingCloud.value = false
         }
@@ -303,13 +327,13 @@ class SettingsViewModel @Inject constructor(
                 .onSuccess { res ->
                     statusMsg.value = when (res) {
                         is SupabaseAuthResult.Session ->
-                            "Account created & signed in (${res.email ?: res.userId})"
+                            context.getString(R.string.settings_msg_signed_up_in, res.email ?: res.userId)
                         is SupabaseAuthResult.ConfirmationRequired ->
-                            "Account created! Check ${res.email ?: "your email"} to confirm, then Sign In"
+                            context.getString(R.string.settings_msg_signed_up_confirm, res.email ?: "email")
                     }
                 }
                 .onFailure { err ->
-                    statusMsg.value = err.message ?: "Sign-up failed"
+                    statusMsg.value = err.message ?: context.getString(R.string.settings_msg_sign_up_failed)
                 }
             syncingCloud.value = false
         }
@@ -318,7 +342,7 @@ class SettingsViewModel @Inject constructor(
     fun signOutSupabase() {
         viewModelScope.launch {
             cloudSyncManager.signOut()
-            statusMsg.value = "Signed out from Supabase"
+            statusMsg.value = context.getString(R.string.settings_msg_signed_out)
         }
     }
 
@@ -331,10 +355,15 @@ class SettingsViewModel @Inject constructor(
             syncingCloud.value = true
             runCatching { cloudSyncManager.syncNow() }
                 .onSuccess { sum ->
-                    statusMsg.value = "Cloud synced: ${sum.workoutsUploaded} workouts, ${sum.setsUploaded} sets, ${sum.scaleReadingsUploaded} scale snapshots"
+                    statusMsg.value = context.getString(
+                        R.string.settings_msg_cloud_synced,
+                        sum.workoutsUploaded,
+                        sum.setsUploaded,
+                        sum.scaleReadingsUploaded
+                    )
                 }
                 .onFailure { err ->
-                    statusMsg.value = err.message ?: "Cloud sync error"
+                    statusMsg.value = err.message ?: context.getString(R.string.settings_msg_cloud_sync_error)
                 }
             syncingCloud.value = false
         }
@@ -345,10 +374,15 @@ class SettingsViewModel @Inject constructor(
             syncingCloud.value = true
             runCatching { cloudSyncManager.restoreFromCloud() }
                 .onSuccess { sum ->
-                    statusMsg.value = "Restored from cloud: ${sum.workoutsRestored} workouts, ${sum.bodyWeightsRestored} weight logs, ${sum.scaleReadingsRestored} scale snapshots"
+                    statusMsg.value = context.getString(
+                        R.string.settings_msg_cloud_restored,
+                        sum.workoutsRestored,
+                        sum.bodyWeightsRestored,
+                        sum.scaleReadingsRestored
+                    )
                 }
                 .onFailure { err ->
-                    statusMsg.value = err.message ?: "Cloud restore error"
+                    statusMsg.value = err.message ?: context.getString(R.string.settings_msg_cloud_restore_error)
                 }
             syncingCloud.value = false
         }
@@ -363,12 +397,13 @@ class SettingsViewModel @Inject constructor(
                     reportPdfExporter.exportMarkdownFile(days, isUk)
                 }
                 val mime = if (isPdf) "application/pdf" else "text/markdown"
-                reportPdfExporter.shareExportedFile(file, mime, chooserTitle)
+                val shared = reportPdfExporter.shareExportedFile(file, mime, chooserTitle)
+                if (!shared) error(context.getString(R.string.settings_export_share_error))
                 file.name
             }.onSuccess { fileName ->
-                statusMsg.value = "Exported: $fileName"
+                statusMsg.value = context.getString(R.string.settings_msg_exported_file, fileName)
             }.onFailure { err ->
-                statusMsg.value = err.message ?: "Export error"
+                statusMsg.value = err.message ?: context.getString(R.string.settings_msg_export_error)
             }
         }
     }

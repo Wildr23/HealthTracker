@@ -7,6 +7,7 @@ import com.gymtracker.app.data.db.SavedFoodDao
 import com.gymtracker.app.data.db.SavedFoodEntity
 import com.gymtracker.app.domain.MealSuggestion
 import com.gymtracker.app.domain.MealSuggestionTag
+import com.gymtracker.app.domain.normalizeFoodName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -33,11 +34,22 @@ data class ParsedFoodItem(
     val fatG: Double,
     val carbsG: Double,
     val fiberG: Double = 0.0,
+    val caffeineMg: Int = 0,
+    val nameUk: String = "",
+    val nameEn: String = "",
     val mealType: MealType? = null,
     val source: FoodLogSource = FoodLogSource.AI_TEXT,
     val matchedSavedFoodId: Long? = null,
     val confidence: Double = 0.85
-)
+) {
+    fun localizedName(isUk: Boolean): String =
+        if (isUk) nameUk.ifBlank { name } else nameEn.ifBlank { name }
+}
+
+enum class FoodParseStage {
+    CHECKING_CATALOG,
+    CALCULATING_AI
+}
 
 data class FoodParseResult(
     val items: List<ParsedFoodItem>,
@@ -59,20 +71,44 @@ class FoodAiParser @Inject constructor(
     suspend fun parseText(
         input: String,
         defaultMealType: MealType? = null,
-        savedFoodsOverride: List<SavedFoodEntity>? = null
+        savedFoodsOverride: List<SavedFoodEntity>? = null,
+        onStageChanged: ((FoodParseStage) -> Unit)? = null
     ): FoodParseResult {
         val trimmed = input.trim()
         if (trimmed.isBlank()) {
             return FoodParseResult(items = emptyList(), usedOfflineFallback = false)
         }
 
+        // Stage 1: Deterministic local saved_foods catalog matching first
+        onStageChanged?.invoke(FoodParseStage.CHECKING_CATALOG)
+        val catalog = savedFoodsOverride ?: savedFoodDao.getActiveOnce()
+        val (localMatched, unmatchedSegments) = matchLocalCatalogSegments(
+            query = trimmed,
+            savedFoods = catalog,
+            defaultMealType = defaultMealType,
+            minScore = LOCAL_FIRST_MIN_SCORE
+        )
+
+        if (localMatched.isNotEmpty() && unmatchedSegments.isEmpty()) {
+            Log.d(TAG, "parseText resolved 100% locally via saved_foods (${localMatched.size} item(s)); skipping Gemini")
+            return FoodParseResult(
+                items = localMatched,
+                usedOfflineFallback = false,
+                modelUsed = LOCAL_CATALOG_MODEL
+            )
+        }
+
+        // Stage 2: Call Gemini only for unmatched segments (or full input if nothing matched locally)
+        onStageChanged?.invoke(FoodParseStage.CALCULATING_AI)
+        val aiQuery = if (unmatchedSegments.isNotEmpty()) unmatchedSegments.joinToString(", ") else trimmed
         val aiResult = aiModelRouter.generateText(
             role = AiTaskRole.FAST_TEXT,
             systemPrompt = TEXT_SYSTEM_PROMPT,
-            userPrompt = "Parse this food entry into JSON items:\n$trimmed",
+            userPrompt = "Parse food:\n$aiQuery",
             jsonMode = true,
             temperature = 0.1,
-            maxOutputTokens = 1024
+            maxOutputTokens = 1024,
+            minimalThinking = true
         )
 
         if (aiResult.isSuccess) {
@@ -83,9 +119,9 @@ class FoodAiParser @Inject constructor(
                 defaultMealType = defaultMealType
             )
             if (parsed.isNotEmpty()) {
-                Log.d(TAG, "parseText succeeded via ${routed.modelUsed}: ${parsed.size} item(s)")
+                Log.d(TAG, "parseText succeeded via ${routed.modelUsed}: ${localMatched.size} local + ${parsed.size} AI item(s)")
                 return FoodParseResult(
-                    items = parsed,
+                    items = localMatched + parsed,
                     usedOfflineFallback = false,
                     modelUsed = routed.modelUsed
                 )
@@ -96,14 +132,22 @@ class FoodAiParser @Inject constructor(
         }
 
         // Offline / error fallback via fuzzy search over personal saved_foods catalog
-        val catalog = savedFoodsOverride ?: savedFoodDao.getActiveOnce()
-        val fallbackItems = offlineFuzzySearch(
-            query = trimmed,
-            savedFoods = catalog,
-            defaultMealType = defaultMealType
-        )
+        val fallbackForUnmatched = if (unmatchedSegments.isNotEmpty()) {
+            offlineFuzzySearch(
+                query = unmatchedSegments.joinToString(", "),
+                savedFoods = catalog,
+                defaultMealType = defaultMealType
+            )
+        } else {
+            offlineFuzzySearch(
+                query = trimmed,
+                savedFoods = catalog,
+                defaultMealType = defaultMealType
+            )
+        }
+        val combined = localMatched + fallbackForUnmatched
         return FoodParseResult(
-            items = fallbackItems,
+            items = combined,
             usedOfflineFallback = true,
             warning = aiResult.exceptionOrNull()?.message
         )
@@ -219,7 +263,8 @@ class FoodAiParser @Inject constructor(
             userPrompt = userPrompt,
             jsonMode = true,
             temperature = 0.45,
-            maxOutputTokens = 1024
+            maxOutputTokens = 1024,
+            minimalThinking = true
         ).getOrThrow()
 
         val ideas = parseAiMealIdeasJson(
@@ -228,13 +273,15 @@ class FoodAiParser @Inject constructor(
             isUk = isUk
         )
         if (ideas.isEmpty()) {
-            error("AI returned no meal ideas")
+            error(if (isUk) "ШІ не зміг підібрати ідеї страв. Спробуйте ще раз." else "AI returned no meal ideas. Please try again.")
         }
         ideas.take(3)
     }
 
     companion object {
         private const val TAG = "FoodAiParser"
+        const val LOCAL_CATALOG_MODEL = "local_catalog"
+        const val LOCAL_FIRST_MIN_SCORE = 0.80
         private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
         private val NUMBER_TOKEN_REGEX = Regex("""-?\d+(?:[.,]\d+)?""")
 
@@ -243,59 +290,45 @@ class FoodAiParser @Inject constructor(
         private val MULTIPLIER_REGEX = Regex("""^\s*(\d+(?:[.,]\d+)?)\s*[xх×*]\s*""", RegexOption.IGNORE_CASE)
         private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{Nd}\s]+""")
 
-        private const val TEXT_SYSTEM_PROMPT = """You are a precise sports nutrition parser supporting Ukrainian and English.
-Extract every food item from the user's input and estimate realistic cooked/as-eaten weight in grams and macronutrients.
-Return ONLY valid JSON matching this exact schema (no markdown, no prose):
-{
-  "items": [
-    {
-      "name": "string (concise food name in the same language as input)",
-      "grams": 150.0,
-      "kcal": 248.0,
-      "protein_g": 46.5,
-      "fat_g": 5.4,
-      "carbs_g": 0.0,
-      "fiber_g": 0.0,
-      "meal_type": "BREAKFAST|LUNCH|DINNER|SNACK or null",
-      "confidence": 0.9
-    }
-  ]
-}
-Rules:
-- All numeric fields must be non-negative numbers.
-- grams must be > 0.
-- Keep kcal consistent with 4*protein_g + 4*carbs_g + 9*fat_g (within ~15%)."""
+        private const val TEXT_SYSTEM_PROMPT = """Sports nutrition parser (UK/EN). Return ONLY compact JSON (no markdown):
+{"items":[{"name":"string","name_uk":"Українська назва","name_en":"English name","grams":150,"kcal":248,"protein_g":46.5,"fat_g":5.4,"carbs_g":0,"fiber_g":0,"caffeine_mg":0,"meal_type":"BREAKFAST|LUNCH|DINNER|SNACK|null","confidence":0.9}]}
+Rules: ALWAYS provide BOTH name_uk (natural Ukrainian) and name_en (natural English) even for English-only inputs. Set caffeine_mg to realistic integer mg for caffeinated drinks/foods (espresso ~64-75, americano ~95, cappuccino/latte ~75, black tea ~50, green tea ~30, cola 330ml ~33, energy drink 250ml ~80, dark chocolate 70% 25g ~20), or 0 for non-caffeinated foods. grams>0, macros>=0, kcal~=4*protein_g+4*carbs_g+9*fat_g."""
 
         private const val VISION_INSTRUCTION = """You are a precise sports nutrition vision parser supporting Ukrainian and English.
 Analyze the provided image carefully and handle BOTH cases:
-Case A — Cooked meal / plate / bowl / food photo:
-- Identify every distinct food item visible and estimate realistic cooked/as-eaten weight in grams and macronutrients.
+Case A — Cooked meal / plate / bowl / food / drink photo:
+- Identify every distinct food/drink item visible and estimate realistic cooked/as-eaten weight in grams (or ml for drinks), macronutrients, and caffeine_mg.
 
-Case B — Packaged food product (front-of-package OR nutrition facts / КБЖУ / Поживна цінність label):
-- Extract the product name (in the label's language, Ukrainian or English).
+Case B — Packaged food/drink product (front-of-package OR nutrition facts / КБЖУ / Поживна цінність label):
+- Extract the product name AND ALWAYS provide BOTH "name_uk" (natural Ukrainian translation/adaptation) and "name_en" (English name), even when scanning English-only packaging!
 - If a per-100g nutrition table (КБЖУ / на 100 г / per 100g) is visible, read exact kcal, protein_g, fat_g, carbs_g, fiber_g.
-- If a net weight / package weight or serving size is also clearly visible, scale macros to that weight and set "grams" to that weight.
+- If a net weight / package weight or serving size is also clearly visible, scale macros and caffeine_mg to that weight and set "grams" to that weight.
 - If ONLY a per-100g table is visible and total net weight is NOT shown, set "grams": 100.0 and return the exact per-100g values (NEVER fail or return empty just because total grams is missing).
-- If only the front of the package is visible without a nutrition table, identify the packaged food product and estimate realistic macros for the visible net weight (or 100.0g if unknown).
+- If only the front of the package is visible without a nutrition table, identify the packaged food/drink product and estimate realistic macros and caffeine_mg for the visible net weight (or 100.0g if unknown).
 
 Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
 {
   "items": [
     {
       "name": "string",
+      "name_uk": "Українська назва продукту",
+      "name_en": "English product name",
       "grams": 100.0,
       "kcal": 250.0,
       "protein_g": 20.0,
       "fat_g": 8.0,
       "carbs_g": 24.0,
       "fiber_g": 3.0,
+      "caffeine_mg": 0,
       "meal_type": null,
       "confidence": 0.85
     }
   ]
 }
 Rules:
-- All numeric fields must be non-negative JSON numbers (default fiber_g to 0.0 if absent).
+- ALWAYS populate both "name_uk" and "name_en" for every item.
+- All numeric fields must be non-negative JSON numbers (default fiber_g to 0.0 and caffeine_mg to 0 if absent).
+- Estimate realistic caffeine_mg for coffee, espresso, latte, tea, cola, energy drinks, pre-workouts, matcha, and dark chocolate; use 0 for non-caffeinated foods.
 - grams must be > 0 (default to 100.0 if unknown)."""
 
         private const val MEAL_IDEAS_SYSTEM_PROMPT = """You are a practical sports nutrition assistant supporting Ukrainian and English.
@@ -346,7 +379,9 @@ Rules:
             }
 
             return nodes.mapIndexedNotNull { idx, obj ->
-                val name = (obj.str("name") ?: obj.str("title"))?.trim()?.takeIf { it.isNotBlank() }
+                val name = (obj.str("name") ?: obj.str("title"))
+                    ?.let(::normalizeFoodName)
+                    ?.takeIf { it.isNotBlank() }
                     ?: return@mapIndexedNotNull null
                 val reason = (obj.str("reason") ?: obj.str("note") ?: obj.str("description"))?.trim()
                     ?.takeIf { it.isNotBlank() }
@@ -416,10 +451,14 @@ Rules:
             }
 
             return nodes.mapNotNull { obj ->
-                val name = (obj.str("name") ?: obj.str("product_name") ?: obj.str("title"))
-                    ?.trim()
+                val rawNameUk = (obj.str("name_uk") ?: obj.str("nameUk"))?.let(::normalizeFoodName)?.takeIf { it.isNotBlank() }
+                val rawNameEn = (obj.str("name_en") ?: obj.str("nameEn"))?.let(::normalizeFoodName)?.takeIf { it.isNotBlank() }
+                val fallbackName = (obj.str("name") ?: obj.str("product_name") ?: obj.str("title"))
+                    ?.let(::normalizeFoodName)
                     ?.takeIf { it.isNotBlank() }
-                    ?: return@mapNotNull null
+                val name = fallbackName ?: rawNameUk ?: rawNameEn ?: return@mapNotNull null
+                val nameUk = rawNameUk ?: name
+                val nameEn = rawNameEn ?: name
                 val grams = (obj.dbl("grams") ?: obj.dbl("weight_g") ?: obj.dbl("serving_g") ?: obj.dbl("net_weight_g"))
                     ?.takeIf { it > 0.0 }
                     ?: 100.0
@@ -431,6 +470,9 @@ Rules:
                     .coerceAtLeast(0.0)
                 val fiber = (obj.dbl("fiber_g") ?: obj.dbl("fiberG") ?: obj.dbl("fiber") ?: obj.dbl("fiber_per_100g") ?: 0.0)
                     .coerceAtLeast(0.0)
+                val caffeineMg = (obj.dbl("caffeine_mg") ?: obj.dbl("caffeineMg") ?: obj.dbl("caffeine") ?: 0.0)
+                    .coerceIn(0.0, 2000.0)
+                    .roundToInt()
                 val rawKcal = obj.dbl("kcal") ?: obj.dbl("calories") ?: obj.dbl("kcal_per_100g")
                 val kcal = (rawKcal ?: (protein * 4.0 + carbs * 4.0 + fat * 9.0)).coerceAtLeast(0.0)
                 val mealType = (obj.str("meal_type") ?: obj.str("mealType"))
@@ -447,6 +489,9 @@ Rules:
                     fatG = round1(fat),
                     carbsG = round1(carbs),
                     fiberG = round1(fiber),
+                    caffeineMg = caffeineMg,
+                    nameUk = nameUk,
+                    nameEn = nameEn,
                     mealType = mealType,
                     source = source,
                     matchedSavedFoodId = null,
@@ -456,24 +501,24 @@ Rules:
         }
 
         /**
-         * Offline fuzzy search over the user's personal `saved_foods` catalog.
-         * Splits multi-item natural language phrases, extracts gram quantities (e.g. "200г гречки, 150g chicken"),
-         * and scales macros proportionally from `per100g`.
+         * Splits [query] into segments and matches high-confidence hits against [savedFoods],
+         * returning `(matchedItems, unmatchedRawSegments)`.
          */
-        fun offlineFuzzySearch(
+        fun matchLocalCatalogSegments(
             query: String,
             savedFoods: List<SavedFoodEntity>,
             defaultMealType: MealType? = null,
-            minScore: Double = 0.45
-        ): List<ParsedFoodItem> {
+            minScore: Double = LOCAL_FIRST_MIN_SCORE
+        ): Pair<List<ParsedFoodItem>, List<String>> {
             val active = savedFoods.filter { it.deletedAt == null }
-            if (query.isBlank() || active.isEmpty()) return emptyList()
-
             val segments = SEGMENT_SPLIT_REGEX.split(query)
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
+            if (segments.isEmpty()) return emptyList<ParsedFoodItem>() to emptyList()
+            if (active.isEmpty()) return emptyList<ParsedFoodItem>() to segments
 
-            val results = mutableListOf<ParsedFoodItem>()
+            val matched = mutableListOf<ParsedFoodItem>()
+            val unmatched = mutableListOf<String>()
             for (seg in segments) {
                 val gramsMatch = GRAMS_REGEX.find(seg)
                 val explicitGrams = gramsMatch?.groupValues?.getOrNull(1)
@@ -494,7 +539,14 @@ Rules:
                 if (cleanedQuery.isBlank()) continue
 
                 val best = active
-                    .map { food -> food to fuzzyScore(cleanedQuery, normalize(food.name)) }
+                    .map { food ->
+                        val candidates = listOf(food.name, food.nameUk, food.nameEn)
+                            .map(::normalize)
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                        val bestScore = candidates.maxOfOrNull { fuzzyScore(cleanedQuery, it) } ?: 0.0
+                        food to bestScore
+                    }
                     .maxWithOrNull(
                         compareBy<Pair<SavedFoodEntity, Double>> { it.second }
                             .thenBy { it.first.useCount }
@@ -508,23 +560,46 @@ Rules:
                         else -> food.defaultGrams
                     }.coerceAtLeast(1.0)
                     val factor = grams / 100.0
-                    results += ParsedFoodItem(
-                        name = food.name,
+                    val primaryName = normalizeFoodName(food.name).ifBlank { food.name.trim() }
+                    matched += ParsedFoodItem(
+                        name = primaryName,
                         grams = round1(grams),
                         kcal = round1(food.kcalPer100g * factor),
                         proteinG = round1(food.proteinPer100g * factor),
                         fatG = round1(food.fatPer100g * factor),
                         carbsG = round1(food.carbsPer100g * factor),
                         fiberG = round1(food.fiberPer100g * factor),
+                        caffeineMg = (food.caffeineMg * factor).roundToInt().coerceAtLeast(0),
+                        nameUk = food.nameUk.ifBlank { primaryName },
+                        nameEn = food.nameEn.ifBlank { primaryName },
                         mealType = defaultMealType,
                         source = FoodLogSource.CATALOG,
                         matchedSavedFoodId = food.id,
                         confidence = round2(best.second.coerceIn(0.45, 0.99))
                     )
+                } else {
+                    unmatched += seg
                 }
             }
-            return results
+            return matched to unmatched
         }
+
+        /**
+         * Offline fuzzy search over the user's personal `saved_foods` catalog.
+         * Splits multi-item natural language phrases, extracts gram quantities (e.g. "200г гречки, 150g chicken"),
+         * and scales macros proportionally from `per100g`.
+         */
+        fun offlineFuzzySearch(
+            query: String,
+            savedFoods: List<SavedFoodEntity>,
+            defaultMealType: MealType? = null,
+            minScore: Double = 0.45
+        ): List<ParsedFoodItem> = matchLocalCatalogSegments(
+            query = query,
+            savedFoods = savedFoods,
+            defaultMealType = defaultMealType,
+            minScore = minScore
+        ).first
 
         internal fun fuzzyScore(queryNorm: String, candidateNorm: String): Double {
             if (queryNorm.isBlank() || candidateNorm.isBlank()) return 0.0

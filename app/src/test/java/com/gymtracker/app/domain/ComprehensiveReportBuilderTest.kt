@@ -134,7 +134,7 @@ class ComprehensiveReportBuilderTest {
         assertTrue(docUk.markdown.contains("104.0 кг"))
         assertTrue(docUk.markdown.contains("-2.0 кг"))
         assertTrue(docUk.markdown.contains("Penicillin"))
-        assertTrue(docUk.markdown.contains("SMARTLAB"))
+        assertFalse("Anonymized report must not leak labName", docUk.markdown.contains("SMARTLAB"))
         assertFalse("Report must never include HRV", docUk.markdown.contains("HRV", ignoreCase = true))
 
         val docEn = ComprehensiveReportBuilder.build(

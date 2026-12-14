@@ -178,6 +178,36 @@ class ScaleReadingsRepository @Inject constructor(
         CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
+    /**
+     * Deletes a weigh-in cleanly:
+     * 1. Soft-deletes the `body_weights` row (`deletedAt = now, syncState = PENDING_UPLOAD`).
+     * 2. Removes any matching Xiaomi [ScaleReadingSnapshot] for that date from DataStore.
+     * 3. Refreshes home-screen widgets and enqueues debounced Supabase sync.
+     */
+    suspend fun deleteWeighIn(entry: BodyWeightEntity) {
+        val now = Instant.now()
+        bodyWeightDao.softDelete(entry.id, now)
+        deleteReadingForDate(entry.date)
+        WidgetRefresher.refreshAll(context)
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
+    }
+
+    /**
+     * Removes a single date's [ScaleReadingSnapshot] from DataStore so dashboard composition
+     * metrics immediately recompute from the next most recent reading.
+     */
+    suspend fun deleteReadingForDate(date: LocalDate) {
+        val dateIso = date.toString()
+        context.scaleReadingsStore.edit { prefs ->
+            val current = prefs[Keys.SNAPSHOTS_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<Map<String, ScaleReadingSnapshot>>(raw) }.getOrNull()
+            }?.toMutableMap() ?: return@edit
+            if (current.remove(dateIso) != null) {
+                prefs[Keys.SNAPSHOTS_JSON] = json.encodeToString(current)
+            }
+        }
+    }
+
     suspend fun exportHistoryToHealthConnect(maxDays: Int = 90): Pair<Int, Int> {
         val sorted = readingsByDate.first()
             .entries

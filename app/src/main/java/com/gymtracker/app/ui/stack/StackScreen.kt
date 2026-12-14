@@ -54,9 +54,11 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -66,7 +68,10 @@ import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -75,6 +80,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import com.gymtracker.app.ui.common.GuardedModalBottomSheet
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -136,7 +142,6 @@ import com.gymtracker.app.domain.CaffeineSleepStatus
 import com.gymtracker.app.domain.CyclePhase
 import com.gymtracker.app.domain.IngredientTag
 import com.gymtracker.app.domain.InteractionKind
-import com.gymtracker.app.domain.PersonalizedStackAdvice
 import com.gymtracker.app.domain.StackInteraction
 import com.gymtracker.app.domain.StackRecommendationCard
 import com.gymtracker.app.domain.StackRecommendationCategory
@@ -173,7 +178,8 @@ private data class ScheduleDraft(
     val remoteId: String? = null,
     val trigger: SupplementTrigger = SupplementTrigger.WITH_MEAL,
     val timeOfDay: LocalTime? = LocalTime.of(9, 0),
-    val daysOfWeekMask: Int = 0b1111111
+    val daysOfWeekMask: Int = 0b1111111,
+    val onlyOnWorkoutDays: Boolean = false
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -183,6 +189,9 @@ fun StackScreen(
     onPrefillConsumed: () -> Unit = {},
     requestedTab: Int? = null,
     onRequestedTabConsumed: () -> Unit = {},
+    openFoodQuickAdd: Boolean = false,
+    onOpenFoodQuickAddConsumed: () -> Unit = {},
+    onSelectedTabChanged: (Int) -> Unit = {},
     viewModel: StackViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -205,6 +214,8 @@ fun StackScreen(
     var caffeineDialogTarget by remember { mutableStateOf<StackLogEntryUi?>(null) }
     var showCustomCaffeineDialog by rememberSaveable { mutableStateOf(false) }
     var showWebSearchDialog by rememberSaveable { mutableStateOf(false) }
+    var showHistorySheet by rememberSaveable { mutableStateOf(false) }
+    var showStackMoreMenu by remember { mutableStateOf(false) }
 
     val editingWithSchedules = remember(state.shelfItems, editingItemId) {
         val id = editingItemId ?: return@remember null
@@ -215,9 +226,13 @@ fun StackScreen(
         viewModel.setSelectedDayOffset(selectedDayOffset)
     }
 
+    LaunchedEffect(selectedTab) {
+        onSelectedTabChanged(selectedTab)
+    }
+
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
-            selectedTab = requestedTab.coerceIn(0, 2)
+            selectedTab = requestedTab.coerceIn(0, 1)
             if (selectedTab == 1) stackSubSection = 0
             onRequestedTabConsumed()
         }
@@ -355,7 +370,7 @@ fun StackScreen(
                 .padding(innerPadding)
         ) {
             TabRow(
-                selectedTabIndex = selectedTab,
+                selectedTabIndex = selectedTab.coerceIn(0, 1),
                 containerColor = MaterialTheme.colorScheme.background
             ) {
                 Tab(
@@ -368,19 +383,18 @@ fun StackScreen(
                     onClick = { selectedTab = 1 },
                     text = { Text(stringResource(R.string.stack_tab_stack), maxLines = 1) }
                 )
-                Tab(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    text = { Text(stringResource(R.string.stack_tab_history), maxLines = 1) }
-                )
             }
 
-            // Stack sub-section toggle (Today | My Stack) + unified header action bar
+            // Compact single-row Stack sub-header: Today | My Stack + [+ Add] + [More menu]
             if (selectedTab == 1) {
+                val bottlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) viewModel.scanSupplementBottleUri(uri, isUk)
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
@@ -393,18 +407,7 @@ fun StackScreen(
                         onClick = { stackSubSection = 1 },
                         label = { Text(stringResource(R.string.stack_tab_inventory), maxLines = 1) }
                     )
-                }
-
-                val bottlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-                    if (uri != null) viewModel.scanSupplementBottleUri(uri, isUk)
-                }
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                    Spacer(Modifier.weight(1f))
                     AssistChip(
                         onClick = {
                             editingItemId = null
@@ -414,48 +417,75 @@ fun StackScreen(
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = ElectricBlue) },
                         label = { Text(stringResource(R.string.stack_action_add_short), maxLines = 1) }
                     )
-                    if (state.hasGeminiKey) {
-                        AssistChip(
-                            onClick = { bottlePicker.launch(arrayOf("image/*")) },
-                            enabled = !state.isScanningBottle,
-                            leadingIcon = {
-                                if (state.isScanningBottle) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = GoldPr)
-                                }
-                            },
-                            label = {
-                                Text(
-                                    text = stringResource(
-                                        if (state.isScanningBottle) R.string.stack_action_scanning
-                                        else R.string.stack_action_scan_bottle
-                                    ),
-                                    maxLines = 1
+                    Box {
+                        IconButton(onClick = { showStackMoreMenu = true }) {
+                            if (state.isScanningBottle) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = stringResource(R.string.stack_action_more),
+                                    tint = if (state.activeConflictCount > 0) CoralEnergy else MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                        )
-                        AssistChip(
-                            onClick = { showWebSearchDialog = true },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp), tint = ElectricBlue) },
-                            label = { Text(stringResource(R.string.stack_action_web_search), maxLines = 1) }
-                        )
-                    }
-                    AssistChip(
-                        onClick = { showCompatGuide = true },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.MenuBook,
-                                contentDescription = stringResource(R.string.stack_compat_guide_btn),
-                                modifier = Modifier.size(16.dp),
-                                tint = if (state.activeConflictCount > 0) CoralEnergy else ElectricBlue
-                            )
-                        },
-                        label = {
-                            val badge = if (state.activeConflictCount > 0) " (${state.activeConflictCount})" else ""
-                            Text("${stringResource(R.string.stack_action_guide_short)}$badge", maxLines = 1)
                         }
-                    )
+                        DropdownMenu(
+                            expanded = showStackMoreMenu,
+                            onDismissRequest = { showStackMoreMenu = false }
+                        ) {
+                            if (state.hasGeminiKey) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(
+                                                if (state.isScanningBottle) R.string.stack_action_scanning
+                                                else R.string.stack_action_scan_bottle
+                                            )
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = GoldPr) },
+                                    enabled = !state.isScanningBottle,
+                                    onClick = {
+                                        showStackMoreMenu = false
+                                        bottlePicker.launch(arrayOf("image/*"))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.stack_action_web_search)) },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = ElectricBlue) },
+                                    onClick = {
+                                        showStackMoreMenu = false
+                                        showWebSearchDialog = true
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    val badge = if (state.activeConflictCount > 0) " (${state.activeConflictCount})" else ""
+                                    Text("${stringResource(R.string.stack_action_guide_short)}$badge")
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.MenuBook,
+                                        contentDescription = null,
+                                        tint = if (state.activeConflictCount > 0) CoralEnergy else ElectricBlue
+                                    )
+                                },
+                                onClick = {
+                                    showStackMoreMenu = false
+                                    showCompatGuide = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.stack_tab_history)) },
+                                leadingIcon = { Icon(Icons.Default.History, contentDescription = null, tint = ElectricBlue) },
+                                onClick = {
+                                    showStackMoreMenu = false
+                                    showHistorySheet = true
+                                }
+                            )
+                        }
+                    }
                 }
 
                 if (state.hasGeminiKey) {
@@ -490,7 +520,7 @@ fun StackScreen(
                                     OutlinedTextField(
                                         value = doseStr,
                                         onValueChange = { doseStr = it },
-                                        label = { Text("${if (isUk) "Доза" else "Dose"} (${draft.unit.name})") },
+                                        label = { Text("${if (isUk) "Доза" else "Dose"} (${com.gymtracker.app.domain.EnumDisplayLabels.supplementUnit(draft.unit, isUk)})") },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         singleLine = true,
                                         modifier = Modifier.weight(1f)
@@ -621,8 +651,12 @@ fun StackScreen(
             }
 
             when (selectedTab) {
-                0 -> NutritionTab(snackbarHostState = snackbarHostState)
-                1 -> if (stackSubSection == 0) {
+                0 -> NutritionTab(
+                    snackbarHostState = snackbarHostState,
+                    openQuickAdd = openFoodQuickAdd,
+                    onOpenQuickAddConsumed = onOpenFoodQuickAddConsumed
+                )
+                else -> if (stackSubSection == 0) {
                     StackTodayTab(
                         state = state,
                         isUk = isUk,
@@ -649,8 +683,7 @@ fun StackScreen(
                             prefillEntry = null
                             showAddSheet = true
                         },
-                        onQuickCaffeine = { mg, en, uk -> viewModel.logQuickCaffeine(mg, en, uk) },
-                        onOpenCustomCaffeine = { showCustomCaffeineDialog = true },
+                        onGoToFoodTab = { selectedTab = 0 },
                         onEditCaffeineLog = { caffeineDialogTarget = it },
                         onRestockClick = { restockTarget = it },
                         onOpenBedtimePicker = { showBedtimeDialog = true },
@@ -682,16 +715,34 @@ fun StackScreen(
                         onRestockItem = { restockTarget = it }
                     )
                 }
-                else -> StackHistoryTab(
-                    state = state,
-                    isUk = isUk,
-                    onEditLogTime = { entry ->
-                        val isCaf = entry.item?.notes == SupplementRepository.QUICK_CAFFEINE_TAG ||
-                            (entry.log.caffeineMg ?: 0) > 0
-                        if (isCaf) caffeineDialogTarget = entry else timeTargetLog = entry
-                    },
-                    onDeleteLog = { viewModel.undoLogs(listOf(it)) }
+            }
+        }
+    }
+
+    if (showHistorySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = stringResource(R.string.stack_tab_history),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
+                Box(modifier = Modifier.height(520.dp)) {
+                    StackHistoryTab(
+                        state = state,
+                        isUk = isUk,
+                        onEditLogTime = { entry ->
+                            val isCaf = entry.item?.notes == SupplementRepository.QUICK_CAFFEINE_TAG ||
+                                (entry.log.caffeineMg ?: 0) > 0
+                            if (isCaf) caffeineDialogTarget = entry else timeTargetLog = entry
+                        },
+                        onDeleteLog = { viewModel.undoLogs(listOf(it)) }
+                    )
+                }
             }
         }
     }
@@ -928,6 +979,7 @@ private fun IntakeTimePickerDialog(
 ) {
     val zone = ZoneId.systemDefault()
     var selectedTime by remember { mutableStateOf(initialTime) }
+    var relativeOffsetMin by remember { mutableStateOf<Long?>(null) }
     var pickerRev by remember { mutableIntStateOf(0) }
 
     AlertDialog(
@@ -948,15 +1000,21 @@ private fun IntakeTimePickerDialog(
                 ) {
                     AssistChip(
                         onClick = {
+                            relativeOffsetMin = 0L
                             selectedTime = LocalTime.now(zone)
                             pickerRev++
                         },
                         label = { Text(stringResource(R.string.stack_time_now), maxLines = 1) }
                     )
-                    listOf(30L to "-30м", 60L to "-1г", 120L to "-2г").forEach { (mins, label) ->
+                    listOf(
+                        30L to stringResource(R.string.stack_time_offset_30m),
+                        60L to stringResource(R.string.stack_time_offset_1h),
+                        120L to stringResource(R.string.stack_time_offset_2h)
+                    ).forEach { (mins, label) ->
                         AssistChip(
                             onClick = {
-                                selectedTime = LocalTime.now(zone).minusMinutes(mins)
+                                relativeOffsetMin = mins
+                                selectedTime = Instant.now().minusSeconds(mins * 60L).atZone(zone).toLocalTime()
                                 pickerRev++
                             },
                             label = { Text(label, maxLines = 1) }
@@ -966,6 +1024,7 @@ private fun IntakeTimePickerDialog(
                         val stStr = st.format(DateTimeFormatter.ofPattern("HH:mm"))
                         AssistChip(
                             onClick = {
+                                relativeOffsetMin = null
                                 selectedTime = st
                                 pickerRev++
                             },
@@ -981,7 +1040,11 @@ private fun IntakeTimePickerDialog(
                         is24Hour = true
                     )
                     LaunchedEffect(tpState.hour, tpState.minute) {
-                        selectedTime = LocalTime.of(tpState.hour, tpState.minute)
+                        val picked = LocalTime.of(tpState.hour, tpState.minute)
+                        if (picked != selectedTime) {
+                            relativeOffsetMin = null
+                            selectedTime = picked
+                        }
                     }
                     TimePicker(state = tpState)
                 }
@@ -990,7 +1053,13 @@ private fun IntakeTimePickerDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val chosenInstant = baseDate.atTime(selectedTime).atZone(zone).toInstant()
+                    val chosenInstant = com.gymtracker.app.domain.StackDayClock.resolvePickerInstant(
+                        selectedLogicalDate = baseDate,
+                        selectedTime = selectedTime,
+                        relativeOffsetMinutes = relativeOffsetMin,
+                        now = Instant.now(),
+                        zoneId = zone
+                    )
                     onConfirm(chosenInstant)
                 }
             ) {
@@ -1019,6 +1088,7 @@ private fun CaffeineLogTimeDialog(
     val zone = ZoneId.systemDefault()
     var mgText by remember { mutableStateOf(initialMg.coerceAtLeast(1).toString()) }
     var selectedTime by remember { mutableStateOf(initialTime) }
+    var relativeOffsetMin by remember { mutableStateOf<Long?>(null) }
     var pickerRev by remember { mutableIntStateOf(0) }
 
     AlertDialog(
@@ -1059,15 +1129,22 @@ private fun CaffeineLogTimeDialog(
                 ) {
                     AssistChip(
                         onClick = {
+                            relativeOffsetMin = 0L
                             selectedTime = LocalTime.now(zone)
                             pickerRev++
                         },
                         label = { Text(stringResource(R.string.stack_time_now), maxLines = 1) }
                     )
-                    listOf(30L to "-30м", 60L to "-1г", 120L to "-2г", 180L to "-3г").forEach { (mins, label) ->
+                    listOf(
+                        30L to stringResource(R.string.stack_time_offset_30m),
+                        60L to stringResource(R.string.stack_time_offset_1h),
+                        120L to stringResource(R.string.stack_time_offset_2h),
+                        180L to stringResource(R.string.stack_time_offset_3h)
+                    ).forEach { (mins, label) ->
                         AssistChip(
                             onClick = {
-                                selectedTime = LocalTime.now(zone).minusMinutes(mins)
+                                relativeOffsetMin = mins
+                                selectedTime = Instant.now().minusSeconds(mins * 60L).atZone(zone).toLocalTime()
                                 pickerRev++
                             },
                             label = { Text(label, maxLines = 1) }
@@ -1082,7 +1159,11 @@ private fun CaffeineLogTimeDialog(
                         is24Hour = true
                     )
                     LaunchedEffect(tpState.hour, tpState.minute) {
-                        selectedTime = LocalTime.of(tpState.hour, tpState.minute)
+                        val picked = LocalTime.of(tpState.hour, tpState.minute)
+                        if (picked != selectedTime) {
+                            relativeOffsetMin = null
+                            selectedTime = picked
+                        }
                     }
                     TimePicker(state = tpState)
                 }
@@ -1092,7 +1173,13 @@ private fun CaffeineLogTimeDialog(
             val parsedMg = mgText.toIntOrNull()?.coerceIn(1, 1500) ?: 100
             Button(
                 onClick = {
-                    val chosenInstant = baseDate.atTime(selectedTime).atZone(zone).toInstant()
+                    val chosenInstant = com.gymtracker.app.domain.StackDayClock.resolvePickerInstant(
+                        selectedLogicalDate = baseDate,
+                        selectedTime = selectedTime,
+                        relativeOffsetMinutes = relativeOffsetMin,
+                        now = Instant.now(),
+                        zoneId = zone
+                    )
                     onConfirm(parsedMg, chosenInstant)
                 }
             ) {
@@ -1132,8 +1219,7 @@ private fun StackTodayTab(
     onOpenDoseTimePicker: (StackDoseItemUi) -> Unit,
     onTakeAllSlot: (StackSlotGroupUi, String, String) -> Unit,
     onEditItem: (SupplementWithSchedules) -> Unit,
-    onQuickCaffeine: (Int, String, String) -> Unit,
-    onOpenCustomCaffeine: () -> Unit,
+    onGoToFoodTab: () -> Unit,
     onEditCaffeineLog: (StackLogEntryUi) -> Unit,
     onRestockClick: (StackShelfItemUi) -> Unit,
     onOpenBedtimePicker: () -> Unit,
@@ -1453,6 +1539,127 @@ private fun StackTodayTab(
             }
         }
 
+        if (state.optionalWorkoutDayDoses.isNotEmpty()) {
+            item(key = "stack_optional_workout_days_card") {
+                var optionalExpanded by rememberSaveable { mutableStateOf(false) }
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { optionalExpanded = !optionalExpanded },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.stack_workout_days_optional_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.stack_workout_days_optional_sub,
+                                        state.optionalWorkoutDayDoses.size
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = if (optionalExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        AnimatedVisibility(visible = optionalExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                state.optionalWorkoutDayDoses.forEach { dose ->
+                                    key(dose.item.id, dose.schedule?.id) {
+                                        val nm = if (isUk) dose.item.nameUk else dose.item.nameEn
+                                        val taken = dose.takenTodayLogId != null
+                                        val doseLabel = "${formatDose(dose.item.defaultDose)} ${unitLabel(dose.item.unit, isUk)}"
+                                        val schedLabel = dose.schedule?.let { sched ->
+                                            val trig = stringResource(triggerLabelRes(sched.triggerType))
+                                            val time = sched.timeOfDay?.format(DateTimeFormatter.ofPattern("HH:mm"))
+                                            if (time != null) "$time • $trig" else trig
+                                        }
+                                        val takenHhmm = if (taken && dose.takenAt != null) {
+                                            dose.takenAt.atZone(ZoneId.systemDefault()).toLocalTime()
+                                                .format(DateTimeFormatter.ofPattern("HH:mm"))
+                                        } else null
+
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(CardElevated)
+                                                .clickable { onToggleDose(dose) }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = nm,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    textDecoration = if (taken) TextDecoration.LineThrough else TextDecoration.None,
+                                                    color = if (taken) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = if (schedLabel != null) "$doseLabel • $schedLabel" else doseLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                if (takenHhmm != null) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = EmeraldRest.copy(alpha = 0.14f),
+                                                        onClick = { onOpenDoseTimePicker(dose) }
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = stringResource(R.string.stack_taken_at, takenHhmm),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = EmeraldRest,
+                                                                fontWeight = FontWeight.SemiBold
+                                                            )
+                                                            Icon(
+                                                                Icons.Default.AccessTime,
+                                                                contentDescription = stringResource(R.string.stack_edit_time_cd),
+                                                                tint = EmeraldRest,
+                                                                modifier = Modifier.size(12.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Checkbox(
+                                                checked = taken,
+                                                onCheckedChange = { onToggleDose(dose) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 6. Compact Caffeine & Sleep Guard Card (below checklist!)
         state.caffeineAnalysis?.let { caf ->
             item {
@@ -1538,22 +1745,78 @@ private fun StackTodayTab(
                             ScaleBadgePill(text = statusLabel, color = statusColor)
                         }
 
-                        if (caf.activeMgNow > 0.5 || caf.totalTodayMg > 0) {
+                        val hasCaffeine = caf.activeMgNow > 0.5 || caf.totalTodayMg > 0
+                        var zeroCafChartExpanded by rememberSaveable { mutableStateOf(false) }
+                        if (hasCaffeine) {
                             CaffeineDecayChart(
                                 analysis = caf,
                                 now = Instant.now()
                             )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { zeroCafChartExpanded = !zeroCafChartExpanded }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (zeroCafChartExpanded) R.string.stack_caffeine_hide_chart
+                                        else R.string.stack_caffeine_show_chart
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ElectricBlue
+                                )
+                                Icon(
+                                    imageVector = if (zeroCafChartExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = ElectricBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            AnimatedVisibility(visible = zeroCafChartExpanded) {
+                                CaffeineDecayChart(
+                                    analysis = caf,
+                                    now = Instant.now()
+                                )
+                            }
                         }
 
-                        if (state.todayCaffeineLogs.isNotEmpty()) {
+                        if (state.todayFoodCaffeineLogs.isNotEmpty() || state.todayCaffeineLogs.isNotEmpty()) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                state.todayFoodCaffeineLogs.forEach { fl ->
+                                    val hhmm = fl.loggedAt.atZone(ZoneId.systemDefault()).toLocalTime()
+                                        .format(DateTimeFormatter.ofPattern("HH:mm"))
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = CardElevated,
+                                        onClick = onGoToFoodTab
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(Icons.Default.Coffee, contentDescription = null, tint = GoldPr, modifier = Modifier.size(13.dp))
+                                            Text(
+                                                text = "${fl.localizedName(isUk)} • ${fl.caffeineMg} ${stringResource(R.string.unit_mg)} • $hhmm",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
                                 state.todayCaffeineLogs.forEach { entry ->
                                     val mgVal = entry.log.caffeineMg ?: entry.item?.caffeineMgPerServing ?: 0
                                     val hhmm = entry.log.takenAt.atZone(ZoneId.systemDefault()).toLocalTime()
                                         .format(DateTimeFormatter.ofPattern("HH:mm"))
+                                    val itemLabel = entry.item?.let { if (isUk) it.nameUk else it.nameEn } ?: ""
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = CardElevated,
@@ -1566,7 +1829,7 @@ private fun StackTodayTab(
                                         ) {
                                             Icon(Icons.Default.AccessTime, contentDescription = null, tint = GoldPr, modifier = Modifier.size(13.dp))
                                             Text(
-                                                text = "$mgVal ${stringResource(R.string.unit_mg)} • $hhmm",
+                                                text = if (itemLabel.isNotBlank()) "$itemLabel • $mgVal ${stringResource(R.string.unit_mg)} • $hhmm" else "$mgVal ${stringResource(R.string.unit_mg)} • $hhmm",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
@@ -1576,29 +1839,14 @@ private fun StackTodayTab(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        OutlinedButton(
+                            onClick = onGoToFoodTab,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            AssistChip(
-                                onClick = { onQuickCaffeine(75, "Espresso", "Еспресо") },
-                                label = { Text(stringResource(R.string.stack_quick_espresso), maxLines = 1) }
-                            )
-                            AssistChip(
-                                onClick = { onQuickCaffeine(100, "Coffee", "Кава") },
-                                label = { Text(stringResource(R.string.stack_quick_coffee), maxLines = 1) }
-                            )
-                            AssistChip(
-                                onClick = { onQuickCaffeine(160, "Energy Drink", "Енергетик") },
-                                label = { Text(stringResource(R.string.stack_quick_energy), maxLines = 1) }
-                            )
-                            AssistChip(
-                                onClick = onOpenCustomCaffeine,
-                                leadingIcon = { Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text(stringResource(R.string.stack_quick_caffeine_custom), maxLines = 1) }
-                            )
+                            Icon(Icons.Default.Coffee, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.stack_caffeine_log_in_food))
                         }
                     }
                 }
@@ -1700,20 +1948,22 @@ private fun StackSlotGroupCard(
             AnimatedVisibility(visible = isExpanded) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     group.doses.forEach { doseUi ->
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                            modifier = Modifier.padding(horizontal = 14.dp)
-                        )
-                        StackDoseRow(
-                            doseUi = doseUi,
-                            isUk = isUk,
-                            onToggle = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleDose(doseUi)
-                            },
-                            onPickTime = { onOpenDoseTimePicker(doseUi) },
-                            onEdit = { onEditItem(doseUi.withSchedules) }
-                        )
+                        key(doseUi.item.id, doseUi.schedule?.id) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                            StackDoseRow(
+                                doseUi = doseUi,
+                                isUk = isUk,
+                                onToggle = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleDose(doseUi)
+                                },
+                                onPickTime = { onOpenDoseTimePicker(doseUi) },
+                                onEdit = { onEditItem(doseUi.withSchedules) }
+                            )
+                        }
                     }
                 }
             }
@@ -2387,32 +2637,34 @@ private fun AddEditSupplementSheet(
     onSave: (SupplementItemEntity, List<SupplementScheduleEntity>) -> Unit,
     onDelete: (() -> Unit)?
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val initItem = initial?.item
     val initScheds = initial?.schedules?.filter { it.deletedAt == null }.orEmpty()
     val allPresets = remember { SupplementInteractionEngine.referenceCatalog() }
+    val initialNameText = remember(initItem?.id, prefill?.nameEn, isUk) {
+        initItem?.let { if (isUk) it.nameUk else it.nameEn }
+            ?: prefill?.let { if (isUk) it.nameUk else it.nameEn }
+            ?: ""
+    }
+    val initialCategory = initItem?.category ?: prefill?.category ?: SupplementCategory.OTHER
+    val initialDoseText = remember(initItem?.id, prefill?.nameEn) {
+        initItem?.defaultDose?.let { formatDose(it) }
+            ?: prefill?.defaultDose?.let { formatDose(it) }
+            ?: "1"
+    }
+    val initialUnit = initItem?.unit ?: prefill?.unit ?: SupplementUnit.CAPSULE
+    val initialCaffeineText = (initItem?.caffeineMgPerServing ?: prefill?.caffeineMg ?: 0).toString()
+    val initialServingsText = initItem?.servingsRemaining?.let { formatDose(it) } ?: "60"
+    val initialLowThreshText = initItem?.lowStockThreshold?.let { formatDose(it) } ?: "10"
 
-    var nameText by remember {
-        mutableStateOf(
-            initItem?.let { if (isUk) it.nameUk else it.nameEn }
-                ?: prefill?.let { if (isUk) it.nameUk else it.nameEn }
-                ?: ""
-        )
-    }
-    var category by remember { mutableStateOf(initItem?.category ?: prefill?.category ?: SupplementCategory.OTHER) }
-    var doseText by remember {
-        mutableStateOf(
-            initItem?.defaultDose?.let { formatDose(it) }
-                ?: prefill?.defaultDose?.let { formatDose(it) }
-                ?: "1"
-        )
-    }
-    var unit by remember { mutableStateOf(initItem?.unit ?: prefill?.unit ?: SupplementUnit.CAPSULE) }
-    var caffeineText by remember {
-        mutableStateOf((initItem?.caffeineMgPerServing ?: prefill?.caffeineMg ?: 0).toString())
-    }
-    var servingsText by remember { mutableStateOf(initItem?.servingsRemaining?.let { formatDose(it) } ?: "60") }
-    var lowThreshText by remember { mutableStateOf(initItem?.lowStockThreshold?.let { formatDose(it) } ?: "10") }
+    var nameText by rememberSaveable(initItem?.id, prefill?.nameEn) { mutableStateOf(initialNameText) }
+    var category by rememberSaveable(initItem?.id, prefill?.nameEn) { mutableStateOf(initialCategory) }
+    var doseText by rememberSaveable(initItem?.id, prefill?.nameEn) { mutableStateOf(initialDoseText) }
+    var unit by rememberSaveable(initItem?.id, prefill?.nameEn) { mutableStateOf(initialUnit) }
+    var caffeineText by rememberSaveable(initItem?.id, prefill?.nameEn) { mutableStateOf(initialCaffeineText) }
+    var servingsText by rememberSaveable(initItem?.id, prefill?.nameEn) { mutableStateOf(initialServingsText) }
+    var lowThreshText by rememberSaveable(initItem?.id, prefill?.nameEn) { mutableStateOf(initialLowThreshText) }
+    val initialNotesText = initItem?.notes.orEmpty()
+    var notesText by rememberSaveable(initItem?.id, prefill?.nameEn) { mutableStateOf(initialNotesText) }
 
     var scheduleDrafts by remember {
         mutableStateOf(
@@ -2423,9 +2675,12 @@ private fun AddEditSupplementSheet(
                         remoteId = s.remoteId,
                         trigger = s.triggerType,
                         timeOfDay = s.timeOfDay,
-                        daysOfWeekMask = s.daysOfWeekMask
+                        daysOfWeekMask = s.daysOfWeekMask,
+                        onlyOnWorkoutDays = s.onlyOnWorkoutDays
                     )
                 }
+            } else if (initItem != null) {
+                emptyList()
             } else {
                 val trig = prefill?.defaultTrigger ?: SupplementTrigger.WITH_MEAL
                 val defaultT = prefill?.defaultTime?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -2442,6 +2697,7 @@ private fun AddEditSupplementSheet(
     var cycleOnText by remember { mutableStateOf(initItem?.cycleDaysOn?.toString() ?: "") }
     var cycleOffText by remember { mutableStateOf(initItem?.cycleDaysOff?.toString() ?: "") }
     var timePickerDraftKey by remember { mutableStateOf<String?>(null) }
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
 
     val previewItem = SupplementItemEntity(
         id = initItem?.id ?: 0L,
@@ -2475,10 +2731,19 @@ private fun AddEditSupplementSheet(
         )
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
-    ) {
+    val isDirty = nameText != initialNameText ||
+        category != initialCategory ||
+        doseText != initialDoseText ||
+        unit != initialUnit ||
+        caffeineText != initialCaffeineText ||
+        servingsText != initialServingsText ||
+        lowThreshText != initialLowThreshText ||
+        (initItem == null && nameText.isNotBlank())
+
+    GuardedModalBottomSheet(
+        isDirty = isDirty,
+        onDismiss = onDismiss
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2640,15 +2905,13 @@ private fun AddEditSupplementSheet(
                                         }
                                     }
                                 }
-                                if (scheduleDrafts.size > 1) {
-                                    IconButton(
-                                        onClick = {
-                                            scheduleDrafts = scheduleDrafts.filterNot { it.key == draft.key }
-                                        },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_delete), tint = CoralEnergy, modifier = Modifier.size(18.dp))
-                                    }
+                                IconButton(
+                                    onClick = {
+                                        scheduleDrafts = scheduleDrafts.filterNot { it.key == draft.key }
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_delete), tint = CoralEnergy, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -2672,6 +2935,18 @@ private fun AddEditSupplementSheet(
                                 )
                             }
                         }
+
+                        // Workout-day-only toggle
+                        FilterChip(
+                            selected = draft.onlyOnWorkoutDays || draft.trigger == SupplementTrigger.BEFORE_WORKOUT || draft.trigger == SupplementTrigger.AFTER_WORKOUT,
+                            onClick = {
+                                val nextVal = !draft.onlyOnWorkoutDays
+                                scheduleDrafts = scheduleDrafts.map {
+                                    if (it.key == draft.key) it.copy(onlyOnWorkoutDays = nextVal) else it
+                                }
+                            },
+                            label = { Text(stringResource(R.string.stack_only_workout_days_chip), maxLines = 1) }
+                        )
 
                         // Compact 7-day selector
                         val dayLetters = if (isUk) listOf("П", "В", "С", "Ч", "П", "С", "Н") else listOf("M", "T", "W", "T", "F", "S", "S")
@@ -2722,6 +2997,14 @@ private fun AddEditSupplementSheet(
                     Text(stringResource(R.string.stack_add_another_dose))
                 }
             }
+
+            OutlinedTextField(
+                value = notesText,
+                onValueChange = { notesText = it },
+                label = { Text(stringResource(R.string.stack_field_notes)) },
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             // Collapsible Cycle ON / OFF section
             Row(
@@ -2821,7 +3104,7 @@ private fun AddEditSupplementSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (onDelete != null) {
-                    OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(18.dp)) {
+                    OutlinedButton(onClick = { showDeleteConfirm = true }, shape = RoundedCornerShape(18.dp)) {
                         Text(stringResource(R.string.action_delete), color = CoralEnergy)
                     }
                 }
@@ -2850,7 +3133,8 @@ private fun AddEditSupplementSheet(
                             cycleDaysOff = cycOff,
                             cycleStartDate = if (cycOn != null && cycOff != null) {
                                 initItem?.cycleStartDate ?: LocalDate.now()
-                            } else null
+                            } else null,
+                            notes = notesText.trim().ifBlank { null }
                         )
                         val schedEntities = scheduleDrafts.map { d ->
                             val base = SupplementScheduleEntity(
@@ -2861,7 +3145,8 @@ private fun AddEditSupplementSheet(
                                     d.timeOfDay ?: defaultTimeForTrigger(d.trigger)
                                 } else null,
                                 daysOfWeekMask = d.daysOfWeekMask,
-                                enabled = true
+                                enabled = true,
+                                onlyOnWorkoutDays = d.onlyOnWorkoutDays
                             )
                             if (d.remoteId != null) base.copy(remoteId = d.remoteId) else base
                         }
@@ -2876,6 +3161,27 @@ private fun AddEditSupplementSheet(
             }
             Spacer(Modifier.height(18.dp))
         }
+    }
+
+    if (showDeleteConfirm && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text(stringResource(R.string.confirm_delete_supplement_title)) },
+            text = { Text(stringResource(R.string.confirm_delete_supplement_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    onDelete()
+                }) {
+                    Text(stringResource(R.string.action_delete), color = CoralEnergy)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 
     timePickerDraftKey?.let { key ->
@@ -3166,116 +3472,6 @@ private fun StackInsightsCollapsibleCard(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 if (rec.canApplyCreatineSplit) {
-                                    OutlinedButton(
-                                        onClick = onApplyCreatineSplit,
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Text(stringResource(R.string.stack_apply_creatine_btn))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Text(
-                        text = stringResource(R.string.stack_smart_disclaimer),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SmartAdvicesCollapsibleCard(
-    advices: List<PersonalizedStackAdvice>,
-    isUk: Boolean,
-    onApplyCreatineSplit: () -> Unit
-) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val highCount = advices.count { it.priority == AdvicePriority.HIGH }
-    val accent = when {
-        highCount > 0 -> CoralEnergy
-        advices.any { it.priority == AdvicePriority.MEDIUM } -> GoldPr
-        else -> ElectricBlue
-    }
-
-    ObsidianCard(highlightedBorder = if (highCount > 0) CoralEnergy else null, modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.stack_smart_advice_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (!expanded) {
-                        val preview = advices.first()
-                        Text(
-                            text = if (isUk) preview.titleUk else preview.titleEn,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                ScaleBadgePill(text = advices.size.toString(), color = accent)
-                Icon(
-                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            AnimatedVisibility(visible = expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    advices.forEach { advice ->
-                        val pColor = when (advice.priority) {
-                            AdvicePriority.HIGH -> CoralEnergy
-                            AdvicePriority.MEDIUM -> GoldPr
-                            AdvicePriority.INFO -> ElectricBlue
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = CardElevated,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = if (isUk) advice.titleUk else advice.titleEn,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = pColor
-                                )
-                                Text(
-                                    text = if (isUk) advice.summaryUk else advice.summaryEn,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = stringResource(
-                                        R.string.stack_smart_advice_why,
-                                        if (isUk) advice.reasonDataUk else advice.reasonDataEn
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (advice.id == "dose_creatine_weight") {
                                     OutlinedButton(
                                         onClick = onApplyCreatineSplit,
                                         shape = RoundedCornerShape(12.dp)

@@ -76,7 +76,9 @@ class GymTrackerMigration4To5Test {
                 GymTrackerDatabase.MIGRATION_2_3,
                 GymTrackerDatabase.MIGRATION_3_4,
                 GymTrackerDatabase.MIGRATION_4_5,
-                GymTrackerDatabase.MIGRATION_5_6
+                GymTrackerDatabase.MIGRATION_5_6,
+                GymTrackerDatabase.MIGRATION_6_7,
+                GymTrackerDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()

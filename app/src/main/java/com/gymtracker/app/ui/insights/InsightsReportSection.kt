@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -30,8 +31,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,8 +61,10 @@ import com.gymtracker.app.ui.theme.ObsidianCard
 fun StructuredPeriodicReportControlsCard(
     selectedType: ReportPeriodType,
     isGenerating: Boolean,
-    onSelectType: (ReportPeriodType) -> Unit,
-    onGenerate: () -> Unit
+    onGenerate: () -> Unit,
+    onCancel: () -> Unit = {},
+    onExportPdf: () -> Unit = {},
+    onExportMd: () -> Unit = {}
 ) {
     val semantic = LocalAppSemanticColors.current
 
@@ -76,28 +81,14 @@ fun StructuredPeriodicReportControlsCard(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = stringResource(R.string.insights_reports_title),
+                    text = "${stringResource(R.string.insights_reports_title)} • ${
+                        stringResource(
+                            if (selectedType == ReportPeriodType.WEEKLY) R.string.insights_report_tab_weekly
+                            else R.string.insights_report_tab_monthly
+                        )
+                    }",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = selectedType == ReportPeriodType.WEEKLY,
-                    onClick = { onSelectType(ReportPeriodType.WEEKLY) },
-                    label = { Text(stringResource(R.string.insights_report_tab_weekly), maxLines = 1) },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = selectedType == ReportPeriodType.MONTHLY,
-                    onClick = { onSelectType(ReportPeriodType.MONTHLY) },
-                    label = { Text(stringResource(R.string.insights_report_tab_monthly), maxLines = 1) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -131,8 +122,44 @@ fun StructuredPeriodicReportControlsCard(
                 )
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onExportPdf,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(stringResource(R.string.insights_export_pdf_btn), maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onExportMd,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(stringResource(R.string.insights_export_md_btn), maxLines = 1)
+                }
+            }
+
             if (isGenerating) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LinearProgressIndicator(modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = onCancel,
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text(stringResource(R.string.action_cancel), maxLines = 1)
+                    }
+                }
             }
         }
     }
@@ -149,6 +176,7 @@ fun PeriodicReportV2Card(
 ) {
     val semantic = LocalAppSemanticColors.current
     var expanded by rememberSaveable(report.id) { mutableStateOf(initiallyExpanded) }
+    var showDeleteConfirm by rememberSaveable(report.id) { mutableStateOf(false) }
     val parsed = remember(report.id, report.aiSummaryMarkdown, report.actionItemsJson, isUk) {
         StructuredAiParser.parsePeriodicReport(
             rawSummary = report.aiSummaryMarkdown,
@@ -163,6 +191,30 @@ fun PeriodicReportV2Card(
         if (report.periodType == ReportPeriodType.WEEKLY) R.string.insights_report_tab_weekly
         else R.string.insights_report_tab_monthly
     )
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text(stringResource(R.string.confirm_delete_report_title)) },
+            text = { Text(stringResource(R.string.confirm_delete_report_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    onDelete()
+                }) {
+                    Text(
+                        stringResource(R.string.action_delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 
     ObsidianCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -189,8 +241,33 @@ fun PeriodicReportV2Card(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    val provenanceText = if (parsed.usedAi) {
+                        stringResource(
+                            R.string.insights_report_badge_ai,
+                            parsed.modelUsed?.takeIf { it.isNotBlank() } ?: "Gemini"
+                        )
+                    } else if (!parsed.offlineReason.isNullOrBlank()) {
+                        stringResource(R.string.insights_report_badge_offline_reason, parsed.offlineReason)
+                    } else {
+                        stringResource(R.string.insights_report_badge_offline)
+                    }
+                    val provenanceColor = if (parsed.usedAi) semantic.statusGood else semantic.statusCaution
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = provenanceColor.copy(alpha = 0.14f),
+                        modifier = Modifier.padding(top = 3.dp)
+                    ) {
+                        Text(
+                            text = provenanceText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = provenanceColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
-                IconButton(onClick = onDelete) {
+                IconButton(onClick = { showDeleteConfirm = true }) {
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = stringResource(R.string.action_delete)

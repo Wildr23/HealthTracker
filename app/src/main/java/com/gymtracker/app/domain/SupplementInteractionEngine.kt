@@ -1,5 +1,6 @@
 package com.gymtracker.app.domain
 
+import com.gymtracker.app.data.db.FoodLogEntity
 import com.gymtracker.app.data.db.SupplementCategory
 import com.gymtracker.app.data.db.SupplementItemEntity
 import com.gymtracker.app.data.db.SupplementLogEntity
@@ -794,7 +795,8 @@ object SupplementInteractionEngine {
         todayLogs: List<SupplementLogEntity>,
         now: Instant,
         bedtimeMinutesOfDay: Int = 0,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        foodCaffeineLogs: List<FoodLogEntity> = emptyList()
     ): List<StackInteraction> {
         if (items.isEmpty()) return emptyList()
         val tagged = items.map { it to classify(it.item) }
@@ -808,6 +810,18 @@ object SupplementInteractionEngine {
             val prev = latestLogByTag[tag]
             if (prev == null || log.takenAt.isAfter(prev)) {
                 latestLogByTag[tag] = log.takenAt
+            }
+        }
+        // Incorporate caffeinated food/drinks (coffee, tea, cola, energy drinks) into live CAFFEINE timestamp
+        var latestFoodCaffeine: FoodLogEntity? = null
+        for (fl in foodCaffeineLogs) {
+            if (fl.deletedAt != null || fl.caffeineMg <= 0 || fl.loggedAt.isAfter(now)) continue
+            if (latestFoodCaffeine == null || fl.loggedAt.isAfter(latestFoodCaffeine.loggedAt)) {
+                latestFoodCaffeine = fl
+            }
+            val prev = latestLogByTag[IngredientTag.CAFFEINE]
+            if (prev == null || fl.loggedAt.isAfter(prev)) {
+                latestLogByTag[IngredientTag.CAFFEINE] = fl.loggedAt
             }
         }
 
@@ -987,6 +1001,26 @@ object SupplementInteractionEngine {
             "Не запивати Залізо кавою/кофеїном (≥ 2 год)", "Keep Iron ≥ 2h away from Caffeine/Coffee",
             "Кофеїн і поліфеноли кави знижують всмоктування Заліза на 40–60%.",
             "Coffee and caffeine cut Iron absorption by 40–60% if taken within 2 hours.", result)
+        // If Iron is in the stack and a caffeinated food/drink was logged recently (even without a Caffeine supplement), warn live!
+        if (iron.isNotEmpty() && stimulants.isEmpty() && latestFoodCaffeine != null) {
+            val minSinceCaf = Duration.between(latestFoodCaffeine.loggedAt, now).toMinutes()
+            val ironLog = latestLogByTag[IngredientTag.IRON]
+            val ironTakenAfterCaf = ironLog != null && !ironLog.isBefore(latestFoodCaffeine.loggedAt)
+            if (minSinceCaf in 0..119 && !ironTakenAfterCaf) {
+                val waitMin = (120 - minSinceCaf).coerceAtLeast(1)
+                val drinkUk = latestFoodCaffeine.localizedName(isUk = true)
+                val drinkEn = latestFoodCaffeine.localizedName(isUk = false)
+                result += StackInteraction(
+                    id = "sep_iron_food_caffeine",
+                    kind = InteractionKind.CONFLICT,
+                    involvedItemIds = iron.map { it.item.id }.toSet(),
+                    titleUk = "Залізо після $drinkUk • зачекай $waitMin хв",
+                    titleEn = "Iron after $drinkEn • wait $waitMin min",
+                    detailUk = "Кофеїн і поліфеноли ($drinkUk, ${latestFoodCaffeine.caffeineMg} мг) знижують всмоктування Заліза на 40–60% протягом 2 годин.",
+                    detailEn = "Caffeine and polyphenols ($drinkEn, ${latestFoodCaffeine.caffeineMg} mg) cut Iron absorption by 40–60% within 2 hours."
+                )
+            }
+        }
         checkSeparationPair("sep_mag_calcium", mag, calcium, IngredientTag.MAGNESIUM, IngredientTag.CALCIUM, latestLogByTag, now, bedtimeMinutesOfDay, 120,
             "Рознести Магній і Кальцій (≥ 2 год)", "Separate Magnesium & Calcium (≥ 2h)",
             "Великі дози Кальцію й Магнію краще розділяти по часу доби.",

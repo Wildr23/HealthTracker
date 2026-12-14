@@ -68,8 +68,12 @@ object PreWorkoutFuelingEngine {
             ?.filter { it.deletedAt == null && !it.loggedAt.isAfter(now) }
             .orEmpty()
 
-        val recentFood = activeTodayFood.filter { !it.loggedAt.isBefore(recentCutoff) }
-        val recentStack = todaySummary.stackProteinContribution.entries.filter {
+        val recentFood = (activeTodayFood + activeYesterdayFood)
+            .filter { !it.loggedAt.isBefore(recentCutoff) }
+        val recentStack = (
+            todaySummary.stackProteinContribution.entries +
+                yesterdaySummary?.stackProteinContribution?.entries.orEmpty()
+            ).filter {
             !it.takenAt.isBefore(recentCutoff) && !it.takenAt.isAfter(now)
         }
 

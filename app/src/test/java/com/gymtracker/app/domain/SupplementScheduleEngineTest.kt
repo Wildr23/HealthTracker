@@ -203,4 +203,259 @@ class SupplementScheduleEngineTest {
         assertEquals(0, streak)
         assertEquals(50, adherence)
     }
+
+    @Test
+    fun singleSupplement_dailyAndWorkoutDayOnly_restDayAndWorkoutDayMatchingIsOneToOne() {
+        val zone = ZoneId.of("Europe/Kyiv")
+        val today = LocalDate.of(2026, 5, 11)
+
+        val creatine = item(id = 10, cat = SupplementCategory.CREATINE, servings = 60.0)
+        val dailySched = SupplementScheduleEntity(
+            id = 101,
+            supplementId = 10,
+            triggerType = SupplementTrigger.WITH_MEAL,
+            timeOfDay = LocalTime.of(9, 0),
+            onlyOnWorkoutDays = false
+        )
+        val workoutOnlySched = SupplementScheduleEntity(
+            id = 102,
+            supplementId = 10,
+            triggerType = SupplementTrigger.AFTER_WORKOUT,
+            onlyOnWorkoutDays = true
+        )
+        val sw = SupplementWithSchedules(creatine, listOf(dailySched, workoutOnlySched))
+
+        // --- REST DAY (isWorkoutDay = false) ---
+
+        // 1) 0 logs: both daily and optional slots are unchecked
+        val rest0 = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = emptyList(),
+            logScheduleMap = emptyMap(),
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = false
+        )
+        assertEquals(1, rest0.required.size)
+        assertEquals(101L, rest0.required[0].schedule?.id)
+        assertNull(rest0.required[0].matchedLog)
+        assertEquals(1, rest0.optionalWorkout.size)
+        assertEquals(102L, rest0.optionalWorkout[0].schedule?.id)
+        assertNull(rest0.optionalWorkout[0].matchedLog)
+
+        // 2a) 1 log (daily taken, explicit map): ONLY daily slot checked; optional stays unchecked
+        val log1 = SupplementLogEntity(
+            id = 1001,
+            supplementId = 10,
+            takenAt = today.atTime(9, 5).atZone(zone).toInstant(),
+            dose = 5.0
+        )
+        val rest1Mapped = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = listOf(log1),
+            logScheduleMap = mapOf(1001L to 101L),
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = false
+        )
+        assertEquals(1001L, rest1Mapped.required.single().matchedLog?.id)
+        assertNull(rest1Mapped.optionalWorkout.single().matchedLog)
+
+        // Direct call to matchOptionalWorkoutDoses must also respect already-consumed log1
+        val optionalDirect1 = SupplementScheduleEngine.matchOptionalWorkoutDoses(
+            sw = sw,
+            todayLogs = listOf(log1),
+            logScheduleMap = mapOf(1001L to 101L),
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = false
+        )
+        assertNull(optionalDirect1.single().matchedLog)
+
+        // 2b) 1 log (daily taken, NO explicit map e.g. synced log): ONLY daily slot checked; optional stays unchecked
+        val rest1Unmapped = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = listOf(log1),
+            logScheduleMap = emptyMap(),
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = false
+        )
+        assertEquals(1001L, rest1Unmapped.required.single().matchedLog?.id)
+        assertNull(rest1Unmapped.optionalWorkout.single().matchedLog)
+
+        // 2c) 1 log explicitly mapped to optional schedule (user tapped optional slot first):
+        // ONLY optional slot checked; daily required slot remains unchecked (and widget matchTodayDoses sees it pending)
+        val rest1OptionalOnly = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = listOf(log1),
+            logScheduleMap = mapOf(1001L to 102L),
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = false
+        )
+        assertNull(rest1OptionalOnly.required.single().matchedLog)
+        assertEquals(1001L, rest1OptionalOnly.optionalWorkout.single().matchedLog?.id)
+        assertNull(
+            SupplementScheduleEngine.matchTodayDoses(
+                sw = sw,
+                todayLogs = listOf(log1),
+                logScheduleMap = mapOf(1001L to 102L),
+                today = today,
+                bedtimeMinutesOfDay = 0,
+                zoneId = zone,
+                isWorkoutDay = false
+            ).single().matchedLog
+        )
+
+        // 3) 2 logs (daily + optional): bound 1-to-1 to distinct logIds
+        val log2 = SupplementLogEntity(
+            id = 1002,
+            supplementId = 10,
+            takenAt = today.atTime(18, 15).atZone(zone).toInstant(),
+            dose = 5.0
+        )
+        val mapBoth = mapOf(1001L to 101L, 1002L to 102L)
+        val rest2 = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = listOf(log1, log2),
+            logScheduleMap = mapBoth,
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = false
+        )
+        assertEquals(1001L, rest2.required.single().matchedLog?.id)
+        assertEquals(1002L, rest2.optionalWorkout.single().matchedLog?.id)
+
+        // Unchecking daily (removing log1) leaves ONLY optional checked with log2
+        val afterUndoDaily = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = listOf(log2),
+            logScheduleMap = mapOf(1002L to 102L),
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = false
+        )
+        assertNull(afterUndoDaily.required.single().matchedLog)
+        assertEquals(1002L, afterUndoDaily.optionalWorkout.single().matchedLog?.id)
+
+        // Unchecking optional (removing log2) leaves ONLY daily checked with log1
+        val afterUndoOptional = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = listOf(log1),
+            logScheduleMap = mapOf(1001L to 101L),
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = false
+        )
+        assertEquals(1001L, afterUndoOptional.required.single().matchedLog?.id)
+        assertNull(afterUndoOptional.optionalWorkout.single().matchedLog)
+
+        // --- WORKOUT DAY (isWorkoutDay = true) ---
+        val workout0 = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = emptyList(),
+            logScheduleMap = emptyMap(),
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = true
+        )
+        assertEquals(2, workout0.required.size)
+        assertTrue(workout0.optionalWorkout.isEmpty())
+        assertTrue(workout0.required.all { it.matchedLog == null })
+
+        val workout1 = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = listOf(log1),
+            logScheduleMap = mapOf(1001L to 101L),
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = true
+        )
+        assertEquals(1001L, workout1.required.first { it.schedule?.id == 101L }.matchedLog?.id)
+        assertNull(workout1.required.first { it.schedule?.id == 102L }.matchedLog)
+
+        val workout2 = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = listOf(log1, log2),
+            logScheduleMap = mapBoth,
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = true
+        )
+        assertEquals(1001L, workout2.required.first { it.schedule?.id == 101L }.matchedLog?.id)
+        assertEquals(1002L, workout2.required.first { it.schedule?.id == 102L }.matchedLog?.id)
+    }
+
+    @Test
+    fun singleSupplement_dailyAndFixedTimeOnlyOnWorkoutDays_restDayNoDoubleMatch() {
+        val zone = ZoneId.of("Europe/Kyiv")
+        val today = LocalDate.of(2026, 5, 11)
+
+        val creatine = item(id = 11, cat = SupplementCategory.CREATINE, servings = 60.0)
+        val dailySched = SupplementScheduleEntity(
+            id = 201,
+            supplementId = 11,
+            triggerType = SupplementTrigger.FIXED_TIME,
+            timeOfDay = LocalTime.of(9, 0),
+            onlyOnWorkoutDays = false
+        )
+        val workoutFixedSched = SupplementScheduleEntity(
+            id = 202,
+            supplementId = 11,
+            triggerType = SupplementTrigger.FIXED_TIME,
+            timeOfDay = LocalTime.of(17, 0),
+            onlyOnWorkoutDays = true
+        )
+        val sw = SupplementWithSchedules(creatine, listOf(dailySched, workoutFixedSched))
+
+        // 1 unmapped log taken at 16:30 on a rest day still satisfies required daily slot first, not optional
+        val singleLog = SupplementLogEntity(
+            id = 2001,
+            supplementId = 11,
+            takenAt = today.atTime(16, 30).atZone(zone).toInstant(),
+            dose = 5.0
+        )
+        val split1 = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = listOf(singleLog),
+            logScheduleMap = emptyMap(),
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = false
+        )
+        assertEquals(2001L, split1.required.single().matchedLog?.id)
+        assertNull(split1.optionalWorkout.single().matchedLog)
+
+        // 2 unmapped logs (09:05 and 17:10) bind 1-to-1 to daily and optional respectively
+        val morningLog = SupplementLogEntity(
+            id = 2002,
+            supplementId = 11,
+            takenAt = today.atTime(9, 5).atZone(zone).toInstant(),
+            dose = 5.0
+        )
+        val split2 = SupplementScheduleEngine.matchAllDosesForDate(
+            sw = sw,
+            todayLogs = listOf(morningLog, singleLog),
+            logScheduleMap = emptyMap(),
+            today = today,
+            bedtimeMinutesOfDay = 0,
+            zoneId = zone,
+            isWorkoutDay = false
+        )
+        assertEquals(2002L, split2.required.single().matchedLog?.id)
+        assertEquals(2001L, split2.optionalWorkout.single().matchedLog?.id)
+    }
 }

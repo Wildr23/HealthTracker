@@ -187,15 +187,23 @@ class StackTodayWidget : GlanceAppWidget() {
         val todayLogs = db.supplementDao().observeLogsSince(todayStart).first()
             .filter { it.deletedAt == null && it.takenAt.isBefore(todayEnd) }
 
+        val allWorkouts = db.workoutDao().getAllWorkoutsOnce()
+        val isWorkoutDayToday = allWorkouts.any { w ->
+            w.deletedAt == null && StackDayClock.logicalDateFor(w.startedAt, zone) == logicalToday
+        }
+
         val matched = stack.flatMap { sw ->
-            SupplementScheduleEngine.matchTodayDoses(
+            val hasSchedules = sw.schedules.any { it.enabled && it.deletedAt == null }
+            if (!hasSchedules) return@flatMap emptyList()
+            SupplementScheduleEngine.matchAllDosesForDate(
                 sw = sw,
                 todayLogs = todayLogs,
                 logScheduleMap = prefs.stackLogScheduleMap,
                 today = logicalToday,
                 bedtimeMinutesOfDay = prefs.bedtimeMinutesOfDay,
-                zoneId = zone
-            ).map { dose ->
+                zoneId = zone,
+                isWorkoutDay = isWorkoutDayToday
+            ).required.map { dose ->
                 StackWidgetDoseRow(
                     supplementId = sw.item.id,
                     scheduleId = dose.schedule?.id,

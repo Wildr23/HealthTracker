@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -114,6 +115,7 @@ import com.gymtracker.app.domain.SupersetEngine
 import com.gymtracker.app.ui.common.formatDurationMinSec
 import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.common.labelRes
+import com.gymtracker.app.ui.common.GuardedModalBottomSheet
 import com.gymtracker.app.ui.common.localizedName
 import com.gymtracker.app.ui.components.MiniBodyMap
 import com.gymtracker.app.ui.components.muscleIntensityForExercise
@@ -155,6 +157,7 @@ fun ActiveWorkoutScreen(
     var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
     var showAddExerciseDialog by rememberSaveable { mutableStateOf(false) }
     var showExerciseListSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingRemoveWorkoutExId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingSetExerciseId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingSetId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingNoteWorkoutExId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -230,6 +233,44 @@ fun ActiveWorkoutScreen(
                     IconButton(onClick = { showExerciseListSheet = true }) {
                         Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = stringResource(R.string.active_all_exercises))
                     }
+                    var showOverflowMenu by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { showOverflowMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.active_menu_cd))
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (state.keepScreenAwake) {
+                                            "✓ ${stringResource(R.string.keep_screen_awake)}"
+                                        } else {
+                                            stringResource(R.string.keep_screen_awake)
+                                        }
+                                    )
+                                },
+                                onClick = {
+                                    viewModel.setKeepScreenAwake(!state.keepScreenAwake)
+                                    showOverflowMenu = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.workout_discard),
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showDiscardDialog = true
+                                }
+                            )
+                        }
+                    }
                     Button(
                         onClick = { showFinishDialog = true },
                         shape = RoundedCornerShape(20.dp),
@@ -266,11 +307,18 @@ fun ActiveWorkoutScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(segColor)
-                                .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
-                        )
+                                .height(48.dp)
+                                .clickable { scope.launch { pagerState.animateScrollToPage(idx) } },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(segColor)
+                            )
+                        }
                     }
                 }
             }
@@ -304,8 +352,17 @@ fun ActiveWorkoutScreen(
                 }
             }
 
-            // Main Content: 1 Exercise Per Page (HorizontalPager)
-            if (orderedExercises.isEmpty()) {
+            // Main Content: Loading state before DB hydration, else 1 Exercise Per Page (HorizontalPager)
+            if (wf == null) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
+            } else if (orderedExercises.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -629,10 +686,11 @@ fun ActiveWorkoutScreen(
                 editingSetExerciseId = null
                 editingSetId = null
             },
-            onOpenPlates = { w ->
+            onOpenPlates = { w, r, st ->
+                viewModel.updateSetDraft(set, w, r, st, set.rpe)
                 editingSetExerciseId = null
                 editingSetId = null
-                viewModel.showPlateCalculator(w)
+                viewModel.showPlateCalculator(w ?: 0.0)
             },
             onDelete = {
                 viewModel.deleteSet(set.id)
@@ -679,7 +737,7 @@ fun ActiveWorkoutScreen(
         )
     }
 
-    // All Exercises List Bottom Sheet (jump, reorder, delete, discard)
+    // All Exercises List Bottom Sheet (scrollable LazyColumn: jump, reorder, delete)
     if (showExerciseListSheet) {
         ModalBottomSheet(onDismissRequest = { showExerciseListSheet = false }) {
             Column(
@@ -688,70 +746,91 @@ fun ActiveWorkoutScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = stringResource(R.string.active_all_exercises),
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = {
-                        showExerciseListSheet = false
-                        showDiscardDialog = true
-                    }) {
-                        Text(stringResource(R.string.workout_discard), color = MaterialTheme.colorScheme.error)
-                    }
-                }
-                FilterChip(
-                    selected = state.keepScreenAwake,
-                    onClick = { viewModel.setKeepScreenAwake(!state.keepScreenAwake) },
-                    label = { Text(stringResource(R.string.keep_screen_awake)) }
+                Text(
+                    text = stringResource(R.string.active_all_exercises),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                orderedExercises.forEachIndexed { idx, ex ->
-                    val doneCount = ex.sets.count { it.completedAt != null }
-                    ObsidianCard(
-                        highlightedBorder = if (idx == pagerState.currentPage) ElectricBlue else null,
-                        onClick = {
-                            showExerciseListSheet = false
-                            scope.launch { pagerState.animateScrollToPage(idx) }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    itemsIndexed(orderedExercises, key = { _, ex -> ex.workoutExercise.id }) { idx, ex ->
+                        val doneCount = ex.sets.count { it.completedAt != null }
+                        ObsidianCard(
+                            highlightedBorder = if (idx == pagerState.currentPage) ElectricBlue else null,
+                            onClick = {
+                                showExerciseListSheet = false
+                                scope.launch { pagerState.animateScrollToPage(idx) }
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            MiniBodyMap(
-                                muscleIntensity = muscleIntensityForExercise(ex.exercise),
-                                modifier = Modifier.size(44.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(ex.exercise.localizedName(isUk), fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = "$doneCount / ${ex.sets.size}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (doneCount == ex.sets.size && ex.sets.isNotEmpty()) EmeraldRest else MaterialTheme.colorScheme.onSurfaceVariant
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                MiniBodyMap(
+                                    muscleIntensity = muscleIntensityForExercise(ex.exercise),
+                                    modifier = Modifier.size(44.dp)
                                 )
-                            }
-                            if (idx > 0) {
-                                IconButton(onClick = { viewModel.moveExercise(ex.workoutExercise.id, -1) }) {
-                                    Icon(Icons.Default.ArrowUpward, contentDescription = null)
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(ex.exercise.localizedName(isUk), fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = "$doneCount / ${ex.sets.size}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (doneCount == ex.sets.size && ex.sets.isNotEmpty()) EmeraldRest else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                            }
-                            if (idx < orderedExercises.lastIndex) {
-                                IconButton(onClick = { viewModel.moveExercise(ex.workoutExercise.id, 1) }) {
-                                    Icon(Icons.Default.ArrowDownward, contentDescription = null)
+                                if (idx > 0) {
+                                    IconButton(onClick = { viewModel.moveExercise(ex.workoutExercise.id, -1) }) {
+                                        Icon(Icons.Default.ArrowUpward, contentDescription = null)
+                                    }
                                 }
-                            }
-                            IconButton(onClick = { viewModel.removeExercise(ex.workoutExercise.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = null)
+                                if (idx < orderedExercises.lastIndex) {
+                                    IconButton(onClick = { viewModel.moveExercise(ex.workoutExercise.id, 1) }) {
+                                        Icon(Icons.Default.ArrowDownward, contentDescription = null)
+                                    }
+                                }
+                                IconButton(onClick = {
+                                    if (doneCount > 0) {
+                                        pendingRemoveWorkoutExId = ex.workoutExercise.id
+                                    } else {
+                                        viewModel.removeExercise(ex.workoutExercise.id)
+                                    }
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete))
+                                }
                             }
                         }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    pendingRemoveWorkoutExId?.let { exId ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveWorkoutExId = null },
+            title = { Text(stringResource(R.string.confirm_remove_active_exercise_title)) },
+            text = { Text(stringResource(R.string.confirm_remove_active_exercise_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.removeExercise(exId)
+                    pendingRemoveWorkoutExId = null
+                }) {
+                    Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveWorkoutExId = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 
     if (showAddExerciseDialog) {
@@ -1491,7 +1570,7 @@ private fun ExercisePagerPage(
 
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(if (isDone) EmeraldRest else CardSurface)
                                 .clickable { onToggleSetDone(s) },
@@ -1581,13 +1660,13 @@ private fun CardioSetCard(
     onToggleDone: () -> Unit
 ) {
     val isDone = set.completedAt != null
-    var minText by remember(set.id, set.durationSec) {
+    var minText by remember(set.id) {
         mutableStateOf(set.durationSec?.let { (it / 60).toString() }.orEmpty())
     }
-    var distText by remember(set.id, set.distanceKm) {
+    var distText by remember(set.id) {
         mutableStateOf(set.distanceKm?.let { PrEngine.formatKg(it) }.orEmpty())
     }
-    var calText by remember(set.id, set.calories) {
+    var calText by remember(set.id) {
         mutableStateOf(set.calories?.roundToInt()?.toString().orEmpty())
     }
 
@@ -1600,7 +1679,7 @@ private fun CardioSetCard(
                 Text("#$setNumber", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(if (isDone) EmeraldRest else CardElevated)
                         .clickable { onToggleDone() },
@@ -1658,13 +1737,16 @@ private fun SetEditBottomSheet(
     set: WorkoutSetEntity,
     onSave: (Double?, Int?, SetType) -> Unit,
     onSaveAndDone: (Double?, Int?, SetType) -> Unit,
-    onOpenPlates: (Double) -> Unit,
+    onOpenPlates: (Double?, Int?, SetType) -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var weightText by remember(set.id) { mutableStateOf(set.weightKg?.let { PrEngine.formatKg(it) } ?: "0") }
-    var repsText by remember(set.id) { mutableStateOf(set.reps?.toString() ?: "10") }
-    var setType by remember(set.id) { mutableStateOf(set.setType) }
+    val initialWeightText = remember(set.id) { set.weightKg?.let { PrEngine.formatKg(it) } ?: "0" }
+    val initialRepsText = remember(set.id) { set.reps?.toString() ?: "10" }
+    var weightText by rememberSaveable(set.id) { mutableStateOf(initialWeightText) }
+    var repsText by rememberSaveable(set.id) { mutableStateOf(initialRepsText) }
+    var setType by rememberSaveable(set.id) { mutableStateOf(set.setType) }
+    val isDirty = weightText != initialWeightText || repsText != initialRepsText || setType != set.setType
 
     fun adjustWeight(delta: Double) {
         val cur = weightText.replace(',', '.').toDoubleOrNull() ?: 0.0
@@ -1676,7 +1758,10 @@ private fun SetEditBottomSheet(
         repsText = (cur + delta).coerceAtLeast(0).toString()
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    GuardedModalBottomSheet(
+        isDirty = isDirty,
+        onDismiss = onDismiss
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1758,9 +1843,10 @@ private fun SetEditBottomSheet(
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!isBodyweight) {
-                    val w = weightText.replace(',', '.').toDoubleOrNull() ?: 0.0
+                    val w = weightText.replace(',', '.').toDoubleOrNull()
+                    val r = repsText.toIntOrNull()
                     OutlinedButton(
-                        onClick = { onOpenPlates(w) },
+                        onClick = { onOpenPlates(w, r, setType) },
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) {
                         Icon(Icons.Default.Calculate, contentDescription = null)

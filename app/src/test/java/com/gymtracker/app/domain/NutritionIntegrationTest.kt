@@ -7,6 +7,8 @@ import com.gymtracker.app.data.db.ReportPeriodType
 import com.gymtracker.app.data.db.SupplementCategory
 import com.gymtracker.app.data.db.SupplementItemEntity
 import com.gymtracker.app.data.db.SupplementLogEntity
+import com.gymtracker.app.data.db.SupplementScheduleEntity
+import com.gymtracker.app.data.db.SupplementTrigger
 import com.gymtracker.app.data.db.SupplementUnit
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import com.gymtracker.app.data.prefs.NutritionGoalMode
@@ -15,9 +17,14 @@ import com.gymtracker.app.data.scale.ScaleReadingSnapshot
 import com.gymtracker.app.domain.ai.AiClinicalPromptPolicy
 import com.gymtracker.app.domain.ai.StructuredAiParser
 import com.gymtracker.app.domain.holistic.HolisticHealthSnapshotBuilder
+import com.gymtracker.app.domain.holistic.StackOptimizationActionType
+import com.gymtracker.app.domain.holistic.SupplementLabGapEngine
+import com.gymtracker.app.ui.insights.formatNutritionSummary
+import com.gymtracker.app.ui.insights.formatStackLabsSummary
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -27,6 +34,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 
 class NutritionIntegrationTest {
@@ -373,5 +381,211 @@ class NutritionIntegrationTest {
             usedAi = true
         )
         assertEquals("FOOD", parsed.actionPlan.firstOrNull()?.targetRoute)
+    }
+
+    @Test
+    fun `nutrition-first protein SSOT suppresses stack protein warnings when food hits target and routes low food protein to FOOD`() {
+        val endDate = LocalDate.of(2026, 12, 7)
+        val now = LocalDateTime.of(endDate, LocalTime.of(12, 0)).atZone(zone).toInstant()
+
+        val creatine = SupplementItemEntity(
+            id = 1L,
+            nameEn = "Creatine Monohydrate",
+            nameUk = "Креатин",
+            category = SupplementCategory.CREATINE,
+            defaultDose = 5.0,
+            unit = SupplementUnit.G
+        )
+        val wheyInStack = SupplementItemEntity(
+            id = 2L,
+            nameEn = "Whey Protein",
+            nameUk = "Сироватковий протеїн",
+            category = SupplementCategory.PROTEIN,
+            defaultDose = 1.0,
+            unit = SupplementUnit.SCOOP
+        )
+        val scale = mapOf(
+            endDate to ScaleReadingSnapshot(
+                dateIso = endDate.toString(),
+                capturedAtEpochSec = now.epochSecond,
+                weightKg = 98.0,
+                bmi = 29.6,
+                idealWeightKg = 76.0,
+                bmrKcal = 2050,
+                visceralFat = 9,
+                fatPercent = 18.0,
+                leanBodyMassKg = 80.4
+            )
+        )
+
+        // Scenario 1: Protein completely removed from Stack, whole-food protein = 170 g/day (~2.1 g/kg LBM)
+        val cleanStackNoProtein = listOf(
+            SupplementWithSchedules(
+                item = creatine,
+                schedules = listOf(SupplementScheduleEntity(id = 1L, supplementId = 1L, triggerType = SupplementTrigger.FIXED_TIME, timeOfDay = LocalTime.of(9, 0)))
+            )
+        )
+        val creatineLogs = (0L..6L).map { d ->
+            SupplementLogEntity(
+                id = 10L + d,
+                supplementId = 1L,
+                takenAt = LocalDateTime.of(endDate.minusDays(d), LocalTime.of(9, 0)).atZone(zone).toInstant(),
+                dose = 5.0
+            )
+        }
+        val highProteinFoodLogs = (0L..6L).map { d ->
+            val day = endDate.minusDays(d)
+            FoodLogEntity(
+                id = 100L + d,
+                logicalDate = day,
+                loggedAt = LocalDateTime.of(day, LocalTime.of(18, 0)).atZone(zone).toInstant(),
+                mealType = MealType.DINNER,
+                name = "Chicken & Eggs",
+                grams = 600.0,
+                kcal = 2250.0,
+                proteinG = 170.0,
+                fatG = 70.0,
+                carbsG = 220.0
+            )
+        }
+
+        val adequateSnap = HolisticHealthSnapshotBuilder.build(
+            scaleReadings = scale,
+            supplementStack = cleanStackNoProtein,
+            supplementLogs = creatineLogs,
+            foodLogs = highProteinFoodLogs,
+            targetKcal = 2300,
+            targetProteinG = 170,
+            periodDays = 7,
+            now = now,
+            zoneId = zone
+        )
+        val adequateGaps = SupplementLabGapEngine.evaluate(adequateSnap)
+        assertFalse(
+            "Removing protein from Stack must produce ZERO protein warnings when food hits target",
+            adequateGaps.any { it.id.contains("protein", ignoreCase = true) || it.targetTag == IngredientTag.PROTEIN }
+        )
+
+        // Verify Stack & Labs summary excludes Protein %, while Nutrition pillar shows total protein g/day and g/kg LBM
+        val stackSummaryUk = formatStackLabsSummary(adequateSnap, isUk = true)
+        assertTrue(stackSummaryUk.contains("Креатин 100%"))
+        assertFalse("Stack summary must exclude Protein %", stackSummaryUk.contains("Протеїн"))
+
+        val nutritionSummaryUk = formatNutritionSummary(adequateSnap, isUk = true)
+        assertTrue("Nutrition pillar must show g/day", nutritionSummaryUk.contains("170 г/д"))
+        assertTrue("Nutrition pillar must show g/kg LBM", nutritionSummaryUk.contains("2.1 г/кг LBM"))
+        assertTrue("Nutrition pillar must show kcal vs target", nutritionSummaryUk.contains("2250/2300 ккал"))
+
+        // Scenario 2: Legacy whey item still in Stack with 29% adherence (2/7 days), while food hits target
+        val stackWithLegacyWhey = cleanStackNoProtein + SupplementWithSchedules(
+            item = wheyInStack,
+            schedules = listOf(SupplementScheduleEntity(id = 2L, supplementId = 2L, triggerType = SupplementTrigger.FIXED_TIME, timeOfDay = LocalTime.of(17, 0)))
+        )
+        val legacyLogs = creatineLogs + (0L..1L).map { d ->
+            SupplementLogEntity(
+                id = 50L + d,
+                supplementId = 2L,
+                takenAt = LocalDateTime.of(endDate.minusDays(d), LocalTime.of(17, 0)).atZone(zone).toInstant(),
+                dose = 1.0
+            )
+        }
+        val legacySnap = HolisticHealthSnapshotBuilder.build(
+            scaleReadings = scale,
+            supplementStack = stackWithLegacyWhey,
+            supplementLogs = legacyLogs,
+            foodLogs = highProteinFoodLogs,
+            targetKcal = 2300,
+            targetProteinG = 170,
+            periodDays = 7,
+            now = now,
+            zoneId = zone
+        )
+        // Overall stack adherence must stay 100% (Creatine 100%), unaffected by 29% whey checkbox!
+        assertEquals(100, legacySnap.stack.overallAdherencePercent)
+        assertFalse("Stack summary must never show Протеїн 29%", formatStackLabsSummary(legacySnap, isUk = true).contains("Протеїн"))
+        assertFalse(
+            "Must never emit Stack protein adherence warning",
+            SupplementLabGapEngine.evaluate(legacySnap).any { it.id == "gap_adherence_protein" }
+        )
+
+        // Verify AI payload excludes PROTEIN from stackAdherence & supplementCategories
+        val insights = TrainingInsightsEngine.analyzeFromHolistic(
+            holistic = legacySnap,
+            supplementLogs = legacyLogs,
+            supplementStack = stackWithLegacyWhey,
+            now = now,
+            zoneId = zone
+        )
+        val payloadJson = AiPayloadBuilder.buildPeriodicMetricsJson(
+            snapshot = insights,
+            periodType = ReportPeriodType.WEEKLY,
+            vitals = emptyList(),
+            recovery = MuscleRecoveryEngine.computeRecoveryState(completedWorkouts = emptyList()),
+            labs = emptyList(),
+            stack = stackWithLegacyWhey,
+            ageYears = 32,
+            isMale = true,
+            heightCm = 182,
+            weightKg = 98.0,
+            fatPercent = 18.0,
+            lbmKg = 80.4,
+            holisticSnapshot = legacySnap
+        )
+        val payloadRoot = json.parseToJsonElement(payloadJson).jsonObject
+        val stackAdhArr = payloadRoot["stackAdherence"]?.jsonArray.orEmpty()
+        assertFalse(
+            "AI stackAdherence must exclude PROTEIN",
+            stackAdhArr.any { it.jsonObject["tag"]?.jsonPrimitive?.content == "PROTEIN" }
+        )
+        val catsArr = payloadRoot["supplementCategories"]?.jsonArray.orEmpty()
+        assertFalse(
+            "AI supplementCategories must exclude PROTEIN",
+            catsArr.any { it.jsonPrimitive.content == "PROTEIN" }
+        )
+
+        // Scenario 3: Low real food protein (100 g/day ~ 1.2 g/kg LBM) -> Nutrition-backed insight routing to OPEN_FOOD
+        val lowProteinFoodLogs = (0L..6L).map { d ->
+            val day = endDate.minusDays(d)
+            FoodLogEntity(
+                id = 200L + d,
+                logicalDate = day,
+                loggedAt = LocalDateTime.of(day, LocalTime.of(18, 0)).atZone(zone).toInstant(),
+                mealType = MealType.DINNER,
+                name = "Pasta",
+                grams = 500.0,
+                kcal = 1900.0,
+                proteinG = 100.0,
+                fatG = 50.0,
+                carbsG = 260.0
+            )
+        }
+        val lowSnap = HolisticHealthSnapshotBuilder.build(
+            scaleReadings = scale,
+            supplementStack = cleanStackNoProtein,
+            supplementLogs = creatineLogs,
+            foodLogs = lowProteinFoodLogs,
+            targetKcal = 2300,
+            targetProteinG = 170,
+            periodDays = 7,
+            now = now,
+            zoneId = zone
+        )
+        val lowGaps = SupplementLabGapEngine.evaluate(lowSnap)
+        val protGap = lowGaps.firstOrNull { it.id == "gap_nutrition_protein" }
+        assertNotNull("Low real food protein must trigger Nutrition-backed protein gap", protGap)
+        assertEquals(StackOptimizationActionType.OPEN_FOOD, protGap!!.actionType)
+        assertTrue(protGap.reasonUk.contains("Їжа"))
+        assertTrue(protGap.reasonEn.contains("Food tab"))
+
+        val offlineReport = StructuredAiParser.buildOfflineStructuredPeriodicReport(
+            snapshot = lowSnap,
+            gapItems = lowGaps,
+            periodType = ReportPeriodType.WEEKLY,
+            isUk = true
+        )
+        assertTrue(
+            "Offline periodic report action item for low protein must route to FOOD",
+            offlineReport.actionPlan.any { it.targetRoute == "FOOD" && it.title.contains("білк", ignoreCase = true) }
+        )
     }
 }

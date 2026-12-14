@@ -26,7 +26,7 @@ class GeminiHttpException(
     override val message: String
 ) : IOException(message) {
     val isFallbackEligible: Boolean
-        get() = httpCode == 429 || httpCode == 404 || httpCode == 503 || httpCode == 500 || httpCode == 400
+        get() = httpCode == 429 || httpCode == 404 || httpCode == 503 || httpCode == 500
 }
 
 @Serializable
@@ -58,8 +58,8 @@ class GeminiApiClient @Inject constructor() {
         val endpoint = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200"
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 15_000
-            readTimeout = 25_000
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = 15_000
             setRequestProperty("x-goog-api-key", cleanKey)
         }
         try {
@@ -105,10 +105,12 @@ class GeminiApiClient @Inject constructor() {
         useGoogleSearch: Boolean = false,
         relaxedSafetySettings: Boolean = false,
         temperature: Double = 0.4,
-        maxOutputTokens: Int = 2048
+        maxOutputTokens: Int = 2048,
+        minimalThinking: Boolean = false,
+        readTimeoutMs: Int = READ_TIMEOUT_FAST_MS
     ): GeminiGenerationResult = withContext(Dispatchers.IO) {
         val isGemma = model.lowercase().contains("gemma")
-        val body = buildJsonObject {
+        fun buildBody(includeThinkingConfig: Boolean): String = buildJsonObject {
             if (!isGemma && systemPrompt.isNotBlank()) {
                 put("systemInstruction", buildJsonObject {
                     put("parts", buildJsonArray {
@@ -145,10 +147,27 @@ class GeminiApiClient @Inject constructor() {
                 if (!responseMimeType.isNullOrBlank() && !isGemma && !useGoogleSearch) {
                     put("responseMimeType", JsonPrimitive(responseMimeType))
                 }
+                if (includeThinkingConfig && !isGemma) {
+                    put("thinkingConfig", buildJsonObject {
+                        put("thinkingBudget", JsonPrimitive(0))
+                    })
+                }
             })
         }.toString()
 
-        executeGenerateContent(apiKey, model, body)
+        if (minimalThinking && !isGemma) {
+            try {
+                executeGenerateContent(apiKey, model, buildBody(includeThinkingConfig = true), readTimeoutMs)
+            } catch (e: GeminiHttpException) {
+                if (e.httpCode == 400 && e.message.contains("thinking", ignoreCase = true)) {
+                    executeGenerateContent(apiKey, model, buildBody(includeThinkingConfig = false), readTimeoutMs)
+                } else {
+                    throw e
+                }
+            }
+        } else {
+            executeGenerateContent(apiKey, model, buildBody(includeThinkingConfig = false), readTimeoutMs)
+        }
     }
 
     suspend fun extractDocumentTextWithVision(
@@ -156,7 +175,8 @@ class GeminiApiClient @Inject constructor() {
         model: String,
         imageParts: List<Pair<String, ByteArray>>,
         instruction: String,
-        responseMimeType: String? = null
+        responseMimeType: String? = null,
+        readTimeoutMs: Int = READ_TIMEOUT_VISION_MS
     ): String = withContext(Dispatchers.IO) {
         val parts = buildJsonArray {
             add(buildJsonObject { put("text", JsonPrimitive(instruction)) })
@@ -187,7 +207,7 @@ class GeminiApiClient @Inject constructor() {
             })
         }.toString()
 
-        executeGenerateContent(apiKey, model, body).text
+        executeGenerateContent(apiKey, model, body, readTimeoutMs).text
     }
 
     private fun buildRelaxedSafetySettings(): JsonArray = buildJsonArray {
@@ -207,7 +227,8 @@ class GeminiApiClient @Inject constructor() {
     private fun executeGenerateContent(
         apiKey: String,
         model: String,
-        requestBody: String
+        requestBody: String,
+        readTimeoutMs: Int = READ_TIMEOUT_FAST_MS
     ): GeminiGenerationResult {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) throw IllegalArgumentException("Gemini API key is empty")
@@ -217,8 +238,8 @@ class GeminiApiClient @Inject constructor() {
 
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 50_000
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = readTimeoutMs
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("x-goog-api-key", cleanKey)
@@ -268,5 +289,12 @@ class GeminiApiClient @Inject constructor() {
         }.getOrDefault(emptyList())
 
         return GeminiGenerationResult(text = text, sources = sources)
+    }
+
+    companion object {
+        const val CONNECT_TIMEOUT_MS = 10_000
+        const val READ_TIMEOUT_FAST_MS = 25_000
+        const val READ_TIMEOUT_VISION_MS = 30_000
+        const val READ_TIMEOUT_DEEP_MS = 40_000
     }
 }

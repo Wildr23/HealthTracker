@@ -9,6 +9,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
+import java.net.ConnectException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 class AiModelRouterTest {
 
@@ -147,6 +150,120 @@ class AiModelRouterTest {
             assertFalse(rolled == AiCoachMood.BRATISHKA_HARDCORE)
             assertFalse(rolled == AiCoachMood.RANDOM)
         }
+    }
+
+    @Test
+    fun `jsonMode never routes gemma ahead of flash-lite, caps chain to 3, and excludes gemini-4-argon`() {
+        val withArgonAndCarbon = listOf(
+            "gemma-4-31b-it",
+            "gemini-4-argon",
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite"
+        )
+        val fastJson = AiModelRouter.resolveChainForRole(
+            role = AiTaskRole.FAST_TEXT,
+            discoveredModels = withArgonAndCarbon,
+            estimatedTokens = 500,
+            jsonMode = true
+        )
+        assertTrue(fastJson.size <= AiModelRouter.MAX_CHAIN_LENGTH)
+        assertEquals("gemini-3.5-flash-lite", fastJson.first())
+        assertFalse(fastJson.any { it.contains("gemma") })
+
+        val deep = AiModelRouter.resolveChainForRole(
+            role = AiTaskRole.DEEP_ANALYSIS,
+            discoveredModels = withArgonAndCarbon
+        )
+        assertTrue(deep.size <= AiModelRouter.MAX_CHAIN_LENGTH)
+        assertEquals("gemini-4-carbon", deep.first())
+        assertEquals("gemini-4-neon", deep[1])
+        assertTrue("gemini-3.5-flash-lite" in deep)
+        assertFalse(deep.any { it.contains("argon") })
+        assertTrue(UserPreferences.isDeprecatedGeminiModel("gemini-4-argon"))
+    }
+
+    @Test
+    fun `executeChainWithFallback fast-fails immediately on offline, TLS, and HTTP 400-401-403 errors`() = runTest {
+        val chain = listOf("gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+
+        val fastFailErrors: List<Throwable> = listOf(
+            UnknownHostException("offline"),
+            ConnectException("refused"),
+            SSLException("bad cert"),
+            GeminiHttpException(400, "API_KEY_INVALID"),
+            GeminiHttpException(401, "Unauthorized"),
+            GeminiHttpException(403, "Forbidden")
+        )
+        for (err in fastFailErrors) {
+            val attempted = mutableListOf<String>()
+            try {
+                AiModelRouter.executeChainWithFallback(AiTaskRole.FAST_TEXT, chain) { model ->
+                    attempted += model
+                    throw err
+                }
+                fail("Expected fast-fail for ${err.javaClass.simpleName}")
+            } catch (_: Throwable) {
+                assertEquals("Should not retry other models on ${err.javaClass.simpleName}", 1, attempted.size)
+            }
+        }
+    }
+
+    @Test
+    fun `executeChainWithFallback puts 404 and 429 models on 15-minute cooldown circuit breaker`() = runTest {
+        val chain = listOf("gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+        val cooldownMap = mutableMapOf<String, Long>()
+        var fakeNowMs = 1_000_000L
+
+        val firstAttempted = mutableListOf<String>()
+        val res1 = AiModelRouter.executeChainWithFallback(
+            role = AiTaskRole.DEEP_ANALYSIS,
+            chain = chain,
+            cooldownUntilMs = cooldownMap,
+            nowMs = { fakeNowMs }
+        ) { model ->
+            firstAttempted += model
+            when (model) {
+                "gemini-4-carbon" -> throw GeminiHttpException(404, "Not found")
+                "gemini-3.8-flash" -> throw GeminiHttpException(429, "Quota exceeded")
+                else -> "OK:$model"
+            }
+        }
+        assertEquals("OK:gemini-3.5-flash-lite", res1)
+        assertEquals(chain, firstAttempted)
+
+        // 5 minutes later: both failed models are skipped immediately
+        fakeNowMs += 5L * 60L * 1000L
+        val secondAttempted = mutableListOf<String>()
+        val res2 = AiModelRouter.executeChainWithFallback(
+            role = AiTaskRole.DEEP_ANALYSIS,
+            chain = chain,
+            cooldownUntilMs = cooldownMap,
+            nowMs = { fakeNowMs }
+        ) { model ->
+            secondAttempted += model
+            "OK:$model"
+        }
+        assertEquals("OK:gemini-3.5-flash-lite", res2)
+        assertEquals(listOf("gemini-3.5-flash-lite"), secondAttempted)
+
+        // 16 minutes after initial failure: cooldown expired, primary model tried again
+        fakeNowMs += 11L * 60L * 1000L
+        val thirdAttempted = mutableListOf<String>()
+        val res3 = AiModelRouter.executeChainWithFallback(
+            role = AiTaskRole.DEEP_ANALYSIS,
+            chain = chain,
+            cooldownUntilMs = cooldownMap,
+            nowMs = { fakeNowMs }
+        ) { model ->
+            thirdAttempted += model
+            "OK:$model"
+        }
+        assertEquals("OK:gemini-4-carbon", res3)
+        assertEquals(listOf("gemini-4-carbon"), thirdAttempted)
     }
 
     @Test

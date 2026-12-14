@@ -1,5 +1,7 @@
 package com.gymtracker.app.ui.gym
 
+import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -40,7 +43,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Watch
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -180,7 +185,9 @@ fun GymScreen(
                 onQueryChange = viewModel::setSearchQuery,
                 onSelectCategory = viewModel::selectCategory,
                 onOpenExercise = onOpenExerciseDetail,
-                onCreateCustomExercise = viewModel::createCustomExercise
+                onCreateCustomExercise = viewModel::createCustomExercise,
+                onUpdateCustomExercise = viewModel::updateCustomExercise,
+                onArchiveCustomExercise = viewModel::archiveCustomExercise
             )
             2 -> ProgressTab(
                 state = state,
@@ -224,6 +231,8 @@ private fun RoutinesTab(
     var renameRoutineTarget by remember { mutableStateOf<com.gymtracker.app.data.db.RoutineWithDays?>(null) }
     var showAddDayDialog by rememberSaveable { mutableStateOf(false) }
     var renameDayTarget by remember { mutableStateOf<RoutineDayWithExercises?>(null) }
+    var pendingDeleteRoutineId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingDeleteDayId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showAddExDialog by rememberSaveable { mutableStateOf(false) }
     var editDayExTarget by remember { mutableStateOf<com.gymtracker.app.data.db.RoutineDayExerciseWithExercise?>(null) }
 
@@ -280,31 +289,25 @@ private fun RoutinesTab(
                         modifier = Modifier.weight(1f)
                     )
                     if (selectedRoutine != null) {
-                        IconButton(onClick = { editMode = !editMode }) {
-                            Icon(
-                                Icons.Default.Edit,
-                                contentDescription = stringResource(R.string.builder_edit_mode),
-                                tint = if (editMode) ElectricBlue else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                         if (editMode) {
-                            IconButton(onClick = { renameRoutineTarget = selectedRoutine }) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                            TextButton(onClick = { renameRoutineTarget = selectedRoutine }) {
+                                Text(stringResource(R.string.gym_rename_routine_btn))
                             }
                             if (state.routines.size > 1) {
-                                IconButton(onClick = { onDeleteRoutine(selectedRoutine.routine.id) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = null, tint = CoralEnergy)
+                                IconButton(onClick = { pendingDeleteRoutineId = selectedRoutine.routine.id }) {
+                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), tint = CoralEnergy)
                                 }
                             }
                         }
+                        TextButton(onClick = { editMode = !editMode }) {
+                            Text(
+                                text = stringResource(if (editMode) R.string.gym_done_editing_btn else R.string.gym_edit_routine_btn),
+                                color = if (editMode) ElectricBlue else MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
-
-                AssistChip(
-                    onClick = {},
-                    leadingIcon = { Icon(Icons.Default.Watch, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(16.dp)) },
-                    label = { Text(stringResource(R.string.gym_watch_reminder), maxLines = 2, style = MaterialTheme.typography.labelMedium) }
-                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -396,7 +399,7 @@ private fun RoutinesTab(
                                         ) {
                                             Surface(shape = RoundedCornerShape(6.dp), color = CardElevated) {
                                                 Text(
-                                                    text = dayTagLabel(dayWithEx.day.name),
+                                                    text = stringResource(dayTagLabelRes(dayWithEx.day.name)),
                                                     style = MaterialTheme.typography.labelMedium,
                                                     color = ElectricBlue,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -457,7 +460,7 @@ private fun RoutinesTab(
                                         IconButton(onClick = { renameDayTarget = dayWithEx }) {
                                             Icon(Icons.Default.Edit, contentDescription = null)
                                         }
-                                        IconButton(onClick = { onDeleteDay(dayWithEx.day.id) }) {
+                                        IconButton(onClick = { pendingDeleteDayId = dayWithEx.day.id }) {
                                             Icon(Icons.Default.Delete, contentDescription = null, tint = CoralEnergy)
                                         }
                                     }
@@ -633,6 +636,48 @@ private fun RoutinesTab(
         )
     }
 
+    pendingDeleteRoutineId?.let { routineId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteRoutineId = null },
+            title = { Text(stringResource(R.string.confirm_delete_routine_title)) },
+            text = { Text(stringResource(R.string.confirm_delete_routine_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteRoutine(routineId)
+                    pendingDeleteRoutineId = null
+                }) {
+                    Text(stringResource(R.string.action_delete), color = CoralEnergy)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteRoutineId = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    pendingDeleteDayId?.let { dayId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteDayId = null },
+            title = { Text(stringResource(R.string.confirm_delete_day_title)) },
+            text = { Text(stringResource(R.string.confirm_delete_day_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteDay(dayId)
+                    pendingDeleteDayId = null
+                }) {
+                    Text(stringResource(R.string.action_delete), color = CoralEnergy)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteDayId = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
     renameRoutineTarget?.let { target ->
         CreateRenameTextDialog(
             title = stringResource(R.string.builder_rename_routine_title),
@@ -739,13 +784,14 @@ private fun SupersetConnector() {
     }
 }
 
-private fun dayTagLabel(name: String): String {
+@StringRes
+private fun dayTagLabelRes(name: String): Int {
     val lower = name.lowercase()
     return when {
-        lower.contains("chest") -> "TUE"
-        lower.contains("back") -> "THU"
-        lower.contains("leg") -> "SAT"
-        else -> "ANY"
+        lower.contains("chest") || lower.contains("push") || lower.contains("груд") || lower.contains("жим") -> R.string.gym_day_tag_chest
+        lower.contains("back") || lower.contains("pull") || lower.contains("спин") || lower.contains("тяг") -> R.string.gym_day_tag_back
+        lower.contains("leg") || lower.contains("ніг") || lower.contains("ног") -> R.string.gym_day_tag_legs
+        else -> R.string.gym_day_tag_any
     }
 }
 
@@ -763,10 +809,21 @@ private fun ExercisesTab(
         primaryMuscle: com.gymtracker.app.data.db.Muscle,
         secondaryMuscles: List<com.gymtracker.app.data.db.Muscle>,
         calorieTier: com.gymtracker.app.data.db.CalorieTier
-    ) -> Unit
+    ) -> Unit,
+    onUpdateCustomExercise: (
+        exerciseId: Long,
+        nameEn: String,
+        nameUk: String,
+        type: com.gymtracker.app.data.db.ExerciseType,
+        primaryMuscle: com.gymtracker.app.data.db.Muscle,
+        secondaryMuscles: List<com.gymtracker.app.data.db.Muscle>,
+        calorieTier: com.gymtracker.app.data.db.CalorieTier
+    ) -> Unit,
+    onArchiveCustomExercise: (Long) -> Unit
 ) {
     val showGrid = state.selectedCategory == null && state.searchQuery.isBlank()
     var showCreateCustomExDialog by rememberSaveable { mutableStateOf(false) }
+    var editingCustomEx by remember { mutableStateOf<com.gymtracker.app.data.db.ExerciseEntity?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -941,6 +998,16 @@ private fun ExercisesTab(
                                 Text("e1RM", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
+                        if (item.exercise.slug.startsWith("custom-")) {
+                            IconButton(onClick = { editingCustomEx = item.exercise }) {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = stringResource(R.string.gym_edit_custom_ex_title),
+                                    tint = ElectricBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -955,6 +1022,22 @@ private fun ExercisesTab(
                 showCreateCustomExDialog = false
             },
             onDismiss = { showCreateCustomExDialog = false }
+        )
+    }
+
+    editingCustomEx?.let { customEx ->
+        CreateCustomExerciseDialog(
+            isUk = isUk,
+            initialExercise = customEx,
+            onCreate = { nameEn, nameUk, type, primary, secondary, tier ->
+                onUpdateCustomExercise(customEx.id, nameEn, nameUk, type, primary, secondary, tier)
+                editingCustomEx = null
+            },
+            onArchive = {
+                onArchiveCustomExercise(customEx.id)
+                editingCustomEx = null
+            },
+            onDismiss = { editingCustomEx = null }
         )
     }
 }
@@ -1094,19 +1177,148 @@ private fun ProgressTab(
             }
         }
 
-        // Interactive Monthly Calendar Card (Jefit 110950)
+        // Compact 7-day strip + collapsible Monthly Calendar toggle
         item {
-            MonthlyWorkoutCalendarCard(
-                yearMonth = displayedMonth,
-                workoutsByDate = state.workoutsByDate,
-                totalSessions = kpi.totalSessions,
-                streakWeeks = kpi.currentWeekStreak,
-                onPrevMonth = { displayedMonth = displayedMonth.minusMonths(1) },
-                onNextMonth = { displayedMonth = displayedMonth.plusMonths(1) },
-                onTapWorkoutDay = { workoutsOnDay ->
-                    workoutsOnDay.firstOrNull()?.let { onOpenWorkout(it.workout.id) }
+            var calendarExpanded by rememberSaveable { mutableStateOf(false) }
+            var dayPickerWorkouts by remember { mutableStateOf<List<WorkoutFull>?>(null) }
+            val today = LocalDate.now()
+            val last7Days = (6 downTo 0).map { today.minusDays(it.toLong()) }
+            val locale = Locale.getDefault()
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${pluralStringResource(R.plurals.workouts_count, kpi.totalSessions, kpi.totalSessions)} • ${kpi.currentWeekStreak}w",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { calendarExpanded = !calendarExpanded }) {
+                                Icon(
+                                    imageVector = Icons.Default.CalendarMonth,
+                                    contentDescription = stringResource(R.string.gym_calendar_toggle_cd),
+                                    tint = if (calendarExpanded) ElectricBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            last7Days.forEach { d ->
+                                val dayWorkouts = state.workoutsByDate[d].orEmpty()
+                                val hasW = dayWorkouts.isNotEmpty()
+                                val isToday = d == today
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = hasW) {
+                                            if (dayWorkouts.size == 1) {
+                                                onOpenWorkout(dayWorkouts.first().workout.id)
+                                            } else if (dayWorkouts.size > 1) {
+                                                dayPickerWorkouts = dayWorkouts
+                                            }
+                                        }
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = d.dayOfWeek.getDisplayName(TextStyle.NARROW, locale).uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(if (hasW) ElectricBlue else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                                            .then(
+                                                if (isToday && !hasW) Modifier.border(1.dp, ElectricBlue, CircleShape) else Modifier
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = d.dayOfMonth.toString(),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (hasW || isToday) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (hasW) Color.White else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-            )
+
+                AnimatedVisibility(visible = calendarExpanded) {
+                    MonthlyWorkoutCalendarCard(
+                        yearMonth = displayedMonth,
+                        workoutsByDate = state.workoutsByDate,
+                        totalSessions = kpi.totalSessions,
+                        streakWeeks = kpi.currentWeekStreak,
+                        onPrevMonth = { displayedMonth = displayedMonth.minusMonths(1) },
+                        onNextMonth = { displayedMonth = displayedMonth.plusMonths(1) },
+                        onTapWorkoutDay = { workoutsOnDay ->
+                            if (workoutsOnDay.size == 1) {
+                                onOpenWorkout(workoutsOnDay.first().workout.id)
+                            } else if (workoutsOnDay.size > 1) {
+                                dayPickerWorkouts = workoutsOnDay
+                            }
+                        }
+                    )
+                }
+            }
+
+            dayPickerWorkouts?.let { list ->
+                val dateLabel = list.firstOrNull()?.workout?.startedAt?.let { formatInstantShort(it) }.orEmpty()
+                AlertDialog(
+                    onDismissRequest = { dayPickerWorkouts = null },
+                    title = { Text(stringResource(R.string.gym_pick_workout_title, dateLabel)) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            list.forEach { wf ->
+                                ObsidianCard(
+                                    onClick = {
+                                        dayPickerWorkouts = null
+                                        onOpenWorkout(wf.workout.id)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(
+                                            text = wf.workout.title ?: stringResource(R.string.active_workout_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        wf.metrics?.let { m ->
+                                            Text(
+                                                text = "${formatDurationMinSec(m.durationSec)} • ${m.volumeKg.roundToInt()} ${stringResource(R.string.unit_kg)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { dayPickerWorkouts = null }) {
+                            Text(stringResource(R.string.action_close))
+                        }
+                    }
+                )
+            }
         }
 
         // Filter row + refresh
@@ -1272,10 +1484,10 @@ private fun MonthlyWorkoutCalendarCard(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(monthTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                IconButton(onClick = onPrevMonth, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onPrevMonth) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = null)
                 }
-                IconButton(onClick = onNextMonth, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onNextMonth) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                 }
             }

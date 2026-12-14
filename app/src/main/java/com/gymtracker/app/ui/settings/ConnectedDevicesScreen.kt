@@ -7,6 +7,8 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -27,6 +29,8 @@ import androidx.compose.material.icons.filled.Biotech
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Button
@@ -221,13 +225,17 @@ fun ConnectedDevicesScreen(
                 }
             }
 
-            // Section 1.5: Full Health Connect Audit Inspector
+            // Section 1.5: Collapsible Diagnostics — Full Health Connect 31-Type Audit Inspector
             item {
                 val isUk = isUkrainianLocale()
                 val copiedToast = stringResource(R.string.devices_hc_audit_copied)
+                var auditExpanded by remember { mutableStateOf(false) }
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { auditExpanded = !auditExpanded },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -244,8 +252,15 @@ fun ConnectedDevicesScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            Icon(
+                                imageVector = if (auditExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
+                        AnimatedVisibility(visible = auditExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (state.isRunningHcAudit) {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
@@ -352,6 +367,8 @@ fun ConnectedDevicesScreen(
                                 ) {
                                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 }
+                            }
+                        }
                             }
                         }
                     }

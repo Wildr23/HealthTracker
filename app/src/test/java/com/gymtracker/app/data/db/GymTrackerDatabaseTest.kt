@@ -124,7 +124,7 @@ class GymTrackerDatabaseTest {
     fun `supplement save, log, restock and undo preserve multi-schedules and logs without cascade wipe`() = runTest {
         val prefs = UserPreferencesRepository(context)
         val scheduler = StackReminderScheduler(context, db.supplementDao(), prefs)
-        val suppRepo = SupplementRepository(db, db.supplementDao(), db.workoutDao(), scheduler, prefs)
+        val suppRepo = SupplementRepository(context, db, db.supplementDao(), db.workoutDao(), scheduler, prefs)
 
         // Create Omega-3 with 2 daily schedules (morning + evening)
         val itemId = suppRepo.saveSupplement(
@@ -247,7 +247,7 @@ class GymTrackerDatabaseTest {
         assertEquals(34.0, updatedVitD.value, 0.01)
 
         // HealthJournalRepository pain & event CRUD
-        val journalRepo = HealthJournalRepository(db.healthJournalDao())
+        val journalRepo = HealthJournalRepository(context, db.healthJournalDao())
         val evId = journalRepo.saveEvent(
             HealthEventEntity(type = HealthEventType.ILLNESS, title = "Cold", startDate = today, severity = 3)
         )
@@ -261,7 +261,7 @@ class GymTrackerDatabaseTest {
     fun `emr visit, prescriptions, 1-tap stack import and lossless v1 to v2 migration`() = runTest {
         val prefs = UserPreferencesRepository(context)
         val scheduler = StackReminderScheduler(context, db.supplementDao(), prefs)
-        val emrRepo = MedicalRecordsRepository(db, db.medicalRecordDao(), db.supplementDao(), scheduler, EmrAttachmentStorage(context))
+        val emrRepo = MedicalRecordsRepository(context, db, db.medicalRecordDao(), db.supplementDao(), scheduler, EmrAttachmentStorage(context))
         val today = LocalDate.of(2026, 11, 26)
 
         val visitId = emrRepo.saveVisitWithPrescriptions(
@@ -343,7 +343,9 @@ class GymTrackerDatabaseTest {
                 GymTrackerDatabase.MIGRATION_2_3,
                 GymTrackerDatabase.MIGRATION_3_4,
                 GymTrackerDatabase.MIGRATION_4_5,
-                GymTrackerDatabase.MIGRATION_5_6
+                GymTrackerDatabase.MIGRATION_5_6,
+                GymTrackerDatabase.MIGRATION_6_7,
+                GymTrackerDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()
@@ -415,7 +417,9 @@ class GymTrackerDatabaseTest {
                 GymTrackerDatabase.MIGRATION_2_3,
                 GymTrackerDatabase.MIGRATION_3_4,
                 GymTrackerDatabase.MIGRATION_4_5,
-                GymTrackerDatabase.MIGRATION_5_6
+                GymTrackerDatabase.MIGRATION_5_6,
+                GymTrackerDatabase.MIGRATION_6_7,
+                GymTrackerDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()

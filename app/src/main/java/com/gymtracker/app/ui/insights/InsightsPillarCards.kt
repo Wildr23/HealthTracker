@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.LockClock
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.gymtracker.app.R
+import com.gymtracker.app.domain.AdaptiveEnergyStatus
 import com.gymtracker.app.domain.CorrelationDirection
 import com.gymtracker.app.domain.GymReadinessDecision
 import com.gymtracker.app.domain.HabitConnectionComparison
@@ -57,7 +59,8 @@ fun InsightsPillarStatusSection(
     isUk: Boolean,
     onOpenGymGoals: () -> Unit,
     onOpenSleepDetail: () -> Unit,
-    onOpenLabs: () -> Unit
+    onOpenLabs: () -> Unit,
+    onOpenFood: () -> Unit = {}
 ) {
     val semantic = LocalAppSemanticColors.current
 
@@ -90,7 +93,21 @@ fun InsightsPillarStatusSection(
         outOfOpt > 0 || holistic.stack.lateCaffeineNightsCount > 0 || (adh != null && adh < 80) -> semantic.statusCaution
         else -> semantic.statusGood
     }
-    val stackLabsSentence = buildStackLabsPlainSentence(holistic, isUk)
+    val stackLabsSentence = formatStackLabsSummary(holistic, isUk)
+
+    // 4. Nutrition Pillar
+    val nut = holistic.nutrition
+    val nutritionColor = when {
+        nut.loggedDaysCount == 0 -> semantic.statusCaution
+        nut.adaptiveEnergy?.status == AdaptiveEnergyStatus.RAPID_LOSS_LBM_RISK ||
+            (nut.proteinGPerKgLbm != null && nut.proteinGPerKgLbm < 1.5) ||
+            (nut.proteinAdherencePercent != null && nut.proteinAdherencePercent < 70) -> semantic.statusAlert
+        nut.adaptiveEnergy?.status == AdaptiveEnergyStatus.PLATEAU ||
+            (nut.proteinGPerKgLbm != null && nut.proteinGPerKgLbm < 1.8) ||
+            (nut.proteinAdherencePercent != null && nut.proteinAdherencePercent < 85) -> semantic.statusCaution
+        else -> semantic.statusGood
+    }
+    val nutritionSentence = formatNutritionSummary(holistic, isUk)
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PillarStatusCard(
@@ -113,6 +130,13 @@ fun InsightsPillarStatusSection(
             statusColor = stackLabsColor,
             icon = Icons.Default.Medication,
             onClick = onOpenLabs
+        )
+        PillarStatusCard(
+            title = stringResource(R.string.insights_pillar_nutrition),
+            sentence = nutritionSentence,
+            statusColor = nutritionColor,
+            icon = Icons.Default.Restaurant,
+            onClick = onOpenFood
         )
     }
 }
@@ -193,6 +217,13 @@ private fun buildGymPlainSentence(
                 if (isUk) "$lbl: високий обсяг (${first.effectiveSets.roundToInt()} сет.)"
                 else "$lbl volume high (${first.effectiveSets.roundToInt()} sets)"
             )
+        } else if (!isDeloadPhase && t.regressing.isNotEmpty()) {
+            val reg = t.regressing.first()
+            val name = if (isUk) reg.nameUk else reg.nameEn
+            add(
+                if (isUk) "Регрес: $name ${String.format(Locale.US, "%.1f", reg.deltaPercent)}%"
+                else "Regressing: $name ${String.format(Locale.US, "%.1f", reg.deltaPercent)}%"
+            )
         } else if (!isDeloadPhase && underTarget.isNotEmpty() && t.workoutCount > 0) {
             val first = underTarget.first()
             val lbl = stringResource(first.group.labelRes())
@@ -222,6 +253,12 @@ private fun buildSleepBodyPlainSentence(
     val sv = holistic.sleepVitals
     val bc = holistic.bodyComp
     val parts = buildList {
+        if (sv.gymDecision == GymReadinessDecision.RED_RECOVERY) {
+            add(if (isUk) "Червона готовність" else "Red recovery")
+        }
+        sv.sleepDebt3dMinutes?.takeIf { it >= 180 }?.let { debt ->
+            add(if (isUk) "борг сну 3д: ${debt / 60}г ${debt % 60}хв" else "3d sleep debt: ${debt / 60}h ${debt % 60}m")
+        }
         sv.avgSleepMinutes?.let { mins ->
             add(stringResource(R.string.sleep_duration_hm, mins / 60, mins % 60))
         }
@@ -253,23 +290,35 @@ private fun buildSleepBodyPlainSentence(
     }
 }
 
-@Composable
-private fun buildStackLabsPlainSentence(
+internal fun formatStackLabsSummary(
     holistic: HolisticHealthSnapshot,
     isUk: Boolean
 ): String {
     val stack = holistic.stack
     val outOfOpt = holistic.labsMedical.outOfOptimumCount
     val parts = buildList {
+        if (stack.lateCaffeineNightsCount >= 3) {
+            add(
+                if (isUk) "Пізній кофеїн: ${stack.lateCaffeineNightsCount} ночей"
+                else "Late caffeine: ${stack.lateCaffeineNightsCount} nights"
+            )
+        }
+        val overallAdh = stack.overallAdherencePercent
+        if (overallAdh != null && overallAdh < 60) {
+            add(if (isUk) "Низька дисципліна стеку: $overallAdh%" else "Low stack adherence: $overallAdh%")
+        }
+        if (outOfOpt >= 3) {
+            add(if (isUk) "$outOfOpt маркер. поза оптимумом" else "$outOfOpt lab markers out of optimum")
+        }
         listOf(
             IngredientTag.CREATINE to (if (isUk) "Креатин" else "Creatine"),
-            IngredientTag.PROTEIN to (if (isUk) "Протеїн" else "Protein"),
-            IngredientTag.VITAMIN_D3 to "D3"
-        ).forEach { (tag, label) ->
-            stack.stapleByTag[tag]?.let { st ->
-                add("$label ${st.adherencePercent}%")
-            }
-        }
+            IngredientTag.VITAMIN_D3 to "D3",
+            IngredientTag.OMEGA_3 to (if (isUk) "Омега-3" else "Omega-3"),
+            IngredientTag.MAGNESIUM to (if (isUk) "Магній" else "Magnesium"),
+            IngredientTag.ZINC to (if (isUk) "Цинк" else "Zinc")
+        ).mapNotNull { (tag, label) ->
+            stack.stapleByTag[tag]?.let { st -> "$label ${st.adherencePercent}%" }
+        }.take(3).forEach { add(it) }
         if (isEmpty() && stack.overallAdherencePercent != null) {
             add(if (isUk) "Стек ${stack.overallAdherencePercent}%" else "Stack ${stack.overallAdherencePercent}%")
         }
@@ -283,6 +332,56 @@ private fun buildStackLabsPlainSentence(
             )
         } else if (isEmpty()) {
             add(if (isUk) "Додай стек або аналізи крові" else "Add stack items or blood labs")
+        }
+    }
+    return parts.joinToString(" • ")
+}
+
+internal fun formatNutritionSummary(
+    holistic: HolisticHealthSnapshot,
+    isUk: Boolean
+): String {
+    val nut = holistic.nutrition
+    if (nut.loggedDaysCount == 0 || nut.avgDailyKcal == null || nut.avgDailyTotalProteinG == null) {
+        return if (isUk) "Логуй їжу у вкладці «Їжа» для аналізу білка й TDEE"
+        else "Log meals in Food tab to track protein & TDEE"
+    }
+    val parts = buildList {
+        val ae = nut.adaptiveEnergy
+        if (ae?.status == AdaptiveEnergyStatus.RAPID_LOSS_LBM_RISK) {
+            add(if (isUk) "Ризик втрати м'язів" else "Rapid loss / LBM risk")
+        } else if (nut.proteinGPerKgLbm != null && nut.proteinGPerKgLbm < 1.5) {
+            add(
+                if (isUk) "Мало білка (${String.format(Locale.US, "%.1f", nut.proteinGPerKgLbm)} г/кг LBM)"
+                else "Low protein (${String.format(Locale.US, "%.1f", nut.proteinGPerKgLbm)} g/kg LBM)"
+            )
+        } else if (nut.proteinAdherencePercent != null && nut.proteinAdherencePercent < 70) {
+            add(if (isUk) "Дисципліна білка: ${nut.proteinAdherencePercent}%" else "Low protein adherence: ${nut.proteinAdherencePercent}%")
+        }
+        val avgKcal = nut.avgDailyKcal.roundToInt()
+        add(if (isUk) "$avgKcal/${nut.targetKcal} ккал" else "$avgKcal/${nut.targetKcal} kcal")
+
+        val avgProt = nut.avgDailyTotalProteinG.roundToInt()
+        val perKgStr = nut.proteinGPerKgLbm?.let {
+            String.format(Locale.US, if (isUk) " · %.1f г/кг LBM" else " · %.1f g/kg LBM", it)
+        } ?: nut.proteinGPerKgBodyWeight?.let {
+            String.format(Locale.US, if (isUk) " · %.1f г/кг" else " · %.1f g/kg", it)
+        }.orEmpty()
+        add(if (isUk) "Білок $avgProt г/д$perKgStr" else "Protein $avgProt g/d$perKgStr")
+
+        if (ae != null && ae.status != AdaptiveEnergyStatus.INSUFFICIENT_DATA && ae.estimatedTdeeKcal != null) {
+            val statusLabel = when (ae.status) {
+                AdaptiveEnergyStatus.ON_TRACK -> if (isUk) "за планом" else "on track"
+                AdaptiveEnergyStatus.RAPID_LOSS_LBM_RISK -> if (isUk) "ризик LBM" else "LBM risk"
+                AdaptiveEnergyStatus.PLATEAU -> if (isUk) "плато" else "plateau"
+                AdaptiveEnergyStatus.LOSING_TOO_SLOW -> if (isUk) "повільний спад" else "slow loss"
+                AdaptiveEnergyStatus.GAINING_TOO_FAST -> if (isUk) "швидкий набір" else "fast gain"
+                AdaptiveEnergyStatus.GAINING_TOO_SLOW -> if (isUk) "повільний набір" else "slow gain"
+                AdaptiveEnergyStatus.INSUFFICIENT_DATA -> ""
+            }
+            add("TDEE ~${ae.estimatedTdeeKcal} · $statusLabel")
+        } else {
+            add(if (isUk) "${nut.loggedDaysCount} дн. записів" else "${nut.loggedDaysCount}d logged")
         }
     }
     return parts.joinToString(" • ")

@@ -358,8 +358,8 @@ object PersonalizedDosingEngine {
                 summaryUk = if (hasCollagen) "Приймай Колаген 15 г + Вітамін C (~50 мг) за 45–60 хв до розминки проблемної зони; не забувай про Омега-3."
                 else "Для відновлення сухожиль додай Колаген 15 г + Вітамін C за 45–60 хв до тренування та перевір достатність Омега-3.",
                 summaryEn = "Take 15 g Collagen + ~50 mg Vitamin C 45–60 min before warm-up/rehab loading, alongside daily Omega-3.",
-                reasonDataUk = "Локальний біль ${jointPain.painLevel1To10}/10 (${jointPain.bodyZone.name}) за останні 72 год.",
-                reasonDataEn = "Logged pain ${jointPain.painLevel1To10}/10 (${jointPain.bodyZone.name}) in past 72h."
+                reasonDataUk = "Локальний біль ${jointPain.painLevel1To10}/10 (${EnumDisplayLabels.bodyZone(jointPain.bodyZone, isUk = true)}) за останні 72 год.",
+                reasonDataEn = "Logged pain ${jointPain.painLevel1To10}/10 (${EnumDisplayLabels.bodyZone(jointPain.bodyZone, isUk = false)}) in past 72h."
             )
         }
 

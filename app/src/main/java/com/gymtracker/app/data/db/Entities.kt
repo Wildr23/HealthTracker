@@ -1,5 +1,6 @@
 package com.gymtracker.app.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -13,7 +14,8 @@ import java.util.UUID
     tableName = "exercises",
     indices = [
         Index(value = ["slug"], unique = true),
-        Index(value = ["jefitEid"])
+        Index(value = ["jefitEid"]),
+        Index(value = ["remoteId"])
     ]
 )
 data class ExerciseEntity(
@@ -38,7 +40,10 @@ data class ExerciseEntity(
 
 @Entity(
     tableName = "routines",
-    indices = [Index(value = ["source", "externalId"], unique = true)]
+    indices = [
+        Index(value = ["source", "externalId"], unique = true),
+        Index(value = ["remoteId"])
+    ]
 )
 data class RoutineEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -63,7 +68,8 @@ data class RoutineEntity(
     ],
     indices = [
         Index(value = ["routineId"]),
-        Index(value = ["source", "externalId"], unique = true)
+        Index(value = ["source", "externalId"], unique = true),
+        Index(value = ["remoteId"])
     ]
 )
 data class RoutineDayEntity(
@@ -97,7 +103,8 @@ data class RoutineDayEntity(
     ],
     indices = [
         Index(value = ["routineDayId"]),
-        Index(value = ["exerciseId"])
+        Index(value = ["exerciseId"]),
+        Index(value = ["remoteId"])
     ]
 )
 data class RoutineDayExerciseEntity(
@@ -120,7 +127,8 @@ data class RoutineDayExerciseEntity(
     indices = [
         Index(value = ["source", "externalId"], unique = true),
         Index(value = ["startedAt"]),
-        Index(value = ["hcStatus"])
+        Index(value = ["hcStatus"]),
+        Index(value = ["remoteId"])
     ]
 )
 data class WorkoutEntity(
@@ -167,7 +175,8 @@ data class WorkoutEntity(
     ],
     indices = [
         Index(value = ["workoutId"]),
-        Index(value = ["exerciseId"])
+        Index(value = ["exerciseId"]),
+        Index(value = ["remoteId"])
     ]
 )
 data class WorkoutExerciseEntity(
@@ -195,7 +204,8 @@ data class WorkoutExerciseEntity(
     ],
     indices = [
         Index(value = ["workoutExerciseId"]),
-        Index(value = ["completedAt"])
+        Index(value = ["completedAt"]),
+        Index(value = ["remoteId"])
     ]
 )
 data class WorkoutSetEntity(
@@ -336,7 +346,10 @@ data class ExerciseBlockMetricsEntity(
 
 @Entity(
     tableName = "body_weights",
-    indices = [Index(value = ["date", "source"], unique = true)]
+    indices = [
+        Index(value = ["date", "source"], unique = true),
+        Index(value = ["remoteId"])
+    ]
 )
 data class BodyWeightEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -372,7 +385,10 @@ data class ImportRunEntity(
 // Phase 2-4 Forward-Compatible Tables (Schema seeded from v1)
 // =========================================================================
 
-@Entity(tableName = "supplement_items")
+@Entity(
+    tableName = "supplement_items",
+    indices = [Index(value = ["remoteId"])]
+)
 data class SupplementItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val nameEn: String,
@@ -388,6 +404,7 @@ data class SupplementItemEntity(
     val cycleStartDate: LocalDate? = null,
     val endDate: LocalDate? = null,
     val notes: String? = null,
+    @ColumnInfo(defaultValue = "0") val createdAt: Instant = Instant.now(),
     val remoteId: String = UUID.randomUUID().toString(),
     val updatedAt: Instant = Instant.now(),
     val deletedAt: Instant? = null,
@@ -404,7 +421,7 @@ data class SupplementItemEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index(value = ["supplementId"])]
+    indices = [Index(value = ["supplementId"]), Index(value = ["remoteId"])]
 )
 data class SupplementScheduleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -414,6 +431,7 @@ data class SupplementScheduleEntity(
     val offsetMinutes: Int? = null,
     val daysOfWeekMask: Int = 0b1111111,
     val enabled: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val onlyOnWorkoutDays: Boolean = false,
     val remoteId: String = UUID.randomUUID().toString(),
     val updatedAt: Instant = Instant.now(),
     val deletedAt: Instant? = null,
@@ -430,7 +448,7 @@ data class SupplementScheduleEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index(value = ["supplementId"]), Index(value = ["takenAt"])]
+    indices = [Index(value = ["supplementId"]), Index(value = ["takenAt"]), Index(value = ["remoteId"])]
 )
 data class SupplementLogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -445,7 +463,10 @@ data class SupplementLogEntity(
     val syncState: SyncState = SyncState.PENDING_UPLOAD
 )
 
-@Entity(tableName = "lab_reports")
+@Entity(
+    tableName = "lab_reports",
+    indices = [Index(value = ["remoteId"])]
+)
 data class LabReportEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val reportDate: LocalDate,
@@ -468,7 +489,7 @@ data class LabReportEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index(value = ["labReportId"]), Index(value = ["markerCode"])]
+    indices = [Index(value = ["labReportId"]), Index(value = ["markerCode"]), Index(value = ["remoteId"])]
 )
 data class LabMarkerEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -489,7 +510,10 @@ data class LabMarkerEntity(
 
 @Entity(
     tableName = "daily_vitals",
-    indices = [Index(value = ["date"], unique = true)]
+    indices = [
+        Index(value = ["date"], unique = true),
+        Index(value = ["remoteId"])
+    ]
 )
 data class DailyVitalsEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -528,7 +552,10 @@ data class DailyVitalsEntity(
     val syncState: SyncState = SyncState.PENDING_UPLOAD
 )
 
-@Entity(tableName = "health_events")
+@Entity(
+    tableName = "health_events",
+    indices = [Index(value = ["remoteId"]), Index(value = ["medicalCaseId"])]
+)
 data class HealthEventEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val type: HealthEventType,
@@ -539,13 +566,17 @@ data class HealthEventEntity(
     val symptoms: String? = null,
     val medications: String? = null,
     val notes: String? = null,
+    val medicalCaseId: Long? = null,
     val remoteId: String = UUID.randomUUID().toString(),
     val updatedAt: Instant = Instant.now(),
     val deletedAt: Instant? = null,
     val syncState: SyncState = SyncState.PENDING_UPLOAD
 )
 
-@Entity(tableName = "body_pain_logs")
+@Entity(
+    tableName = "body_pain_logs",
+    indices = [Index(value = ["remoteId"])]
+)
 data class BodyPainLogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val loggedAt: Instant,
@@ -558,7 +589,10 @@ data class BodyPainLogEntity(
     val syncState: SyncState = SyncState.PENDING_UPLOAD
 )
 
-@Entity(tableName = "periodic_reports")
+@Entity(
+    tableName = "periodic_reports",
+    indices = [Index(value = ["remoteId"])]
+)
 data class PeriodicReportEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val periodType: ReportPeriodType,
@@ -578,7 +612,10 @@ data class PeriodicReportEntity(
 // v1.6.5 Personal Medical Card (EMR) Entities
 // =========================================================================
 
-@Entity(tableName = "medical_cases")
+@Entity(
+    tableName = "medical_cases",
+    indices = [Index(value = ["remoteId"])]
+)
 data class MedicalCaseEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
@@ -604,7 +641,7 @@ data class MedicalCaseEntity(
             onDelete = ForeignKey.SET_NULL
         )
     ],
-    indices = [Index(value = ["caseId"])]
+    indices = [Index(value = ["caseId"]), Index(value = ["remoteId"])]
 )
 data class DoctorVisitEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -641,7 +678,7 @@ data class DoctorVisitEntity(
             onDelete = ForeignKey.SET_NULL
         )
     ],
-    indices = [Index(value = ["visitId"]), Index(value = ["caseId"])]
+    indices = [Index(value = ["visitId"]), Index(value = ["caseId"]), Index(value = ["remoteId"])]
 )
 data class MedicalPrescriptionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -664,7 +701,10 @@ data class MedicalPrescriptionEntity(
     val syncState: SyncState = SyncState.PENDING_UPLOAD
 )
 
-@Entity(tableName = "allergy_records")
+@Entity(
+    tableName = "allergy_records",
+    indices = [Index(value = ["remoteId"])]
+)
 data class AllergyRecordEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val substanceName: String,
@@ -685,24 +725,45 @@ data class AllergyRecordEntity(
 
 @Entity(
     tableName = "saved_foods",
-    indices = [Index(value = ["name"])]
+    indices = [Index(value = ["name"]), Index(value = ["remoteId"])]
 )
 data class SavedFoodEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
+    @ColumnInfo(defaultValue = "''") val nameUk: String = "",
+    @ColumnInfo(defaultValue = "''") val nameEn: String = "",
     val defaultGrams: Double = 100.0,
     val kcalPer100g: Double,
     val proteinPer100g: Double,
     val fatPer100g: Double,
     val carbsPer100g: Double,
     val fiberPer100g: Double = 0.0,
+    /** Caffeine content in mg per 100g/ml (matching how macros are stored). */
+    @ColumnInfo(defaultValue = "0") val caffeineMg: Int = 0,
     val useCount: Int = 1,
     val lastUsedAt: Instant = Instant.now(),
     val remoteId: String = UUID.randomUUID().toString(),
     val updatedAt: Instant = Instant.now(),
     val deletedAt: Instant? = null,
     val syncState: SyncState = SyncState.PENDING_UPLOAD
-)
+) {
+    fun localizedName(isUk: Boolean): String =
+        if (isUk) nameUk.ifBlank { name } else nameEn.ifBlank { name }
+
+    fun secondaryName(isUk: Boolean): String? {
+        val primary = localizedName(isUk)
+        val alt = if (isUk) nameEn else nameUk
+        return alt.takeIf { it.isNotBlank() && !it.equals(primary, ignoreCase = true) }
+    }
+
+    fun matchesQuery(query: String): Boolean {
+        val q = query.trim().lowercase()
+        if (q.isBlank()) return true
+        return name.lowercase().contains(q) ||
+            nameUk.lowercase().contains(q) ||
+            nameEn.lowercase().contains(q)
+    }
+}
 
 @Entity(
     tableName = "food_logs",
@@ -716,7 +777,8 @@ data class SavedFoodEntity(
     ],
     indices = [
         Index(value = ["logicalDate"]),
-        Index(value = ["savedFoodId"])
+        Index(value = ["savedFoodId"]),
+        Index(value = ["remoteId"])
     ]
 )
 data class FoodLogEntity(
@@ -725,16 +787,23 @@ data class FoodLogEntity(
     val loggedAt: Instant = Instant.now(),
     val mealType: MealType = MealType.SNACK,
     val name: String,
+    @ColumnInfo(defaultValue = "''") val nameUk: String = "",
+    @ColumnInfo(defaultValue = "''") val nameEn: String = "",
     val grams: Double,
     val kcal: Double,
     val proteinG: Double,
     val fatG: Double,
     val carbsG: Double,
     val fiberG: Double = 0.0,
+    /** Actual logged caffeine in mg for this entry. */
+    @ColumnInfo(defaultValue = "0") val caffeineMg: Int = 0,
     val source: FoodLogSource = FoodLogSource.MANUAL,
     val savedFoodId: Long? = null,
     val remoteId: String = UUID.randomUUID().toString(),
     val updatedAt: Instant = Instant.now(),
     val deletedAt: Instant? = null,
     val syncState: SyncState = SyncState.PENDING_UPLOAD
-)
+) {
+    fun localizedName(isUk: Boolean): String =
+        if (isUk) nameUk.ifBlank { name } else nameEn.ifBlank { name }
+}

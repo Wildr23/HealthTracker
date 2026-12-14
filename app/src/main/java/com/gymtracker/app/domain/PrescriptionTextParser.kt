@@ -129,7 +129,7 @@ object PrescriptionTextParser {
         val doctorName = extractDoctorName(lines)
 
         val complaints = extractSectionBlock(lines, ci("""^(скарги|complaints?)\s*[:\-]?\s*(.*)$"""), maxLines = 3)
-        val diagnosis = extractSectionBlock(
+        val rawDiagnosis = extractSectionBlock(
             lines,
             ci("""^діагноз(?!\s+мкх)\s*[:\-]?\s*(.*)$"""),
             maxLines = 4
@@ -138,6 +138,7 @@ object PrescriptionTextParser {
             ci("""^(діагноз\s+мкх|висновок|diagnosis)\s*[:\-]?\s*(.*)$"""),
             maxLines = 4
         )
+        val diagnosis = sanitizeDiagnosisText(rawDiagnosis)
 
         val prescriptions = extractPrescriptions(lines)
         val notes = extractConclusionNotes(lines)
@@ -532,5 +533,18 @@ object PrescriptionTextParser {
             return it.groupValues[1].toIntOrNull()?.times(30)?.coerceIn(1, 365)
         }
         return null
+    }
+
+    private fun sanitizeDiagnosisText(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw
+            .replace(ci("""^(основний|основной|супутній|сопутствующий|primary|main)\s*[:\-]?\s*"""), "")
+            .trim()
+        if (cleaned.isBlank()) return null
+        val low = cleaned.lowercase().trimEnd(':', '.', '-')
+        if (low in setOf("основний", "основной", "супутній", "сопутствующий", "primary", "main", "консультація", "консультация")) {
+            return null
+        }
+        return cleaned
     }
 }

@@ -1,5 +1,8 @@
 package com.gymtracker.app.domain
 
+import com.gymtracker.app.data.db.FoodLogEntity
+import com.gymtracker.app.data.db.SupplementItemEntity
+import com.gymtracker.app.data.db.SupplementLogEntity
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDateTime
@@ -7,10 +10,17 @@ import java.time.LocalTime
 import java.time.ZoneId
 import kotlin.math.pow
 
+enum class CaffeineSource {
+    SUPPLEMENT,
+    FOOD
+}
+
 data class CaffeineDose(
     val takenAt: Instant,
     val mg: Int,
-    val label: String
+    val label: String,
+    val source: CaffeineSource = CaffeineSource.SUPPLEMENT,
+    val sourceId: Long = 0L
 )
 
 enum class CaffeineSleepStatus {
@@ -37,6 +47,61 @@ data class CaffeineAnalysis(
 )
 
 object CaffeineHalfLifeEngine {
+
+    /**
+     * Builds a unified, deduplicated list of [CaffeineDose] from both:
+     * 1. Logged [FoodLogEntity] rows with `caffeineMg > 0` (using meal `loggedAt` timestamp)
+     * 2. Logged [SupplementLogEntity] rows with `caffeineMg > 0` (caffeinated pre-workouts / historical caffeine logs)
+     *
+     * Soft-deleted rows and zero/negative caffeine rows are excluded.
+     */
+    fun buildUnifiedDoses(
+        supplementLogs: List<SupplementLogEntity>,
+        supplementItems: List<SupplementItemEntity>,
+        foodLogs: List<FoodLogEntity>,
+        isUk: Boolean = true
+    ): List<CaffeineDose> {
+        val itemById = supplementItems.associateBy { it.id }
+        val suppDoses = supplementLogs
+            .asSequence()
+            .filter { it.deletedAt == null }
+            .distinctBy { if (it.id > 0L) "s:${it.id}" else "sr:${it.remoteId}" }
+            .mapNotNull { log ->
+                val mg = log.caffeineMg ?: itemById[log.supplementId]?.caffeineMgPerServing ?: 0
+                if (mg <= 0) return@mapNotNull null
+                val item = itemById[log.supplementId]
+                val label = if (isUk) {
+                    item?.nameUk?.ifBlank { item.nameEn } ?: "Кофеїн"
+                } else {
+                    item?.nameEn?.ifBlank { item.nameUk } ?: "Caffeine"
+                }
+                CaffeineDose(
+                    takenAt = log.takenAt,
+                    mg = mg,
+                    label = label,
+                    source = CaffeineSource.SUPPLEMENT,
+                    sourceId = log.id
+                )
+            }
+
+        val foodDoses = foodLogs
+            .asSequence()
+            .filter { it.deletedAt == null && it.caffeineMg > 0 }
+            .distinctBy { if (it.id > 0L) "f:${it.id}" else "fr:${it.remoteId}" }
+            .map { fl ->
+                CaffeineDose(
+                    takenAt = fl.loggedAt,
+                    mg = fl.caffeineMg,
+                    label = fl.localizedName(isUk),
+                    source = CaffeineSource.FOOD,
+                    sourceId = fl.id
+                )
+            }
+
+        return (suppDoses + foodDoses)
+            .sortedBy { it.takenAt }
+            .toList()
+    }
 
     fun remainingMgAt(
         doses: List<CaffeineDose>,
@@ -66,18 +131,29 @@ object CaffeineHalfLifeEngine {
         val normBedtime = ((bedtimeMinutesOfDay % 1440) + 1440) % 1440
         val bedtimeLocal = LocalTime.of(normBedtime / 60, normBedtime % 60)
         val nowLocal = now.atZone(zoneId).toLocalDateTime()
-        val todayStart = nowLocal.toLocalDate().atStartOfDay(zoneId).toInstant()
+        val logicalToday = StackDayClock.logicalDateFor(nowLocal)
+        val (logicalDayStart, _) = StackDayClock.windowForLogicalDate(logicalToday, zoneId)
 
-        var bedtimeLdt = LocalDateTime.of(nowLocal.toLocalDate(), bedtimeLocal)
-        if (!bedtimeLdt.isAfter(nowLocal)) {
-            bedtimeLdt = bedtimeLdt.plusDays(1)
+        // Bedtime belongs to the current logical waking day:
+        // times < 04:00 (e.g. 00:00 / 24:00 or 01:00) fall on logicalToday + 1.
+        // If now is already past tonight's bedtime (e.g. 00:05 when bedtime is 00:00),
+        // project at `now` (0h until bedtime) rather than jumping +24h to tomorrow night.
+        val bedtimeDate = if (normBedtime < StackDayClock.DEFAULT_CUTOFF_HOUR * 60) {
+            logicalToday.plusDays(1)
+        } else {
+            logicalToday
         }
-        val bedtimeInstant = bedtimeLdt.atZone(zoneId).toInstant()
+        val bedtimeLdt = LocalDateTime.of(bedtimeDate, bedtimeLocal)
+        val bedtimeInstant = if (bedtimeLdt.isAfter(nowLocal)) {
+            bedtimeLdt.atZone(zoneId).toInstant()
+        } else {
+            now
+        }
 
         val activeNow = remainingMgAt(doses, now, halfLifeHours)
         val projectedBedtime = remainingMgAt(doses, bedtimeInstant, halfLifeHours)
         val totalToday = doses
-            .filter { !it.takenAt.isBefore(todayStart) && !it.takenAt.isAfter(now) }
+            .filter { !it.takenAt.isBefore(logicalDayStart) && !it.takenAt.isAfter(now) }
             .sumOf { it.mg.coerceAtLeast(0) }
 
         val threshold = sleepThresholdMg.coerceAtLeast(10)

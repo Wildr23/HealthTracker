@@ -21,6 +21,7 @@ import com.gymtracker.app.data.health.EmrAttachmentStorage
 import com.gymtracker.app.data.prefs.AppThemeMode
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.domain.DayClockFlow
 import com.gymtracker.app.ui.navigation.GymTrackerApp
 import com.gymtracker.app.ui.navigation.Routes
 import com.gymtracker.app.ui.theme.GymTrackerTheme
@@ -40,13 +41,20 @@ class MainActivity : AppCompatActivity() {
     @Inject
     lateinit var emrStorage: EmrAttachmentStorage
 
+    @Inject
+    lateinit var dayClockFlow: DayClockFlow
+
     private var openRouteState by mutableStateOf<String?>(null)
+    private var openStackSubTabState by mutableStateOf<Int?>(null)
     private var sharedEmrPathState by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         openRouteState = intent?.getStringExtra(EXTRA_OPEN_ROUTE)
+        if (intent?.hasExtra(EXTRA_STACK_SUBTAB) == true) {
+            openStackSubTabState = intent.getIntExtra(EXTRA_STACK_SUBTAB, -1).takeIf { it >= 0 }
+        }
         handleShareIntentIfPresent(intent)
         lifecycleScope.launch {
             seeder.ensureSeeded()
@@ -76,6 +84,8 @@ class MainActivity : AppCompatActivity() {
                 GymTrackerApp(
                     openRoute = openRouteState,
                     onOpenRouteHandled = { openRouteState = null },
+                    openStackSubTab = openStackSubTabState,
+                    onOpenStackSubTabHandled = { openStackSubTabState = null },
                     sharedEmrPath = sharedEmrPathState,
                     onSharedEmrPathHandled = { sharedEmrPathState = null }
                 )
@@ -83,10 +93,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        dayClockFlow.refresh()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.getStringExtra(EXTRA_OPEN_ROUTE)?.let { openRouteState = it }
+        if (intent.hasExtra(EXTRA_STACK_SUBTAB)) {
+            openStackSubTabState = intent.getIntExtra(EXTRA_STACK_SUBTAB, -1).takeIf { it >= 0 }
+        }
         handleShareIntentIfPresent(intent)
     }
 
@@ -114,5 +132,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_OPEN_ROUTE = "open_route"
+        const val EXTRA_STACK_SUBTAB = "stack_subtab"
     }
 }

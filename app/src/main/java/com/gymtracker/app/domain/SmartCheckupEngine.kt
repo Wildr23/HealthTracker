@@ -65,17 +65,27 @@ object SmartCheckupEngine {
         val items = mutableListOf<CheckupRecommendation>()
         val tagsInStack = stack.map { SupplementInteractionEngine.classify(it.item) }.toSet()
 
+        val doseMgRegex = Regex("""(\d+(?:[.,]\d+)?)\s*(?:mg|мг)\b""", RegexOption.IGNORE_CASE)
+        val doseIuRegex = Regex("""(\d+(?:[.,]\d+)?)\s*(?:iu|мо|ме)\b""", RegexOption.IGNORE_CASE)
+
         fun urgencyFor(codes: List<String>, intervalDays: Long): Pair<CheckupUrgency, LocalDate?> {
-            val dates = codes.mapNotNull { lastDateByCode[it] }
+            if (codes.isEmpty()) return CheckupUrgency.UP_TO_DATE to null
+            val dates = codes.mapNotNull { lastDateByCode[it] }.sorted()
             if (dates.isEmpty()) return CheckupUrgency.DUE_NOW to null
-            val newest = dates.max()
-            val daysAgo = ChronoUnit.DAYS.between(newest, today)
+            val coverage = dates.size.toDouble() / codes.size.toDouble()
+            // Require >= 60% panel marker coverage so a single glucose reading never marks an 18-marker panel UP_TO_DATE.
+            if (coverage < 0.60) {
+                return CheckupUrgency.DUE_NOW to dates.first()
+            }
+            // Use median (lower-median) date of tested markers instead of max() so stale markers are not masked.
+            val representativeDate = dates[(dates.size - 1) / 2]
+            val daysAgo = ChronoUnit.DAYS.between(representativeDate, today)
             val urg = when {
                 daysAgo >= intervalDays -> CheckupUrgency.DUE_NOW
                 daysAgo >= intervalDays - 30 -> CheckupUrgency.SOON_30D
                 else -> CheckupUrgency.UP_TO_DATE
             }
-            return urg to newest
+            return urg to representativeDate
         }
 
         // 1. Annual Preventive Core Panel (Heart, Metabolic, Liver/Kidney, Blood, Thyroid)
@@ -172,6 +182,11 @@ object SmartCheckupEngine {
                 val mgPerDose = when (sw.item.unit) {
                     SupplementUnit.MCG -> sw.item.defaultDose * 0.001
                     SupplementUnit.G -> sw.item.defaultDose * 1000.0
+                    SupplementUnit.CAPSULE, SupplementUnit.SCOOP -> {
+                        val parsedMg = doseMgRegex.find("${sw.item.nameEn} ${sw.item.nameUk} ${sw.item.notes.orEmpty()}")
+                            ?.groupValues?.getOrNull(1)?.replace(',', '.')?.toDoubleOrNull()
+                        if (parsedMg != null) parsedMg * sw.item.defaultDose else sw.item.defaultDose * 15.0
+                    }
                     else -> sw.item.defaultDose
                 }
                 mgPerDose * dosesPerDay
@@ -199,6 +214,11 @@ object SmartCheckupEngine {
                 val iuPerDose = when (sw.item.unit) {
                     SupplementUnit.MCG -> sw.item.defaultDose * 40.0
                     SupplementUnit.MG -> sw.item.defaultDose * 40_000.0
+                    SupplementUnit.CAPSULE, SupplementUnit.SCOOP -> {
+                        val parsedIu = doseIuRegex.find("${sw.item.nameEn} ${sw.item.nameUk} ${sw.item.notes.orEmpty()}")
+                            ?.groupValues?.getOrNull(1)?.replace(',', '.')?.toDoubleOrNull()
+                        if (parsedIu != null) parsedIu * sw.item.defaultDose else sw.item.defaultDose * 2000.0
+                    }
                     else -> sw.item.defaultDose
                 }
                 iuPerDose * dosesPerDay
@@ -219,9 +239,13 @@ object SmartCheckupEngine {
             )
         }
 
-        // 5. Scheduled doctor / medical case follow-ups
+        // 5. Scheduled doctor / medical case follow-ups (ignore overdue follow-ups on RESOLVED cases)
+        val resolvedCaseIds = cases
+            .filter { it.deletedAt == null && it.status == com.gymtracker.app.data.db.MedicalCaseStatus.RESOLVED }
+            .map { it.id }
+            .toSet()
         followUpVisits
-            .filter { it.deletedAt == null && it.followUpDate != null }
+            .filter { it.deletedAt == null && it.followUpDate != null && (it.caseId == null || it.caseId !in resolvedCaseIds) }
             .forEach { visit ->
                 val fDate = visit.followUpDate ?: return@forEach
                 val daysUntil = ChronoUnit.DAYS.between(today, fDate)

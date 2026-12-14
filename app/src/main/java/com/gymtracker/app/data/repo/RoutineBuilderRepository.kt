@@ -65,6 +65,46 @@ class RoutineBuilderRepository @Inject constructor(
         id
     }
 
+    suspend fun updateCustomExercise(
+        exerciseId: Long,
+        nameEn: String,
+        nameUk: String,
+        type: ExerciseType,
+        primaryMuscle: Muscle,
+        secondaryMuscles: List<Muscle>,
+        calorieTier: CalorieTier
+    ) = withContext(Dispatchers.IO) {
+        val existing = exerciseDao.getById(exerciseId) ?: return@withContext
+        val cleanEn = nameEn.trim().ifBlank { nameUk.trim() }
+        val cleanUk = nameUk.trim().ifBlank { cleanEn }
+        if (cleanEn.isBlank()) return@withContext
+        exerciseDao.update(
+            existing.copy(
+                nameEn = cleanEn,
+                nameUk = cleanUk,
+                type = type,
+                primaryMuscle = primaryMuscle,
+                secondaryMuscles = secondaryMuscles.filter { it != primaryMuscle && it != Muscle.CARDIO }.distinct(),
+                calorieTier = calorieTier,
+                updatedAt = Instant.now(),
+                syncState = SyncState.PENDING_UPLOAD
+            )
+        )
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
+    }
+
+    suspend fun archiveCustomExercise(exerciseId: Long) = withContext(Dispatchers.IO) {
+        val existing = exerciseDao.getById(exerciseId) ?: return@withContext
+        exerciseDao.update(
+            existing.copy(
+                isArchived = true,
+                updatedAt = Instant.now(),
+                syncState = SyncState.PENDING_UPLOAD
+            )
+        )
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
+    }
+
     suspend fun createRoutine(
         name: String,
         initialDayName: String = "Day 1"
@@ -294,7 +334,7 @@ class RoutineBuilderRepository @Inject constructor(
     suspend fun removeExerciseFromDay(dayId: Long, dayExerciseId: Long) = withContext(Dispatchers.IO) {
         val now = Instant.now()
         database.withTransaction {
-            routineDao.deleteDayExerciseById(dayExerciseId)
+            routineDao.softDeleteDayExerciseById(dayExerciseId, now)
             val remaining = routineDao.getActiveDayExercises(dayId)
             remaining.forEachIndexed { idx, item ->
                 if (item.orderIndex != idx) {

@@ -60,6 +60,7 @@ import com.gymtracker.app.data.prefs.ExerciseGoalConfig
 import com.gymtracker.app.domain.PrEngine
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.localizedName
+import com.gymtracker.app.ui.common.GuardedModalBottomSheet
 import com.gymtracker.app.ui.theme.LocalAppSemanticColors
 import java.time.Instant
 import java.time.LocalDate
@@ -82,7 +83,6 @@ fun GoalEditorBottomSheet(
     onRemove: (exercise: ExerciseEntity) -> Unit
 ) {
     val semantic = LocalAppSemanticColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val eligibleExercises = remember(allExercises) {
         allExercises.filter { it.type != ExerciseType.CARDIO }
     }
@@ -133,12 +133,20 @@ fun GoalEditorBottomSheet(
 
     val parsedTarget = targetInput.replace(',', '.').trim().toDoubleOrNull()?.takeIf { it > 0.0 && it.isFinite() }
     val unitKg = stringResource(R.string.unit_kg)
+    val initialTargetStr = remember(selectedExercise?.id, resolvedExisting?.targetWeightKg) {
+        val seed = resolvedExisting?.targetWeightKg
+            ?: currentBestE1rm?.let { ((it + 5.0) / 2.5).toInt() * 2.5 }
+        seed?.let { formatGoalDecimal(it) }.orEmpty()
+    }
+    val isDirty = targetInput != initialTargetStr ||
+        targetDateEpochDay != resolvedExisting?.targetDateEpochDay ||
+        isPriority != (resolvedExisting?.isPriorityLift ?: false)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
+    GuardedModalBottomSheet(
+        isDirty = isDirty,
+        onDismiss = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface
-    ) {
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()

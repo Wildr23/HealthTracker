@@ -1,10 +1,13 @@
 package com.gymtracker.app.data.repo
 
+import android.content.Context
 import com.gymtracker.app.data.db.BodyPainLogEntity
 import com.gymtracker.app.data.db.BodyZone
 import com.gymtracker.app.data.db.HealthEventEntity
 import com.gymtracker.app.data.db.HealthJournalDao
 import com.gymtracker.app.data.db.SyncState
+import com.gymtracker.app.work.CloudSyncWorker
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -15,6 +18,7 @@ import javax.inject.Singleton
 
 @Singleton
 class HealthJournalRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val dao: HealthJournalDao
 ) {
 
@@ -27,7 +31,7 @@ class HealthJournalRepository @Inject constructor(
 
     suspend fun saveEvent(event: HealthEventEntity): Long = withContext(Dispatchers.IO) {
         val now = Instant.now()
-        if (event.id == 0L) {
+        val id = if (event.id == 0L) {
             dao.insertEvent(
                 event.copy(updatedAt = now, deletedAt = null, syncState = SyncState.PENDING_UPLOAD)
             )
@@ -37,6 +41,8 @@ class HealthJournalRepository @Inject constructor(
             )
             event.id
         }
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
+        id
     }
 
     suspend fun closeEvent(eventId: Long, endDate: LocalDate = LocalDate.now()) = withContext(Dispatchers.IO) {
@@ -48,6 +54,7 @@ class HealthJournalRepository @Inject constructor(
                 syncState = SyncState.PENDING_UPLOAD
             )
         )
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun deleteEvent(eventId: Long) = withContext(Dispatchers.IO) {
@@ -56,6 +63,7 @@ class HealthJournalRepository @Inject constructor(
         dao.updateEvent(
             existing.copy(deletedAt = now, updatedAt = now, syncState = SyncState.PENDING_UPLOAD)
         )
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun logPain(
@@ -64,7 +72,7 @@ class HealthJournalRepository @Inject constructor(
         note: String? = null,
         loggedAt: Instant = Instant.now()
     ): Long = withContext(Dispatchers.IO) {
-        dao.insertPainLog(
+        val id = dao.insertPainLog(
             BodyPainLogEntity(
                 loggedAt = loggedAt,
                 bodyZone = zone,
@@ -74,6 +82,8 @@ class HealthJournalRepository @Inject constructor(
                 syncState = SyncState.PENDING_UPLOAD
             )
         )
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
+        id
     }
 
     suspend fun deletePainLog(id: Long) = withContext(Dispatchers.IO) {
@@ -82,5 +92,6 @@ class HealthJournalRepository @Inject constructor(
         dao.updatePainLog(
             existing.copy(deletedAt = now, updatedAt = now, syncState = SyncState.PENDING_UPLOAD)
         )
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 }

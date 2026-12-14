@@ -6,6 +6,7 @@ import com.gymtracker.app.data.db.ExerciseType
 import com.gymtracker.app.data.db.LabReportWithMarkers
 import com.gymtracker.app.data.db.ReportPeriodType
 import com.gymtracker.app.data.db.RoutineDayWithExercises
+import com.gymtracker.app.data.db.SupplementCategory
 import com.gymtracker.app.data.db.SupplementWithSchedules
 import com.gymtracker.app.domain.holistic.HolisticHealthSnapshot
 import com.gymtracker.app.domain.holistic.HolisticLabStatus
@@ -39,6 +40,12 @@ data class PreWorkoutBriefingDraft(
  * sourced from [HolisticHealthSnapshot] and [SupplementLabGapEngine].
  */
 object AiPayloadBuilder {
+
+    const val MAX_EXERCISE_GOALS = 10
+    const val MAX_PAIN_ZONES = 8
+    const val MAX_STACK_ITEMS = 15
+    const val MAX_FLAGGED_LABS = 15
+    const val MAX_STACK_OPTIMIZATIONS = 10
 
     private val compactJson = Json { encodeDefaults = true }
 
@@ -174,7 +181,6 @@ object AiPayloadBuilder {
                     add(buildJsonObject {
                         put("group", JsonPrimitive(mv.group.name))
                         put("effectiveSets", JsonPrimitive(mv.effectiveSets))
-                        plainByGroup[mv.group]?.plainStatus?.let { put("plainStatus", JsonPrimitive(it.name)) }
                         put("mev", JsonPrimitive(mv.mev))
                         put("mavLow", JsonPrimitive(mv.mavLow))
                         put("mavHigh", JsonPrimitive(mv.mavHigh))
@@ -204,7 +210,7 @@ object AiPayloadBuilder {
             })
             if (holisticSnapshot != null && holisticSnapshot.training.exerciseGoals.isNotEmpty()) {
                 put("exerciseGoals", buildJsonArray {
-                    holisticSnapshot.training.exerciseGoals.forEach { g ->
+                    holisticSnapshot.training.exerciseGoals.take(MAX_EXERCISE_GOALS).forEach { g ->
                         add(buildJsonObject {
                             put("exercise", JsonPrimitive(g.nameEn))
                             g.currentBestE1rmKg?.let { put("currentE1rmKg", JsonPrimitive(it)) }
@@ -238,33 +244,42 @@ object AiPayloadBuilder {
                 holisticVitals?.gymDecision?.let { put("gymReadinessDecision", JsonPrimitive(it.name)) }
             })
             put("activePainZones", buildJsonArray {
-                snapshot.activePainZones.forEach { p ->
-                    add(buildJsonObject {
-                        put("bodyZone", JsonPrimitive(p.bodyZone.name))
-                        put("level1To10", JsonPrimitive(p.painLevel1To10))
-                    })
-                }
-            })
-            put("supplementCategories", buildJsonArray {
-                stack.map { it.item.category.name }.distinct().forEach { cat ->
-                    add(JsonPrimitive(cat))
-                }
-            })
-            if (holisticSnapshot != null) {
-                put("stackAdherence", buildJsonArray {
-                    holisticSnapshot.stack.items.forEach { item ->
+                snapshot.activePainZones
+                    .sortedByDescending { it.painLevel1To10 }
+                    .take(MAX_PAIN_ZONES)
+                    .forEach { p ->
                         add(buildJsonObject {
-                            put("category", JsonPrimitive(item.category.name))
-                            put("tag", JsonPrimitive(item.tag.name))
-                            put("adherencePercent", JsonPrimitive(item.adherencePercent))
-                            put("takenDays", JsonPrimitive(item.takenDays))
-                            put("scheduledDays", JsonPrimitive(item.scheduledDays))
-                            put("avgDailyDoseNormalized", JsonPrimitive(item.avgDailyDoseNormalized))
-                            put("unit", JsonPrimitive(item.normalizedUnit.name))
-                            put("missedDayStreak", JsonPrimitive(item.missedDayStreak))
-                            put("isLowStock", JsonPrimitive(item.isLowStock))
+                            put("bodyZone", JsonPrimitive(p.bodyZone.name))
+                            put("level1To10", JsonPrimitive(p.painLevel1To10))
                         })
                     }
+            })
+            if (holisticSnapshot == null) {
+                put("supplementCategories", buildJsonArray {
+                    stack.filter { it.item.category != SupplementCategory.PROTEIN }
+                        .map { it.item.category.name }.distinct().take(MAX_STACK_ITEMS).forEach { cat ->
+                            add(JsonPrimitive(cat))
+                        }
+                })
+            }
+            if (holisticSnapshot != null) {
+                put("stackAdherence", buildJsonArray {
+                    holisticSnapshot.stack.items
+                        .filter { it.tag != IngredientTag.PROTEIN && it.category != SupplementCategory.PROTEIN }
+                        .take(MAX_STACK_ITEMS)
+                        .forEach { item ->
+                            add(buildJsonObject {
+                                put("category", JsonPrimitive(item.category.name))
+                                put("tag", JsonPrimitive(item.tag.name))
+                                put("adherencePercent", JsonPrimitive(item.adherencePercent))
+                                put("takenDays", JsonPrimitive(item.takenDays))
+                                put("scheduledDays", JsonPrimitive(item.scheduledDays))
+                                put("avgDailyDoseNormalized", JsonPrimitive(item.avgDailyDoseNormalized))
+                                put("unit", JsonPrimitive(item.normalizedUnit.name))
+                                put("missedDayStreak", JsonPrimitive(item.missedDayStreak))
+                                put("isLowStock", JsonPrimitive(item.isLowStock))
+                            })
+                        }
                 })
                 put("caffeineSummary", buildJsonObject {
                     put("lateCaffeineNightsCount", JsonPrimitive(holisticSnapshot.stack.lateCaffeineNightsCount))
@@ -307,7 +322,6 @@ object AiPayloadBuilder {
                                 ae.estimatedTdeeKcal?.let { put("estimatedTdeeKcal", JsonPrimitive(it)) }
                                 ae.actualWeeklyWeightDeltaKg?.let { put("actualWeeklyWeightDeltaKg", JsonPrimitive(it)) }
                                 put("targetWeeklyWeightDeltaKg", JsonPrimitive(ae.targetWeeklyWeightDeltaKg))
-                                put("currentTargetKcal", JsonPrimitive(ae.currentTargetKcal))
                                 put("recommendedKcal", JsonPrimitive(ae.recommendedKcal))
                                 put("calorieDeltaKcal", JsonPrimitive(ae.calorieDeltaKcal))
                                 put("lbmRiskFlag", JsonPrimitive(ae.lbmRiskFlag))
@@ -319,7 +333,7 @@ object AiPayloadBuilder {
             }
             put("flaggedLabMarkers", buildJsonArray {
                 if (holisticFlaggedLabs.isNotEmpty()) {
-                    holisticFlaggedLabs.forEach { m ->
+                    holisticFlaggedLabs.take(MAX_FLAGGED_LABS).forEach { m ->
                         add(buildJsonObject {
                             put("code", JsonPrimitive(m.code))
                             put("value", JsonPrimitive(m.value))
@@ -330,7 +344,7 @@ object AiPayloadBuilder {
                         })
                     }
                 } else {
-                    legacyFlaggedLabs.forEach { (code, value, unitAndZone) ->
+                    legacyFlaggedLabs.take(MAX_FLAGGED_LABS).forEach { (code, value, unitAndZone) ->
                         add(buildJsonObject {
                             put("code", JsonPrimitive(code))
                             put("value", JsonPrimitive(value))
@@ -342,7 +356,7 @@ object AiPayloadBuilder {
             })
             if (effectiveGapItems.isNotEmpty()) {
                 put("stackOptimizations", buildJsonArray {
-                    effectiveGapItems.forEach { item ->
+                    effectiveGapItems.take(MAX_STACK_OPTIMIZATIONS).forEach { item ->
                         add(buildJsonObject {
                             put("id", JsonPrimitive(item.id))
                             put("type", JsonPrimitive(item.type.name))

@@ -27,10 +27,15 @@ import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.VitalsRepository
 import com.gymtracker.app.data.repo.WorkoutMetricsRecomputer
 import com.gymtracker.app.data.repo.WorkoutRepository
+import com.gymtracker.app.data.scale.ScaleReadingSnapshot
+import com.gymtracker.app.data.scale.ScaleReadingsRepository
 import com.gymtracker.app.domain.CaffeineDose
 import com.gymtracker.app.domain.CaffeineHalfLifeEngine
 import com.gymtracker.app.domain.CaffeineSleepStatus
+import com.gymtracker.app.domain.DailyEnergyBalance
+import com.gymtracker.app.domain.DailyEnergyBalanceCalculator
 import com.gymtracker.app.domain.DailyReadinessSnapshot
+import com.gymtracker.app.domain.DayClockFlow
 import com.gymtracker.app.domain.LiveDaytimeHrSample
 import com.gymtracker.app.domain.ReadinessEngine
 import com.gymtracker.app.domain.StackDayClock
@@ -38,10 +43,14 @@ import com.gymtracker.app.domain.SupplementScheduleEngine
 import com.gymtracker.app.work.WorkoutTimerService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Duration
@@ -77,6 +86,7 @@ data class TodayUiState(
     val nutritionTargetProteinG: Int = 180,
     val nutritionRemainingFatG: Double = 75.0,
     val nutritionRemainingCarbsG: Double = 250.0,
+    val todayEnergyBalance: DailyEnergyBalance? = null,
     val caffeineBedtimeMg: Int = 0,
     val caffeineTotalTodayMg: Int = 0,
     val caffeineSleepStatus: CaffeineSleepStatus = CaffeineSleepStatus.SAFE,
@@ -89,6 +99,7 @@ data class TodayUiState(
     val briefingError: String? = null
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class TodayViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -103,7 +114,9 @@ class TodayViewModel @Inject constructor(
     private val metricsRecomputer: WorkoutMetricsRecomputer,
     private val aiCoachRepository: AiCoachRepository,
     private val nutritionRepository: NutritionRepository,
-    private val prefsRepo: UserPreferencesRepository
+    private val scaleReadingsRepository: ScaleReadingsRepository,
+    private val prefsRepo: UserPreferencesRepository,
+    private val dayClockFlow: DayClockFlow
 ) : ViewModel() {
 
     private val permState = MutableStateFlow<HcPermissionState?>(null)
@@ -115,12 +128,15 @@ class TodayViewModel @Inject constructor(
     private val briefingErrorFlow = MutableStateFlow<String?>(null)
     private var lastHcSyncFinishedMs: Long = 0L
 
-    private val stackSummaryFlow = combine(
-        supplementRepository.observeAllActiveStack(),
-        supplementRepository.observeLogsSince(Instant.now().minusSeconds(36 * 3600L)),
-        supplementRepository.observeRecentPreWorkoutLog(90L)
-    ) { stack, logs, recentPre ->
-        Triple(stack, logs, recentPre)
+    private val stackSummaryFlow = dayClockFlow.logicalToday.flatMapLatest { logicalToday ->
+        val (dayStart, _) = StackDayClock.windowForLogicalDate(logicalToday)
+        combine(
+            supplementRepository.observeAllActiveStack(),
+            supplementRepository.observeLogsSince(dayStart.minusSeconds(24 * 3600L)),
+            supplementRepository.observeRecentPreWorkoutLog(90L)
+        ) { stack, logs, recentPre ->
+            Triple(stack, logs, recentPre)
+        }
     }
 
     private val briefingStateFlow = combine(
@@ -133,9 +149,12 @@ class TodayViewModel @Inject constructor(
         vitalsRepository.todayHrSamples,
         vitalsRepository.dailyHrByDate,
         vitalsRepository.todayHcWorkoutWindows,
-        nutritionRepository.observeDailySummary(StackDayClock.logicalToday())
-    ) { samples, dailyMap, hcWindows, nutritionSummary ->
-        LiveHrAndNutrition(samples, dailyMap, hcWindows, nutritionSummary)
+        dayClockFlow.logicalToday.flatMapLatest { logicalToday ->
+            nutritionRepository.observeDailySummary(logicalToday)
+        },
+        scaleReadingsRepository.latestReading
+    ) { samples, dailyMap, hcWindows, nutritionSummary, latestScale ->
+        LiveHrAndNutrition(samples, dailyMap, hcWindows, nutritionSummary, latestScale)
     }
 
     val uiState: StateFlow<TodayUiState> = combine(
@@ -212,12 +231,15 @@ class TodayViewModel @Inject constructor(
         val (allActiveStack, recentLogs, recentPreLog) = extra.stackTriple
         val stackLogicalToday = StackDayClock.logicalDateFor(now, zone)
         val (stackDayStart, stackDayEnd) = StackDayClock.windowForLogicalDate(stackLogicalToday, zone)
+        val isWorkoutDayToday = (active != null && StackDayClock.logicalDateFor(active.workout.startedAt, zone) == stackLogicalToday) ||
+            nonExcluded.any { StackDayClock.logicalDateFor(it.workout.startedAt, zone) == stackLogicalToday }
         val todayLogs = recentLogs.filter {
             it.deletedAt == null && !it.takenAt.isBefore(stackDayStart) && it.takenAt.isBefore(stackDayEnd)
         }
         val activeTodayDoses = allActiveStack
             .filter {
                 it.item.notes != SupplementRepository.QUICK_CAFFEINE_TAG &&
+                    it.schedules.any { s -> s.enabled && s.deletedAt == null } &&
                     SupplementScheduleEngine.isCycleActiveOnDate(it.item, stackLogicalToday)
             }
             .flatMap { sw ->
@@ -227,19 +249,19 @@ class TodayViewModel @Inject constructor(
                     logScheduleMap = extra.prefs.stackLogScheduleMap,
                     today = stackLogicalToday,
                     bedtimeMinutesOfDay = extra.prefs.bedtimeMinutesOfDay,
-                    zoneId = zone
+                    zoneId = zone,
+                    isWorkoutDay = isWorkoutDayToday
                 )
             }
         val stackTaken = activeTodayDoses.count { it.matchedLog != null }
         val stackTotal = activeTodayDoses.size
 
-        val itemsById = allActiveStack.associateBy { it.item.id }
-        val caffeineDoses = recentLogs.mapNotNull { log ->
-            val item = itemsById[log.supplementId]?.item
-            val mg = log.caffeineMg ?: item?.caffeineMgPerServing ?: 0
-            if (mg <= 0) return@mapNotNull null
-            CaffeineDose(log.takenAt, mg, item?.nameEn ?: "Caffeine")
-        }
+        val caffeineDoses = CaffeineHalfLifeEngine.buildUnifiedDoses(
+            supplementLogs = recentLogs,
+            supplementItems = allActiveStack.map { it.item },
+            foodLogs = nutritionSummary.foodLogs.filter { it.caffeineMg > 0 },
+            isUk = false
+        )
         val cafAnalysis = CaffeineHalfLifeEngine.analyze(
             doses = caffeineDoses,
             now = now,
@@ -263,6 +285,26 @@ class TodayViewModel @Inject constructor(
             )
         }
 
+        val bmrKcal = DailyEnergyBalanceCalculator.resolveDailyBmrKcal(
+            latestScaleReading = extra.liveHrAndNutrition.latestScaleReading,
+            prefs = extra.prefs,
+            referenceDate = stackLogicalToday
+        )
+        val watchActiveKcal = if (stackLogicalToday == today) {
+            extra.s?.activeKcal?.takeIf { it > 0.0 }
+                ?: extra.vitals90d.lastOrNull { it.date == stackLogicalToday && it.deletedAt == null }?.activeKcal?.takeIf { it > 0.0 }
+        } else {
+            extra.vitals90d.lastOrNull { it.date == stackLogicalToday && it.deletedAt == null }?.activeKcal?.takeIf { it > 0.0 }
+        }
+        val todayGymDelta = DailyEnergyBalanceCalculator.smartGymDeltaByDate(nonExcluded, zone)[stackLogicalToday] ?: 0.0
+        val todayEnergyBalance = DailyEnergyBalanceCalculator.calculate(
+            date = stackLogicalToday,
+            bmrKcal = bmrKcal,
+            watchActiveKcal = watchActiveKcal,
+            smartGymDeltaKcal = todayGymDelta,
+            intakeKcal = nutritionSummary.totalKcal
+        )
+
         TodayUiState(
             activeWorkout = active,
             lastWorkout = nonExcluded.firstOrNull(),
@@ -282,6 +324,7 @@ class TodayViewModel @Inject constructor(
             nutritionTargetProteinG = extra.prefs.targetProteinG,
             nutritionRemainingFatG = (extra.prefs.targetFatG - nutritionSummary.totalFatG).coerceAtLeast(0.0),
             nutritionRemainingCarbsG = (extra.prefs.targetCarbsG - nutritionSummary.totalCarbsG).coerceAtLeast(0.0),
+            todayEnergyBalance = todayEnergyBalance,
             caffeineBedtimeMg = cafAnalysis.projectedMgAtBedtime.roundToInt(),
             caffeineTotalTodayMg = cafAnalysis.totalTodayMg,
             caffeineSleepStatus = cafAnalysis.status,
@@ -293,7 +336,8 @@ class TodayViewModel @Inject constructor(
             isGeneratingBriefing = extra.briefingTriple.second,
             briefingError = extra.briefingTriple.third
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TodayUiState())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TodayUiState())
 
     init {
         refreshHealth()
@@ -328,7 +372,8 @@ class TodayViewModel @Inject constructor(
     }
 
     fun refreshHealthOnResume() {
-        if (refreshing.value || System.currentTimeMillis() - lastHcSyncFinishedMs < 1500L) return
+        dayClockFlow.refresh()
+        if (refreshing.value || System.currentTimeMillis() - lastHcSyncFinishedMs < 5L * 60L * 1000L) return
         refreshHealth()
     }
 
@@ -384,7 +429,8 @@ class TodayViewModel @Inject constructor(
         val todayHrSamples: List<HcHrSample>,
         val dailyHrByDate: Map<LocalDate, DailyHrCacheEntry>,
         val hcWorkoutWindows: List<Pair<Instant, Instant>>,
-        val nutritionSummary: DailyNutritionSummary
+        val nutritionSummary: DailyNutritionSummary,
+        val latestScaleReading: ScaleReadingSnapshot?
     )
 
     private data class VitalsAndPrefs(

@@ -1,5 +1,6 @@
 package com.gymtracker.app.data.repo
 
+import android.content.Context
 import androidx.room.withTransaction
 import com.gymtracker.app.data.db.AllergyRecordEntity
 import com.gymtracker.app.data.db.DoctorVisitEntity
@@ -16,7 +17,9 @@ import com.gymtracker.app.data.db.SupplementScheduleEntity
 import com.gymtracker.app.data.db.SupplementTrigger
 import com.gymtracker.app.data.db.SyncState
 import com.gymtracker.app.data.health.EmrAttachmentStorage
+import com.gymtracker.app.work.CloudSyncWorker
 import com.gymtracker.app.work.StackReminderScheduler
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -30,6 +33,7 @@ import javax.inject.Singleton
 
 @Singleton
 class MedicalRecordsRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val database: GymTrackerDatabase,
     private val medicalRecordDao: MedicalRecordDao,
     private val supplementDao: SupplementDao,
@@ -44,7 +48,7 @@ class MedicalRecordsRepository @Inject constructor(
 
     suspend fun saveCase(entity: MedicalCaseEntity): Long = withContext(Dispatchers.IO) {
         val now = Instant.now()
-        if (entity.id == 0L) {
+        val id = if (entity.id == 0L) {
             medicalRecordDao.insertCase(
                 entity.copy(updatedAt = now, deletedAt = null, syncState = SyncState.PENDING_UPLOAD)
             )
@@ -58,21 +62,51 @@ class MedicalRecordsRepository @Inject constructor(
                     syncState = SyncState.PENDING_UPLOAD
                 )
             )
+            if (entity.status == MedicalCaseStatus.RESOLVED) {
+                database.healthJournalDao().findEventByMedicalCaseId(entity.id)?.let { linkedEv ->
+                    if (linkedEv.endDate == null) {
+                        database.healthJournalDao().updateEvent(
+                            linkedEv.copy(
+                                endDate = entity.endDate ?: LocalDate.now(),
+                                updatedAt = now,
+                                syncState = SyncState.PENDING_UPLOAD
+                            )
+                        )
+                    }
+                }
+            }
             entity.id
         }
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
+        id
     }
 
     suspend fun updateCaseStatus(caseId: Long, status: MedicalCaseStatus) = withContext(Dispatchers.IO) {
         val existing = medicalRecordDao.getCaseById(caseId) ?: return@withContext
+        val now = Instant.now()
         val end = if (status == MedicalCaseStatus.RESOLVED) existing.endDate ?: LocalDate.now() else null
         medicalRecordDao.updateCase(
             existing.copy(
                 status = status,
                 endDate = end,
-                updatedAt = Instant.now(),
+                updatedAt = now,
                 syncState = SyncState.PENDING_UPLOAD
             )
         )
+        if (status == MedicalCaseStatus.RESOLVED) {
+            database.healthJournalDao().findEventByMedicalCaseId(caseId)?.let { linkedEv ->
+                if (linkedEv.endDate == null) {
+                    database.healthJournalDao().updateEvent(
+                        linkedEv.copy(
+                            endDate = end,
+                            updatedAt = now,
+                            syncState = SyncState.PENDING_UPLOAD
+                        )
+                    )
+                }
+            }
+        }
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun deleteCase(caseId: Long) = withContext(Dispatchers.IO) {
@@ -81,6 +115,7 @@ class MedicalRecordsRepository @Inject constructor(
         medicalRecordDao.updateCase(
             existing.copy(deletedAt = now, updatedAt = now, syncState = SyncState.PENDING_UPLOAD)
         )
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun saveVisitWithPrescriptions(
@@ -89,8 +124,11 @@ class MedicalRecordsRepository @Inject constructor(
         createCaseTitleIfMissing: String? = null
     ): Long = withContext(Dispatchers.IO) {
         val now = Instant.now()
+        val sanitizedCaseTitle = createCaseTitleIfMissing
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !isGenericPlaceholderCaseTitle(it) }
         database.withTransaction {
-            val resolvedCaseId = visit.caseId ?: createCaseTitleIfMissing?.trim()?.takeIf { it.isNotEmpty() }?.let { title ->
+            val resolvedCaseId = visit.caseId ?: sanitizedCaseTitle?.let { title ->
                 medicalRecordDao.insertCase(
                     MedicalCaseEntity(
                         title = title,
@@ -158,20 +196,27 @@ class MedicalRecordsRepository @Inject constructor(
                 }
             }
             savedVisitId
-        }.also { emrAttachmentStorage.notifyDataChanged() }
+        }.also {
+            emrAttachmentStorage.notifyDataChanged()
+            CloudSyncWorker.enqueueDebouncedIncremental(context)
+        }
     }
 
     suspend fun deleteVisit(visitId: Long) = withContext(Dispatchers.IO) {
         val existing = medicalRecordDao.getVisitById(visitId) ?: return@withContext
         val now = Instant.now()
-        medicalRecordDao.updateVisit(
-            existing.copy(deletedAt = now, updatedAt = now, syncState = SyncState.PENDING_UPLOAD)
-        )
+        database.withTransaction {
+            medicalRecordDao.updateVisit(
+                existing.copy(deletedAt = now, updatedAt = now, syncState = SyncState.PENDING_UPLOAD)
+            )
+            medicalRecordDao.softDeletePrescriptionsForVisit(visitId, now)
+        }
         val paths = runCatching {
             Json.decodeFromString<List<String>>(existing.attachmentPathsJson)
         }.getOrDefault(emptyList())
         paths.forEach { emrAttachmentStorage.deleteAttachment(it) }
         emrAttachmentStorage.notifyDataChanged()
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun deletePrescription(rxId: Long) = withContext(Dispatchers.IO) {
@@ -180,11 +225,12 @@ class MedicalRecordsRepository @Inject constructor(
         medicalRecordDao.updatePrescription(
             existing.copy(deletedAt = now, updatedAt = now, syncState = SyncState.PENDING_UPLOAD)
         )
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun saveAllergy(entity: AllergyRecordEntity): Long = withContext(Dispatchers.IO) {
         val now = Instant.now()
-        if (entity.id == 0L) {
+        val id = if (entity.id == 0L) {
             medicalRecordDao.insertAllergy(
                 entity.copy(updatedAt = now, deletedAt = null, syncState = SyncState.PENDING_UPLOAD)
             )
@@ -200,6 +246,8 @@ class MedicalRecordsRepository @Inject constructor(
             )
             entity.id
         }
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
+        id
     }
 
     suspend fun deleteAllergy(id: Long) = withContext(Dispatchers.IO) {
@@ -208,6 +256,7 @@ class MedicalRecordsRepository @Inject constructor(
         medicalRecordDao.updateAllergy(
             existing.copy(deletedAt = now, updatedAt = now, syncState = SyncState.PENDING_UPLOAD)
         )
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     /**
@@ -293,5 +342,15 @@ class MedicalRecordsRepository @Inject constructor(
                 syncState = SyncState.PENDING_UPLOAD
             )
         }
+    }
+
+    companion object {
+        private val GENERIC_CASE_TITLES = setOf(
+            "основний", "основной", "супутній", "сопутствующий",
+            "консультація", "консультация", "consultation", "primary", "main", "general", "візит", "visit"
+        )
+
+        fun isGenericPlaceholderCaseTitle(title: String): Boolean =
+            title.trim().lowercase().trimEnd(':', '.', '-') in GENERIC_CASE_TITLES
     }
 }

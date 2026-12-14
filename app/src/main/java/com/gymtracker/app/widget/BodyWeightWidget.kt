@@ -96,19 +96,19 @@ class BodyWeightWidget : GlanceAppWidget() {
     private suspend fun loadData(context: Context): BodyWeightWidgetData {
         val ep = EntryPointAccessors.fromApplication(context.applicationContext, WidgetEntryPoint::class.java)
         val scaleMap = ep.scaleReadingsRepository().readingsByDate.first()
-        val bwList = ep.database().bodyWeightDao().getAllAsc()
-            .filter { it.deletedAt == null && !it.flaggedOutlier }
+        val allBw = ep.database().bodyWeightDao().getAllAsc()
+        val mergedWeights = com.gymtracker.app.domain.CanonicalBodyWeightResolver.mergedDailyWeights(allBw, scaleMap)
+        val validScaleMap = com.gymtracker.app.domain.CanonicalBodyWeightResolver.validScaleReadings(allBw, scaleMap)
+        val validBwList = com.gymtracker.app.domain.CanonicalBodyWeightResolver.validBodyWeights(allBw)
 
-        val latestScale = scaleMap.entries.maxByOrNull { it.key }
-        val latestBw = bwList.lastOrNull()
-        val currentKg = latestScale?.value?.weightKg ?: latestBw?.kg
-        val currentDate = latestScale?.key ?: latestBw?.date
+        val latestEntry = mergedWeights.entries.maxByOrNull { it.key }
+        val currentKg = latestEntry?.value
+        val currentDate = latestEntry?.key
 
         val cutoff = (currentDate ?: LocalDate.now()).minusDays(30)
-        val baselineKg = scaleMap.entries
+        val baselineKg = mergedWeights.entries
             .filter { !it.key.isBefore(cutoff) }
-            .minByOrNull { it.key }?.value?.weightKg
-            ?: bwList.firstOrNull { !it.date.isBefore(cutoff) }?.kg
+            .minByOrNull { it.key }?.value
 
         val deltaStr = if (currentKg != null && baselineKg != null) {
             val d = currentKg - baselineKg
@@ -118,6 +118,8 @@ class BodyWeightWidget : GlanceAppWidget() {
 
         val unitKg = context.getString(R.string.unit_kg)
         val weightStr = currentKg?.let { "${PrEngine.formatKg(it)} $unitKg" } ?: "—"
+        val latestScale = validScaleMap.entries.maxByOrNull { it.key }
+        val latestBw = validBwList.lastOrNull()
         val fat = latestScale?.value?.fatPercent ?: latestBw?.fatPercent
         val lbm = latestScale?.value?.leanBodyMassKg
         val subParts = buildList {

@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Biotech
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Medication
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -54,17 +55,6 @@ fun StackAndLabsIntelligenceCard(
     onAction: (StackOptimizationItem) -> Unit
 ) {
     val semantic = LocalAppSemanticColors.current
-    val stapleOrder = listOf(
-        IngredientTag.CREATINE to (if (isUk) "Креатин" else "Creatine"),
-        IngredientTag.PROTEIN to (if (isUk) "Протеїн" else "Protein"),
-        IngredientTag.VITAMIN_D3 to "D3",
-        IngredientTag.OMEGA_3 to (if (isUk) "Омега-3" else "Omega-3"),
-        IngredientTag.MAGNESIUM to (if (isUk) "Магній" else "Magnesium"),
-        IngredientTag.ZINC to (if (isUk) "Цинк" else "Zinc")
-    )
-    val staplePills = stapleOrder.mapNotNull { (tag, label) ->
-        holistic.stack.stapleByTag[tag]?.let { st -> label to st.adherencePercent }
-    }
 
     ObsidianCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -101,34 +91,6 @@ fun StackAndLabsIntelligenceCard(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
-                    }
-                }
-            }
-
-            if (staplePills.isNotEmpty()) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    staplePills.forEach { (label, pct) ->
-                        val c = when {
-                            pct >= 80 -> semantic.statusGood
-                            pct >= 60 -> semantic.statusCaution
-                            else -> semantic.statusAlert
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = c.copy(alpha = 0.14f)
-                        ) {
-                            Text(
-                                text = "$label $pct%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = c,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
                     }
                 }
             }
@@ -288,6 +250,7 @@ private fun StackOptimizationItemCard(
                 StackOptimizationActionType.ADJUST_DOSE -> Triple(R.string.insights_action_adjust_dose, Icons.Default.Tune, false)
                 StackOptimizationActionType.OPEN_STACK -> Triple(R.string.insights_action_open_stack, Icons.Default.Medication, false)
                 StackOptimizationActionType.OPEN_LABS -> Triple(R.string.insights_action_open_labs, Icons.Default.Biotech, false)
+                StackOptimizationActionType.OPEN_FOOD -> Triple(R.string.insights_action_open_food, Icons.Default.Restaurant, false)
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

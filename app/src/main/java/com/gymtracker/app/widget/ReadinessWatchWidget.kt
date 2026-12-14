@@ -210,26 +210,33 @@ class ReadinessWatchWidget : GlanceAppWidget() {
         val todayRestPct = if (todayActSleep > 0 && todayV?.sleepDeepMinutes != null && todayV.sleepRemMinutes != null) {
             (todayV.sleepDeepMinutes + todayV.sleepRemMinutes) * 100.0 / todayActSleep
         } else null
+        val canonicalBw = com.gymtracker.app.domain.CanonicalBodyWeightResolver.resolveLatestKg(
+            bodyWeights = db.bodyWeightDao().getAllAsc(),
+            scaleReadingsByDate = ep.scaleReadingsRepository().readingsByDate.first(),
+            fallbackKg = prefs.defaultBodyWeightKg
+        )
         val rec = MuscleRecoveryEngine.computeRecoveryState(
             completedWorkouts = completed,
             now = now,
             injuredMuscles = injuredMap,
             sleepMinutesLastNight = todayV?.sleepMinutes,
             formula = prefs.preferredFormula,
-            bodyweightKg = prefs.defaultBodyWeightKg,
+            bodyweightKg = canonicalBw,
             sleepEfficiencyPct = todayV?.sleepEfficiencyPct,
             restorativeSharePct = todayRestPct,
             spo2Odi3 = todayV?.spo2Odi3
         )
 
-        val logs = db.supplementDao().observeLogsSince(now.minusSeconds(36L * 3600L)).first()
-        val itemsById = db.supplementDao().getActiveWithSchedulesOnce().associateBy { it.item.id }
-        val cafDoses = logs.filter { it.deletedAt == null }.mapNotNull { log ->
-            val item = itemsById[log.supplementId]?.item
-            val mg = log.caffeineMg ?: item?.caffeineMgPerServing ?: 0
-            if (mg <= 0) return@mapNotNull null
-            CaffeineDose(log.takenAt, mg, item?.nameEn ?: "Caffeine")
-        }
+        val since36h = now.minusSeconds(36L * 3600L)
+        val logs = db.supplementDao().observeLogsSince(since36h).first()
+        val items = db.supplementDao().getAllItemsOnce()
+        val foodCafLogs = db.foodLogDao().getCaffeinatedSinceOnce(since36h)
+        val cafDoses = CaffeineHalfLifeEngine.buildUnifiedDoses(
+            supplementLogs = logs,
+            supplementItems = items,
+            foodLogs = foodCafLogs,
+            isUk = context.resources.configuration.locales[0]?.language == "uk"
+        )
         val caf = CaffeineHalfLifeEngine.analyze(
             doses = cafDoses,
             now = now,

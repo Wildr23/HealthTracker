@@ -66,6 +66,13 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.reflect.KClass
 
+data class RawCalorieRecordInput(
+    val startTime: Instant,
+    val endTime: Instant,
+    val kcal: Double,
+    val originPackage: String
+)
+
 @Singleton
 class HealthConnectDataSource @Inject constructor(
     @ApplicationContext private val context: Context
@@ -623,8 +630,6 @@ class HealthConnectDataSource @Inject constructor(
                     metrics = setOf(
                         StepsRecord.COUNT_TOTAL,
                         DistanceRecord.DISTANCE_TOTAL,
-                        ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
-                        TotalCaloriesBurnedRecord.ENERGY_TOTAL,
                         ExerciseSessionRecord.EXERCISE_DURATION_TOTAL
                     ),
                     timeRangeFilter = TimeRangeFilter.between(dayStart, dayEnd),
@@ -659,15 +664,18 @@ class HealthConnectDataSource @Inject constructor(
         val aggDay = rawAggDay
 
         val sleepDurationMin = runCatching {
-            val sleepAgg = client.aggregate(
-                AggregateRequest(
-                    metrics = setOf(SleepSessionRecord.SLEEP_DURATION_TOTAL),
-                    timeRangeFilter = TimeRangeFilter.between(sleepStart, dayEnd),
-                    dataOriginFilter = filter
-                )
-            )
-            sleepAgg[SleepSessionRecord.SLEEP_DURATION_TOTAL]?.toMinutes()
-        }.onFailure { Log.w(TAG, "readTodaySummary sleepAgg failed", it) }.getOrNull()
+            val sleepRecs = readPaged(client, SleepSessionRecord::class, sleepStart, dayEnd, filter)
+                .filter { rec ->
+                    !isIgnoredOrigin(rec.metadata.dataOrigin.packageName) &&
+                        !isSelfEstimatedSleepRecord(
+                            originPackage = rec.metadata.dataOrigin.packageName,
+                            clientRecordId = rec.metadata.clientRecordId,
+                            appPackageName = context.packageName
+                        )
+                }
+            val merged = mergeSleepIntervalsMinutes(sleepRecs.map { it.startTime to it.endTime })
+            merged.takeIf { it > 0 }?.toLong()
+        }.onFailure { Log.w(TAG, "readTodaySummary sleepRead failed", it) }.getOrNull()
 
         val latestSpo2 = runCatching {
             readPaged(client, OxygenSaturationRecord::class, dayStart.minus(Duration.ofHours(12)), dayEnd, filter)
@@ -763,15 +771,31 @@ class HealthConnectDataSource @Inject constructor(
                 .firstNotNullOfOrNull { normalizeRespiratoryRate(it.rate) }
         }.onFailure { Log.w(TAG, "readTodaySummary RespiratoryRateRecord failed", it) }.getOrNull()
 
-        val activeKcalToday = aggDay?.get(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)?.inKilocalories
-            ?.takeIf { it > 0.0 }
-            ?: aggDay?.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL)?.inKilocalories?.takeIf { it > 0.0 }
+        // Read raw TotalCaloriesBurnedRecord strictly from OHealth (bypassing HC aggregate BMR-subtraction bug
+        // and completely ignoring noisy phone ActiveCaloriesBurnedRecord data).
+        val ohealthActiveKcalToday = runCatching {
+            val rawCalRecords = readPaged(
+                client = client,
+                recordType = TotalCaloriesBurnedRecord::class,
+                start = dayStart,
+                end = dayEnd,
+                originFilter = setOf(DataOrigin(OHEALTH_PACKAGE))
+            ).map { rec ->
+                RawCalorieRecordInput(
+                    startTime = rec.startTime,
+                    endTime = rec.endTime,
+                    kcal = rec.energy.inKilocalories,
+                    originPackage = rec.metadata.dataOrigin.packageName
+                )
+            }
+            sumOHealthActiveCaloriesByDate(rawCalRecords, zone)[date]?.takeIf { it > 0.0 }
+        }.onFailure { Log.w(TAG, "readTodaySummary OHealth TotalCaloriesBurnedRecord failed", it) }.getOrNull()
 
         HcTodaySummary(
             date = date,
             steps = aggStepsDist?.get(StepsRecord.COUNT_TOTAL),
             distanceKm = aggStepsDist?.get(DistanceRecord.DISTANCE_TOTAL)?.inKilometers,
-            activeKcal = activeKcalToday,
+            activeKcal = ohealthActiveKcalToday,
             workoutMinutes = aggDay?.get(ExerciseSessionRecord.EXERCISE_DURATION_TOTAL)?.toMinutes(),
             sleepMinutes = sleepDurationMin,
             latestSpo2Percent = latestSpo2,
@@ -797,14 +821,13 @@ class HealthConnectDataSource @Inject constructor(
         val startDate = today.minusDays((effectiveDays - 1).toLong())
         val filter = originPackage?.let { setOf(DataOrigin(it)) } ?: emptySet()
 
+        val zone = ZoneId.systemDefault()
         val bucketsByDate = runCatching {
             client.aggregateGroupByPeriod(
                 AggregateGroupByPeriodRequest(
                     metrics = setOf(
                         StepsRecord.COUNT_TOTAL,
                         DistanceRecord.DISTANCE_TOTAL,
-                        ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
-                        TotalCaloriesBurnedRecord.ENERGY_TOTAL,
                         ExerciseSessionRecord.EXERCISE_DURATION_TOTAL
                     ),
                     timeRangeFilter = TimeRangeFilter.between(
@@ -816,6 +839,26 @@ class HealthConnectDataSource @Inject constructor(
                 )
             ).associateBy { it.startTime.toLocalDate() }
         }.onFailure { Log.w(TAG, "readDailyActivityHistory failed", it) }.getOrDefault(emptyMap())
+
+        // Read raw TotalCaloriesBurnedRecord strictly from OHealth and sum per logical day.
+        val ohealthActiveByDate = runCatching {
+            val rawCalRecords = readPaged(
+                client = client,
+                recordType = TotalCaloriesBurnedRecord::class,
+                start = startDate.atStartOfDay(zone).toInstant(),
+                end = today.plusDays(1).atStartOfDay(zone).toInstant(),
+                originFilter = setOf(DataOrigin(OHEALTH_PACKAGE))
+            ).map { rec ->
+                RawCalorieRecordInput(
+                    startTime = rec.startTime,
+                    endTime = rec.endTime,
+                    kcal = rec.energy.inKilocalories,
+                    originPackage = rec.metadata.dataOrigin.packageName
+                )
+            }
+            sumOHealthActiveCaloriesByDate(rawCalRecords, zone)
+        }.onFailure { Log.w(TAG, "readDailyActivityHistory OHealth TotalCaloriesBurnedRecord failed", it) }
+            .getOrDefault(emptyMap())
 
         // Isolate watch steps/distance from com.android.healthconnect.phone when originPackage == null
         val watchBucketsByDate = if (filter.isEmpty()) {
@@ -854,17 +897,14 @@ class HealthConnectDataSource @Inject constructor(
             val d = startDate.plusDays(offset.toLong())
             val res = bucketsByDate[d]?.result
             val watchRes = watchBucketsByDate[d]?.result
-            val kcal = res?.get(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)?.inKilocalories
-                ?.takeIf { it > 0.0 }
-                ?: res?.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL)?.inKilocalories
-                ?: 0.0
+            val ohealthKcal = ohealthActiveByDate[d] ?: 0.0
             val watchSteps = watchRes?.get(StepsRecord.COUNT_TOTAL)
             val watchDistKm = watchRes?.get(DistanceRecord.DISTANCE_TOTAL)?.inKilometers
             HcDailyActivity(
                 date = d,
                 steps = watchSteps?.takeIf { it > 0L } ?: res?.get(StepsRecord.COUNT_TOTAL) ?: 0L,
                 distanceKm = watchDistKm?.takeIf { it > 0.0 } ?: res?.get(DistanceRecord.DISTANCE_TOTAL)?.inKilometers ?: 0.0,
-                activeKcal = kcal,
+                activeKcal = ohealthKcal,
                 workoutMinutes = res?.get(ExerciseSessionRecord.EXERCISE_DURATION_TOTAL)?.toMinutes() ?: 0L
             )
         }
@@ -891,15 +931,26 @@ class HealthConnectDataSource @Inject constructor(
         val sleepWindowsByDate = mutableMapOf<LocalDate, MutableList<Pair<Instant, Instant>>>()
         runCatching {
             readPaged(client, SleepSessionRecord::class, rangeStart, rangeEnd, emptySet())
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+                .filter { rec ->
+                    !isIgnoredOrigin(rec.metadata.dataOrigin.packageName) &&
+                        !isSelfEstimatedSleepRecord(
+                            originPackage = rec.metadata.dataOrigin.packageName,
+                            clientRecordId = rec.metadata.clientRecordId,
+                            appPackageName = context.packageName
+                        )
+                }
                 .forEach { rec ->
-                    val d = rec.endTime.atZone(zone).toLocalDate()
-                    val mins = Duration.between(rec.startTime, rec.endTime).toMinutes().toInt()
-                    if (mins > 0) {
-                        sleepByDate[d] = (sleepByDate[d] ?: 0) + mins
+                    if (rec.endTime.isAfter(rec.startTime)) {
+                        val d = rec.endTime.atZone(zone).toLocalDate()
                         sleepWindowsByDate.getOrPut(d) { mutableListOf() }.add(rec.startTime to rec.endTime)
                     }
                 }
+            sleepWindowsByDate.forEach { (d, windows) ->
+                val mergedMins = mergeSleepIntervalsMinutes(windows)
+                if (mergedMins > 0) {
+                    sleepByDate[d] = mergedMins
+                }
+            }
         }.onFailure { Log.w(TAG, "readDailyVitalsHistory SleepSessionRecord failed", it) }
 
         val rhrRecords = runCatching {
@@ -1533,7 +1584,72 @@ class HealthConnectDataSource @Inject constructor(
 
     companion object {
         private const val TAG = "HealthConnectDataSource"
+
+        /**
+         * Returns true if a SleepSessionRecord was written by Health Tracker itself
+         * (matching [appPackageName] or `ht_est_sleep_*` clientRecordId) so it is never
+         * re-ingested and double-counted on top of native watch sleep.
+         */
+        fun isSelfEstimatedSleepRecord(
+            originPackage: String?,
+            clientRecordId: String?,
+            appPackageName: String
+        ): Boolean {
+            if (!originPackage.isNullOrBlank() && originPackage.equals(appPackageName, ignoreCase = true)) {
+                return true
+            }
+            if (clientRecordId?.startsWith("ht_est_sleep_", ignoreCase = true) == true) {
+                return true
+            }
+            return false
+        }
+
+        /**
+         * Merges overlapping or adjacent `[start, end]` sleep intervals and returns total
+         * deduplicated sleep duration in minutes.
+         */
+        fun mergeSleepIntervalsMinutes(intervals: List<Pair<Instant, Instant>>): Int {
+            val valid = intervals
+                .filter { (s, e) -> e.isAfter(s) }
+                .sortedBy { it.first }
+            if (valid.isEmpty()) return 0
+            var totalSec = 0L
+            var curStart = valid.first().first
+            var curEnd = valid.first().second
+            for (i in 1 until valid.size) {
+                val (s, e) = valid[i]
+                if (!s.isAfter(curEnd)) {
+                    if (e.isAfter(curEnd)) curEnd = e
+                } else {
+                    totalSec += Duration.between(curStart, curEnd).seconds
+                    curStart = s
+                    curEnd = e
+                }
+            }
+            totalSec += Duration.between(curStart, curEnd).seconds
+            return (totalSec / 60L).toInt().coerceAtLeast(0)
+        }
         const val PHONE_HC_PACKAGE = "com.android.healthconnect.phone"
+        const val OHEALTH_PACKAGE = "com.heytap.health.international"
+
+        /**
+         * Filters raw TotalCaloriesBurnedRecord entries strictly to OHealth (`com.heytap.health.international`),
+         * ignoring phone-origin records (`com.android.healthconnect.phone.*`) and other packages,
+         * and sums positive kilocalories per local calendar day.
+         */
+        fun sumOHealthActiveCaloriesByDate(
+            records: List<RawCalorieRecordInput>,
+            zone: ZoneId = ZoneId.systemDefault()
+        ): Map<LocalDate, Double> {
+            val sums = mutableMapOf<LocalDate, Double>()
+            for (rec in records) {
+                if (rec.originPackage != OHEALTH_PACKAGE) continue
+                if (!rec.kcal.isFinite() || rec.kcal <= 0.0) continue
+                val date = rec.startTime.atZone(zone).toLocalDate()
+                sums[date] = (sums[date] ?: 0.0) + rec.kcal
+            }
+            return sums
+        }
 
         /**
          * Guards against the known OHealth bug where RespiratoryRateRecord values are written x10

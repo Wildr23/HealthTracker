@@ -1,20 +1,23 @@
 package com.gymtracker.app.ui.activity
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -47,6 +50,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -56,10 +61,11 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
 import com.gymtracker.app.data.health.CachedWatchActivity
+import com.gymtracker.app.domain.DailyEnergyBalanceCalculator
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.formatDurationMinSec
 import com.gymtracker.app.ui.common.formatInstantShort
-import com.gymtracker.app.ui.components.WatchDailyBarChart
+import com.gymtracker.app.ui.components.EnergyBalancePairedBarChart
 import com.gymtracker.app.ui.scale.ScaleBadgePill
 import com.gymtracker.app.ui.theme.CoralEnergy
 import com.gymtracker.app.ui.theme.ElectricBlue
@@ -67,11 +73,10 @@ import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.ObsidianCard
 import java.time.Instant
-import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun WatchActivityScreen(
     onBack: () -> Unit,
@@ -79,7 +84,7 @@ fun WatchActivityScreen(
     viewModel: WatchActivityViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var selectedDayIdx by remember(state.selectedDays, state.chartMetric) { mutableStateOf<Int?>(null) }
+    var selectedDayIdx by remember(state.selectedDays) { mutableStateOf<Int?>(null) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -133,22 +138,14 @@ fun WatchActivityScreen(
                 }
             }
 
-            // Daily Steps / Distance / Kcal Bar Chart Card
+            // Energy & Balance Paired Bar Chart Card (7D / 14D / 30D)
             item {
-                val dates = state.dailyHistory.mapNotNull { runCatching { LocalDate.parse(it.dateIso) }.getOrNull() }
-                val values = state.dailyHistory.map { day ->
-                    when (state.chartMetric) {
-                        WatchChartMetric.STEPS -> day.steps.toDouble()
-                        WatchChartMetric.DISTANCE_KM -> day.distanceKm
-                        WatchChartMetric.ACTIVE_KCAL -> day.activeKcal
-                    }
-                }
-                val goalVal = if (state.chartMetric == WatchChartMetric.STEPS) state.dailyStepGoal.toDouble() else null
-                val accent = when (state.chartMetric) {
-                    WatchChartMetric.STEPS -> ElectricBlue
-                    WatchChartMetric.DISTANCE_KM -> EmeraldRest
-                    WatchChartMetric.ACTIVE_KCAL -> CoralEnergy
-                }
+                val balances = state.dailyBalances
+                val dates = balances.map { it.date }
+                val burnValues = balances.map { it.estimatedTotalBurnKcal.toDouble() }
+                val intakeValues = balances.map { it.intakeKcal.toDouble() }
+                val summary = state.periodSummary
+                val kcalUnit = stringResource(R.string.unit_kcal)
 
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
@@ -160,78 +157,108 @@ fun WatchActivityScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(
-                                    7 to R.string.watch_activity_days_7,
-                                    14 to R.string.watch_activity_days_14,
-                                    30 to R.string.watch_activity_days_30
-                                ).forEach { (d, lbl) ->
-                                    FilterChip(
-                                        selected = state.selectedDays == d,
-                                        onClick = { viewModel.selectDays(d) },
-                                        label = { Text(stringResource(lbl), maxLines = 1) }
-                                    )
-                                }
-                            }
+                            Text(
+                                text = stringResource(R.string.watch_energy_balance_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                             listOf(
-                                WatchChartMetric.STEPS to R.string.watch_activity_tab_steps,
-                                WatchChartMetric.DISTANCE_KM to R.string.watch_activity_tab_distance,
-                                WatchChartMetric.ACTIVE_KCAL to R.string.watch_activity_tab_kcal
-                            ).forEach { (m, lbl) ->
+                                7 to R.string.watch_activity_days_7,
+                                14 to R.string.watch_activity_days_14,
+                                30 to R.string.watch_activity_days_30
+                            ).forEach { (d, lbl) ->
                                 FilterChip(
-                                    selected = state.chartMetric == m,
-                                    onClick = { viewModel.selectMetric(m) },
+                                    selected = state.selectedDays == d,
+                                    onClick = { viewModel.selectDays(d) },
                                     label = { Text(stringResource(lbl), maxLines = 1) }
                                 )
                             }
                         }
 
-                        if (values.isNotEmpty()) {
-                            val avg = values.average()
-                            val total = values.sum()
-                            val goalDays = state.dailyHistory.count { it.steps >= state.dailyStepGoal }
-
+                        if (balances.isNotEmpty()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 SummaryMiniStat(
-                                    label = stringResource(R.string.watch_activity_avg_day),
-                                    value = formatWatchMetric(avg, state.chartMetric)
+                                    label = stringResource(R.string.watch_energy_avg_burn),
+                                    value = "${summary.avgTotalBurnKcal} $kcalUnit"
                                 )
                                 SummaryMiniStat(
-                                    label = stringResource(R.string.watch_activity_total),
-                                    value = formatWatchMetric(total, state.chartMetric)
+                                    label = stringResource(R.string.watch_energy_avg_active),
+                                    value = "${summary.avgActiveKcal} $kcalUnit"
                                 )
                                 SummaryMiniStat(
-                                    label = stringResource(R.string.watch_activity_goal_days),
-                                    value = "$goalDays / ${state.dailyHistory.size}"
+                                    label = stringResource(R.string.watch_energy_avg_balance),
+                                    value = summary.avgNetBalanceKcal?.let {
+                                        "${DailyEnergyBalanceCalculator.formatSignedBalance(it)} $kcalUnit"
+                                    } ?: "—",
+                                    valueColor = summary.avgNetBalanceKcal?.let {
+                                        if (it <= 0) EmeraldRest else GoldPr
+                                    }
                                 )
                             }
 
-                            WatchDailyBarChart(
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ChartLegendItem(
+                                    color = CoralEnergy,
+                                    label = stringResource(R.string.watch_energy_legend_burn)
+                                )
+                                ChartLegendItem(
+                                    color = ElectricBlue,
+                                    label = stringResource(R.string.watch_energy_legend_intake)
+                                )
+                            }
+
+                            EnergyBalancePairedBarChart(
                                 dates = dates,
-                                values = values,
-                                goalValue = goalVal,
-                                accentColor = accent,
+                                burnValues = burnValues,
+                                intakeValues = intakeValues,
+                                burnColor = CoralEnergy,
+                                intakeColor = ElectricBlue,
                                 selectedIndex = selectedDayIdx,
                                 onSelectIndex = { selectedDayIdx = it }
                             )
 
-                            selectedDayIdx?.takeIf { it in state.dailyHistory.indices }?.let { idx ->
-                                val item = state.dailyHistory[idx]
-                                val d = dates.getOrNull(idx)
-                                if (d != null) {
-                                    Text(
-                                        text = "${formatDateShort(d)}: ${item.steps} ${stringResource(R.string.today_steps).lowercase()} • ${String.format(Locale.US, "%.2f", item.distanceKm)} ${stringResource(R.string.unit_km)} • ${item.activeKcal.roundToInt()} ${stringResource(R.string.unit_kcal)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ElectricBlue,
-                                        fontWeight = FontWeight.SemiBold
+                            selectedDayIdx?.takeIf { it in balances.indices }?.let { idx ->
+                                val item = balances[idx]
+                                val breakdown = if (item.smartGymDeltaKcal > 0) {
+                                    stringResource(
+                                        R.string.energy_balance_breakdown_with_gym,
+                                        item.bmrKcal,
+                                        item.watchActiveKcal,
+                                        item.smartGymDeltaKcal
+                                    )
+                                } else {
+                                    stringResource(
+                                        R.string.energy_balance_breakdown_no_gym,
+                                        item.bmrKcal,
+                                        item.watchActiveKcal
                                     )
                                 }
+                                val signedBal = DailyEnergyBalanceCalculator.formatSignedBalance(item.netBalanceKcal)
+                                Text(
+                                    text = stringResource(
+                                        R.string.watch_energy_selected_day_detail,
+                                        formatDateShort(item.date),
+                                        item.estimatedTotalBurnKcal,
+                                        breakdown,
+                                        item.intakeKcal,
+                                        signedBal
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ElectricBlue,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
@@ -297,13 +324,43 @@ fun WatchActivityScreen(
 }
 
 @Composable
-private fun SummaryMiniStat(label: String, value: String) {
-    Column {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+private fun ChartLegendItem(color: Color, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
+@Composable
+private fun SummaryMiniStat(
+    label: String,
+    value: String,
+    valueColor: Color? = null
+) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = valueColor ?: MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WatchSessionRowCard(session: CachedWatchActivity) {
     val icon = activityIcon(session.exerciseTypeName)
@@ -331,7 +388,10 @@ private fun WatchSessionRowCard(session: CachedWatchActivity) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     session.distanceKm?.let { km ->
                         val paceStr = formatPaceOrSpeed(session.exerciseTypeName, km, session.durationSec)
                         ScaleBadgePill(
@@ -358,13 +418,6 @@ private fun WatchSessionRowCard(session: CachedWatchActivity) {
             }
         }
     }
-}
-
-@Composable
-private fun formatWatchMetric(value: Double, metric: WatchChartMetric): String = when (metric) {
-    WatchChartMetric.STEPS -> "${value.roundToInt()}"
-    WatchChartMetric.DISTANCE_KM -> "${String.format(Locale.US, "%.1f", value)} ${stringResource(R.string.unit_km)}"
-    WatchChartMetric.ACTIVE_KCAL -> "${value.roundToInt()} ${stringResource(R.string.unit_kcal)}"
 }
 
 private fun formatPaceOrSpeed(type: String, km: Double, durationSec: Long): String? {

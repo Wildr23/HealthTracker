@@ -86,4 +86,32 @@ object StackDayClock {
         }
         return calendarDate.atTime(time).atZone(zoneId).toInstant()
     }
+
+    /**
+     * Resolves a user-picked intake timestamp from a time picker dialog:
+     * - If [relativeOffsetMinutes] is non-null (e.g. `0` for "Now", `30` for "-30m", `60` for "-1h"),
+     *   subtracts directly from [now] so midnight offsets never wrap 23 hours into the future.
+     * - Otherwise maps [selectedTime] onto [selectedLogicalDate], placing pre-cutoff hours
+     *   (`00:00..cutoffHour-1`) on `selectedLogicalDate.plusDays(1)` so late-night entries
+     *   stay inside [selectedLogicalDate].
+     */
+    fun resolvePickerInstant(
+        selectedLogicalDate: LocalDate,
+        selectedTime: LocalTime,
+        relativeOffsetMinutes: Long? = null,
+        now: Instant = Instant.now(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        cutoffHour: Int = DEFAULT_CUTOFF_HOUR
+    ): Instant {
+        if (relativeOffsetMinutes != null) {
+            return now.minusSeconds(relativeOffsetMinutes.coerceAtLeast(0L) * 60L)
+        }
+        val safeCutoff = cutoffHour.coerceIn(0, 23)
+        val calendarDate = if (selectedTime.hour < safeCutoff) {
+            selectedLogicalDate.plusDays(1)
+        } else {
+            selectedLogicalDate
+        }
+        return calendarDate.atTime(selectedTime).atZone(zoneId).toInstant()
+    }
 }

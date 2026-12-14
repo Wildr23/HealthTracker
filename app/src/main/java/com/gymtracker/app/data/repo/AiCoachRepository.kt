@@ -183,7 +183,8 @@ class AiCoachRepository @Inject constructor(
     private val supplementRepository: SupplementRepository,
     private val scaleReadingsRepository: ScaleReadingsRepository,
     private val bodyWeightDao: BodyWeightDao,
-    private val nutritionRepository: NutritionRepository
+    private val nutritionRepository: NutritionRepository,
+    private val vitalsRepository: VitalsRepository
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -191,6 +192,7 @@ class AiCoachRepository @Inject constructor(
 
     suspend fun deleteReport(id: Long) = withContext(Dispatchers.IO) {
         periodicReportDao.softDelete(id, Instant.now())
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun generatePeriodicReport(
@@ -348,6 +350,7 @@ class AiCoachRepository @Inject constructor(
                     temperature = 0.25,
                     maxOutputTokens = 8192
                 )
+                val failureReason = routedResult.exceptionOrNull()?.message?.take(120)
                 routedResult.onFailure { err ->
                     android.util.Log.w("AiCoachRepository", "generatePeriodicReport Gemini call failed; falling back to offline builder: ${err.message}", err)
                 }
@@ -369,13 +372,22 @@ class AiCoachRepository @Inject constructor(
                             "AiCoachRepository",
                             "generatePeriodicReport Gemini output from ${routed.modelUsed} could not be parsed as v2 JSON (len=${routed.text.length}); fell back to offline builder."
                         )
+                        parsed.copy(
+                            offlineReason = if (isUk) "Некоректна відповідь AI" else "Invalid AI JSON response"
+                        )
+                    } else {
+                        parsed
                     }
-                    parsed
                 } else {
-                    offlineStructured
+                    offlineStructured.copy(
+                        offlineReason = failureReason
+                            ?: if (isUk) "AI тимчасово недоступний" else "AI unavailable"
+                    )
                 }
             } else {
-                offlineStructured
+                offlineStructured.copy(
+                    offlineReason = if (isUk) "API-ключ не налаштовано" else "API key not configured"
+                )
             }
 
             val encodedReportJson = StructuredAiParser.encodePeriodicReport(finalReport)
@@ -383,20 +395,40 @@ class AiCoachRepository @Inject constructor(
                 if (act.detail.isBlank()) act.title else "${act.title} — ${act.detail}"
             }
 
-            val entity = PeriodicReportEntity(
-                periodType = periodType,
-                startDate = snapshot.startDate,
-                endDate = snapshot.endDate,
-                metricsJson = metricsJson,
-                aiSummaryMarkdown = encodedReportJson,
-                actionItemsJson = Json.encodeToString(actionSummaries),
-                createdAt = now,
-                updatedAt = now,
-                syncState = SyncState.PENDING_UPLOAD
-            )
-            val newId = periodicReportDao.insert(entity)
+            val existing = periodicReportDao.getAllOnce().firstOrNull {
+                it.deletedAt == null &&
+                    it.periodType == periodType &&
+                    it.startDate == snapshot.startDate &&
+                    it.endDate == snapshot.endDate
+            }
+            val savedEntity = if (existing != null) {
+                val updated = existing.copy(
+                    metricsJson = metricsJson,
+                    aiSummaryMarkdown = encodedReportJson,
+                    actionItemsJson = Json.encodeToString(actionSummaries),
+                    createdAt = now,
+                    updatedAt = now,
+                    syncState = SyncState.PENDING_UPLOAD
+                )
+                periodicReportDao.update(updated)
+                updated
+            } else {
+                val entity = PeriodicReportEntity(
+                    periodType = periodType,
+                    startDate = snapshot.startDate,
+                    endDate = snapshot.endDate,
+                    metricsJson = metricsJson,
+                    aiSummaryMarkdown = encodedReportJson,
+                    actionItemsJson = Json.encodeToString(actionSummaries),
+                    createdAt = now,
+                    updatedAt = now,
+                    syncState = SyncState.PENDING_UPLOAD
+                )
+                val newId = periodicReportDao.insert(entity)
+                entity.copy(id = newId)
+            }
             CloudSyncWorker.enqueueDebouncedIncremental(context)
-            entity.copy(id = newId)
+            savedEntity
         }
     }
 
@@ -431,14 +463,13 @@ class AiCoachRepository @Inject constructor(
             val todayNutrition = nutritionRepository.getDailySummaryOnce(logicalToday, zone)
             val yesterdayNutrition = nutritionRepository.getDailySummaryOnce(logicalToday.minusDays(1), zone)
 
-            val stackItemsById = stack.associateBy { it.item.id }
-            val recentCafDoses = logs
-                .filter { it.deletedAt == null && !it.takenAt.isBefore(now.minusSeconds(36 * 3600L)) }
-                .mapNotNull { log ->
-                    val item = stackItemsById[log.supplementId]?.item
-                    val mg = log.caffeineMg ?: item?.caffeineMgPerServing ?: 0
-                    if (mg <= 0) null else CaffeineDose(log.takenAt, mg, item?.nameEn ?: "Caffeine")
-                }
+            val since36h = now.minusSeconds(36 * 3600L)
+            val recentCafDoses = CaffeineHalfLifeEngine.buildUnifiedDoses(
+                supplementLogs = logs.filter { it.deletedAt == null && !it.takenAt.isBefore(since36h) },
+                supplementItems = stack.map { it.item },
+                foodLogs = foodLogs14d.filter { it.deletedAt == null && it.caffeineMg > 0 && !it.loggedAt.isBefore(since36h) },
+                isUk = isUk
+            )
             val cafAnalysis = CaffeineHalfLifeEngine.analyze(
                 doses = recentCafDoses,
                 now = now,
@@ -630,13 +661,20 @@ class AiCoachRepository @Inject constructor(
         val injuredGroups = prefs.injuredMuscles.keys.mapNotNull {
             runCatching { RecoveryMuscleGroup.valueOf(it) }.getOrNull()
         }.toSet()
-        val hasActiveIllness = events.any {
-            it.deletedAt == null && it.type == com.gymtracker.app.data.db.HealthEventType.ILLNESS &&
-                (it.endDate == null || !it.endDate.isBefore(today))
-        }
-        val readinessSnap = ReadinessEngine.computeReadiness(vitals, hasActiveIllness)
+        val readinessSnap = ReadinessEngine.computeUnifiedReadiness(
+            vitalsAsc = vitals,
+            healthEvents = events,
+            completedWorkouts = completed,
+            todayHrSamples = vitalsRepository.todayHrSamples.value.map { com.gymtracker.app.domain.LiveDaytimeHrSample(it.time, it.bpm) },
+            dailyHrAvgByDate = vitalsRepository.dailyHrByDate.value.mapValues { it.value.avgBpm },
+            hcWorkoutWindowsToday = vitalsRepository.todayHcWorkoutWindows.value,
+            today = today,
+            zoneId = zone,
+            now = now,
+            medicalCases = cases
+        )
         val respValues = vitals.mapNotNull { it.respiratoryRateAvg }
-        val latestResp = vitals.lastOrNull()?.respiratoryRateAvg
+        val latestResp = vitals.lastOrNull { it.respiratoryRateAvg != null }?.respiratoryRateAvg
         val baseResp = respValues.dropLast(1).takeLast(14).takeIf { it.isNotEmpty() }?.average()
 
         // Collect last 3 non-blank notes per exercise from completed history
@@ -1324,6 +1362,13 @@ class AiCoachRepository @Inject constructor(
             val today = LocalDate.now()
             val labs = labsRepository.observeReportsWithMarkers().first().take(3)
             val vitals = dailyVitalsDao.getAllOnce().filter { it.deletedAt == null }.sortedBy { it.date }.takeLast(30)
+            val bws = bodyWeightDao.getAllAsc()
+            val scaleMap = scaleReadingsRepository.readingsByDate.first()
+            val canonicalWeightKg = com.gymtracker.app.domain.CanonicalBodyWeightResolver.resolveLatestKg(
+                bodyWeights = bws,
+                scaleReadingsByDate = scaleMap,
+                fallbackKg = prefs.defaultBodyWeightKg
+            )
             val rxs = medicalRecordsRepository.observePrescriptions().first()
                 .filter { it.deletedAt == null && (it.endDate == null || !it.endDate.isBefore(today)) }
             val stack = supplementRepository.observeAllActiveStack().first()
@@ -1332,7 +1377,7 @@ class AiCoachRepository @Inject constructor(
                 put("ageYears", JsonPrimitive((today.year - prefs.birthYear).coerceIn(14, 95)))
                 put("sex", JsonPrimitive(if (prefs.isMale) "M" else "F"))
                 put("heightCm", JsonPrimitive(prefs.heightCm))
-                put("weightKg", JsonPrimitive(prefs.defaultBodyWeightKg))
+                put("weightKg", JsonPrimitive(canonicalWeightKg))
                 vitals.mapNotNull { it.restingHr?.toDouble() }.takeIf { it.isNotEmpty() }?.let {
                     put("avgRhr30d", JsonPrimitive(it.average().roundToInt()))
                 }

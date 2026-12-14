@@ -165,7 +165,17 @@ fun ExerciseDetailScreen(
             )
         }
     ) { padding ->
-        if (ex == null || analysis == null) return@Scaffold
+        if (ex == null || analysis == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator()
+            }
+            return@Scaffold
+        }
 
         Column(
             modifier = Modifier
@@ -565,7 +575,7 @@ private fun ExerciseChartTab(
                             FilterChip(
                                 selected = state.formula == f,
                                 onClick = { onSelectFormula(f) },
-                                label = { Text(f.name, maxLines = 1) }
+                                label = { Text(stringResource(f.labelRes()), maxLines = 1) }
                             )
                         }
                         FilterChip(

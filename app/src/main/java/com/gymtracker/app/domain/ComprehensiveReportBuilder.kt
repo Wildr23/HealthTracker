@@ -121,7 +121,7 @@ object ComprehensiveReportBuilder {
             val topMuscles = insights.muscleVolumes.filter { it.effectiveSets > 0.0 }.take(5)
             if (topMuscles.isNotEmpty()) {
                 val label = topMuscles.joinToString(", ") { mv ->
-                    "${mv.group.name}: ${String.format(Locale.US, "%.0f", mv.effectiveSets)}"
+                    "${EnumDisplayLabels.recoveryMuscleGroup(mv.group, isUk)}: ${String.format(Locale.US, "%.0f", mv.effectiveSets)}"
                 }
                 add((if (isUk) "Топ м'язових груп (сети): " else "Top muscle groups (sets): ") + label)
             }
@@ -176,8 +176,7 @@ object ComprehensiveReportBuilder {
             } else {
                 add(
                     (if (isUk) "Останній бланк: " else "Latest report: ") +
-                        "${latestReport.report.reportDate}" +
-                        (latestReport.report.labName?.let { " ($it)" } ?: "")
+                        "${latestReport.report.reportDate}"
                 )
                 val markers = latestReport.markers.filter { it.deletedAt == null }
                 val flagged = markers.filter { m ->
@@ -186,7 +185,7 @@ object ComprehensiveReportBuilder {
                 val listToShow = (if (flagged.isNotEmpty()) flagged else markers).take(8)
                 listToShow.forEach { m ->
                     val z = LabReferenceCatalog.evaluateZone(m.value, m.labRefMin, m.labRefMax, m.athleteOptMin, m.athleteOptMax)
-                    add("${m.markerName} (${m.markerCode}): ${m.value} ${m.unit} [${z.name}]")
+                    add("${m.markerName} (${m.markerCode}): ${m.value} ${m.unit} [${EnumDisplayLabels.markerZone(z, isUk)}]")
                 }
             }
         }
@@ -201,7 +200,7 @@ object ComprehensiveReportBuilder {
             if (activeSupps.isNotEmpty()) {
                 val sNames = activeSupps.joinToString(", ") { sw ->
                     val n = if (isUk) sw.item.nameUk else sw.item.nameEn
-                    "$n (${sw.item.defaultDose} ${sw.item.unit.name})"
+                    "$n (${sw.item.defaultDose} ${EnumDisplayLabels.supplementUnit(sw.item.unit, isUk)})"
                 }
                 add((if (isUk) "Стек добавок: " else "Supplement stack: ") + sNames)
             }
@@ -218,7 +217,7 @@ object ComprehensiveReportBuilder {
                 add((if (isUk) "Активні медкейси: " else "Active medical cases: ") + openCases.joinToString(", ") { it.title })
             }
             if (painList.isNotEmpty()) {
-                val pStr = painList.take(4).joinToString(", ") { "${it.bodyZone.name} (${it.painLevel1To10}/10)" }
+                val pStr = painList.take(4).joinToString(", ") { "${EnumDisplayLabels.bodyZone(it.bodyZone, isUk)} (${it.painLevel1To10}/10)" }
                 add((if (isUk) "Активний біль (72 год): " else "Recent pain logs (72h): ") + pStr)
             }
             if (isEmpty()) {

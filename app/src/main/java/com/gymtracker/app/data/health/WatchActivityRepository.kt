@@ -171,9 +171,15 @@ class WatchActivityRepository @Inject constructor(
         }
 
         context.watchActivityStore.edit { prefs ->
-            prefs[Keys.DAILY_JSON] = json.encodeToString(daily)
-            prefs[Keys.SESSIONS_JSON] = json.encodeToString(filtered)
-            prefs[Keys.LAST_SYNC_SEC] = now.epochSecond
+            if (daily.isNotEmpty()) {
+                prefs[Keys.DAILY_JSON] = json.encodeToString(daily)
+            }
+            if (rawSessions.isNotEmpty() || filtered.isNotEmpty()) {
+                prefs[Keys.SESSIONS_JSON] = json.encodeToString(filtered)
+            }
+            if (daily.isNotEmpty() || rawSessions.isNotEmpty()) {
+                prefs[Keys.LAST_SYNC_SEC] = now.epochSecond
+            }
         }
     }
 }

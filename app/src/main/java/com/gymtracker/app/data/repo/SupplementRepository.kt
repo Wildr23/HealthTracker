@@ -1,6 +1,9 @@
 package com.gymtracker.app.data.repo
 
+import android.content.Context
 import androidx.room.withTransaction
+import com.gymtracker.app.work.CloudSyncWorker
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.gymtracker.app.data.db.GymTrackerDatabase
 import com.gymtracker.app.data.db.SupplementCategory
 import com.gymtracker.app.data.db.SupplementDao
@@ -25,6 +28,7 @@ import javax.inject.Singleton
 
 @Singleton
 class SupplementRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val database: GymTrackerDatabase,
     private val supplementDao: SupplementDao,
     private val workoutDao: WorkoutDao,
@@ -238,6 +242,7 @@ class SupplementRepository @Inject constructor(
             savedId
         }
         reminderScheduler.rescheduleAll()
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
         itemId
     }
 
@@ -251,6 +256,7 @@ class SupplementRepository @Inject constructor(
             supplementDao.softDeleteSchedulesForItem(itemId, now)
         }
         reminderScheduler.rescheduleAll()
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun restock(itemId: Long, addServings: Double) = withContext(Dispatchers.IO) {
@@ -259,6 +265,7 @@ class SupplementRepository @Inject constructor(
         val now = Instant.now()
         val current = (existing.servingsRemaining ?: 0.0).coerceAtLeast(0.0)
         supplementDao.updateItemServings(itemId, current + addServings, now)
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun logIntake(
@@ -463,6 +470,7 @@ class SupplementRepository @Inject constructor(
             }
         }
         prefsRepo.removeLogScheduleMappings(logIds)
+        CloudSyncWorker.enqueueDebouncedIncremental(context)
     }
 
     suspend fun syncPreWorkoutOnWorkoutStart(workoutId: Long, requestedByUser: Boolean): Boolean =

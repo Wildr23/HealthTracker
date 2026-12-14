@@ -30,6 +30,8 @@ import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.WorkoutRepository
 import com.gymtracker.app.data.scale.ScaleReadingsRepository
 import com.gymtracker.app.domain.EffectiveLoadCalculator
+import com.gymtracker.app.domain.DayClockFlow
+import com.gymtracker.app.domain.StackDayClock
 import com.gymtracker.app.domain.ExerciseGoalEngine
 import com.gymtracker.app.domain.MesocycleState
 import com.gymtracker.app.domain.OneRmEngine
@@ -39,10 +41,15 @@ import com.gymtracker.app.domain.holistic.HolisticHealthSnapshot
 import com.gymtracker.app.domain.holistic.HolisticHealthSnapshotBuilder
 import com.gymtracker.app.domain.holistic.StackOptimizationItem
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -68,6 +75,7 @@ data class InsightsUiState(
     val statusMessage: String? = null
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class InsightsViewModel @Inject constructor(
     workoutRepository: WorkoutRepository,
@@ -81,62 +89,85 @@ class InsightsViewModel @Inject constructor(
     medicalRecordsRepository: MedicalRecordsRepository,
     nutritionRepository: NutritionRepository,
     private val aiCoachRepository: AiCoachRepository,
-    private val prefsRepo: UserPreferencesRepository
+    private val prefsRepo: UserPreferencesRepository,
+    private val vitalsRepository: com.gymtracker.app.data.repo.VitalsRepository,
+    private val reportPdfExporter: com.gymtracker.app.data.export.ReportPdfExporter,
+    dayClockFlow: DayClockFlow
 ) : ViewModel() {
 
     private val periodDaysFlow = MutableStateFlow(7)
     private val generatingReportFlow = MutableStateFlow(false)
     private val statusMsgFlow = MutableStateFlow<String?>(null)
 
-    private val medicalBundleFlow = combine(
-        labsRepository.observeReportsWithMarkers(),
-        healthJournalRepository.observeEvents(),
-        medicalRecordsRepository.observePrescriptions(),
-        medicalRecordsRepository.observeCases(),
+    private val medicalBundleFlow = dayClockFlow.logicalToday.flatMapLatest { logicalToday ->
         combine(
-            medicalRecordsRepository.observeAllergies(),
-            exerciseDao.observeAll(),
-            nutritionRepository.observeFoodLogsRange(LocalDate.now().minusDays(90), LocalDate.now())
-        ) { allergies, exercises, foodLogs -> Triple(allergies, exercises, foodLogs) }
-    ) { labs, events, rxs, cases, (allergies, exercises, foodLogs) ->
-        MedicalCatalogBundle(labs, events, rxs, cases, allergies, exercises, foodLogs)
+            labsRepository.observeReportsWithMarkers(),
+            healthJournalRepository.observeEvents(),
+            medicalRecordsRepository.observePrescriptions(),
+            medicalRecordsRepository.observeCases(),
+            combine(
+                medicalRecordsRepository.observeAllergies(),
+                exerciseDao.observeAll(),
+                nutritionRepository.observeFoodLogsRange(logicalToday.minusDays(90), logicalToday)
+            ) { allergies, exercises, foodLogs -> Triple(allergies, exercises, foodLogs) }
+        ) { labs, events, rxs, cases, (allergies, exercises, foodLogs) ->
+            MedicalCatalogBundle(labs, events, rxs, cases, allergies, exercises, foodLogs)
+        }
     }
 
-    private val healthDataFlow = combine(
-        dailyVitalsDao.observeSince(LocalDate.now().minusDays(90)),
-        scaleReadingsRepository.readingsByDate,
-        bodyWeightDao.observeAll(),
-        supplementRepository.observeLogsSince(Instant.now().minusSeconds(90L * 86400L)),
+    private val healthDataFlow = dayClockFlow.logicalToday.flatMapLatest { logicalToday ->
+        val (suppSince, _) = StackDayClock.windowForLogicalDate(logicalToday.minusDays(90))
         combine(
-            supplementRepository.observeAllActiveStack(),
-            healthJournalRepository.observeActivePainLogs(72),
-            medicalBundleFlow
-        ) { stack, pain, med -> Triple(stack, pain, med) }
-    ) { vitals, scaleMap, bodyWeights, suppLogs, (stack, pain, med) ->
-        HealthBundle(vitals, scaleMap, bodyWeights, suppLogs, stack, pain, med)
+            dailyVitalsDao.observeSince(logicalToday.minusDays(90)),
+            scaleReadingsRepository.readingsByDate,
+            bodyWeightDao.observeAll(),
+            supplementRepository.observeLogsSince(suppSince),
+            combine(
+                supplementRepository.observeAllActiveStack(),
+                healthJournalRepository.observeActivePainLogs(72),
+                medicalBundleFlow
+            ) { stack, pain, med -> Triple(stack, pain, med) }
+        ) { vitals, scaleMap, bodyWeights, suppLogs, (stack, pain, med) ->
+            HealthBundle(vitals, scaleMap, bodyWeights, suppLogs, stack, pain, med)
+        }
     }
 
-    private val controlsFlow = combine(
-        periodDaysFlow,
-        generatingReportFlow,
-        statusMsgFlow
-    ) { pDays, genRep, msg ->
-        ControlsBundle(pDays, genRep, msg)
-    }
-
-    val uiState: StateFlow<InsightsUiState> = combine(
+    private val domainStateFlow = combine(
         workoutRepository.observeCompletedWorkouts(),
         aiCoachRepository.observeReports(),
         prefsRepo.preferences,
         healthDataFlow,
-        controlsFlow
-    ) { completed, reports, prefs, hd, ctrl ->
+        periodDaysFlow
+    ) { completed, reports, prefs, hd, periodDays ->
         val zone = ZoneId.systemDefault()
         val now = Instant.now()
 
-        val bwKg = hd.scaleMap.entries.maxByOrNull { it.key }?.value?.weightKg
-            ?: hd.bodyWeights.firstOrNull { !it.flaggedOutlier }?.kg
-            ?: prefs.defaultBodyWeightKg
+        val bwKg = com.gymtracker.app.domain.CanonicalBodyWeightResolver.resolveLatestKg(
+            bodyWeights = hd.bodyWeights,
+            scaleReadingsByDate = hd.scaleMap,
+            fallbackKg = prefs.defaultBodyWeightKg
+        )
+        val todayDate = LocalDate.now(zone)
+        val appWorkoutWindowsToday = completed
+            .filter {
+                !it.workout.excludedFromStats &&
+                    !it.workout.isInProgress &&
+                    it.workout.deletedAt == null &&
+                    it.workout.startedAt.atZone(zone).toLocalDate() == todayDate
+            }
+            .map { it.workout.startedAt to (it.workout.endedAt ?: it.workout.startedAt.plusSeconds(45 * 60L)) }
+        val todayHrSamples = vitalsRepository.todayHrSamples.value.map {
+            com.gymtracker.app.domain.LiveDaytimeHrSample(it.time, it.bpm)
+        }
+        val dailyHrMap = vitalsRepository.dailyHrByDate.value.mapValues { it.value.avgBpm }
+        val liveHr = if (todayHrSamples.isNotEmpty() || dailyHrMap.isNotEmpty()) {
+            com.gymtracker.app.domain.LiveDaytimeHrContext(
+                todaySamples = todayHrSamples,
+                historicalDailyAvgBpms = dailyHrMap.filterKeys { it != todayDate }.values.toList(),
+                workoutWindowsToday = vitalsRepository.todayHcWorkoutWindows.value + appWorkoutWindowsToday,
+                now = now
+            )
+        } else null
 
         val holistic = HolisticHealthSnapshotBuilder.build(
             completedWorkouts = completed,
@@ -164,9 +195,10 @@ class InsightsViewModel @Inject constructor(
             targetKcal = prefs.targetKcal,
             targetProteinG = prefs.targetProteinG,
             targetWeeklyWeightDeltaKg = prefs.targetWeeklyWeightDeltaKg,
-            periodDays = ctrl.periodDays,
+            periodDays = periodDays,
             now = now,
-            zoneId = zone
+            zoneId = zone,
+            liveHr = liveHr
         )
 
         val snapshot = TrainingInsightsEngine.analyzeFromHolistic(
@@ -189,7 +221,11 @@ class InsightsViewModel @Inject constructor(
             val sessionBw = EffectiveLoadCalculator.resolveBodyWeightForDate(wDate, hd.bodyWeights, bwKg)
             for (we in wf.exercises) {
                 if (we.exercise.type == ExerciseType.CARDIO) continue
-                val workSets = we.sets.filter { it.setType != SetType.WARMUP && (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS }
+                val workSets = we.sets.filter {
+                    com.gymtracker.app.domain.WorkoutSetFilter.isCompletedForStats(wf.workout, it) &&
+                        it.setType != SetType.WARMUP &&
+                        (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS
+                }
                 if (workSets.isEmpty()) continue
                 val best = workSets.mapNotNull {
                     val effW = EffectiveLoadCalculator.effectiveWeightKg(we.exercise.type, it.weightKg, sessionBw)
@@ -211,7 +247,7 @@ class InsightsViewModel @Inject constructor(
         )
 
         InsightsUiState(
-            selectedPeriodDays = ctrl.periodDays,
+            selectedPeriodDays = periodDays,
             snapshot = snapshot,
             holisticSnapshot = holistic,
             stackOptimizations = snapshot.stackOptimizations,
@@ -223,9 +259,18 @@ class InsightsViewModel @Inject constructor(
             bestE1rmByExerciseId = bestE1rmByExId,
             maxWeightByExerciseId = maxWeightByExId,
             hasGeminiKey = !prefs.geminiApiKey.isNullOrBlank(),
-            geminiModel = prefs.geminiModel,
-            isGeneratingReport = ctrl.genReport,
-            statusMessage = ctrl.statusMsg
+            geminiModel = prefs.geminiModel
+        )
+    }.flowOn(Dispatchers.Default)
+
+    val uiState: StateFlow<InsightsUiState> = combine(
+        domainStateFlow,
+        generatingReportFlow,
+        statusMsgFlow
+    ) { domain, genRep, msg ->
+        domain.copy(
+            isGeneratingReport = genRep,
+            statusMessage = msg
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InsightsUiState())
 
@@ -233,14 +278,30 @@ class InsightsViewModel @Inject constructor(
         periodDaysFlow.value = days
     }
 
+    private var reportJob: Job? = null
+
     fun generatePeriodicReport(periodType: ReportPeriodType, isUk: Boolean) {
         if (generatingReportFlow.value) return
-        viewModelScope.launch {
+        reportJob?.cancel()
+        reportJob = viewModelScope.launch {
             generatingReportFlow.value = true
-            aiCoachRepository.generatePeriodicReport(periodType, isUk)
-                .onFailure { err -> statusMsgFlow.value = err.message ?: "Report failed" }
-            generatingReportFlow.value = false
+            try {
+                aiCoachRepository.generatePeriodicReport(periodType, isUk)
+                    .onFailure { err ->
+                        if (err !is kotlinx.coroutines.CancellationException) {
+                            statusMsgFlow.value = err.message ?: "Report failed"
+                        }
+                    }
+            } finally {
+                generatingReportFlow.value = false
+            }
         }
+    }
+
+    fun cancelReportGeneration() {
+        reportJob?.cancel()
+        reportJob = null
+        generatingReportFlow.value = false
     }
 
     fun deleteReport(reportId: Long) {
@@ -270,6 +331,26 @@ class InsightsViewModel @Inject constructor(
 
     fun clearStatusMessage() {
         statusMsgFlow.value = null
+    }
+
+    fun exportReport(days: Int, isPdf: Boolean, isUk: Boolean, chooserTitle: String, shareErrorMsg: String) {
+        viewModelScope.launch {
+            runCatching {
+                val file = if (isPdf) {
+                    reportPdfExporter.exportPdfFile(days, isUk)
+                } else {
+                    reportPdfExporter.exportMarkdownFile(days, isUk)
+                }
+                val mime = if (isPdf) "application/pdf" else "text/markdown"
+                val shared = reportPdfExporter.shareExportedFile(file, mime, chooserTitle)
+                if (!shared) error(shareErrorMsg)
+                file.name
+            }.onSuccess { fileName ->
+                statusMsgFlow.value = if (isUk) "Експортовано: $fileName" else "Exported: $fileName"
+            }.onFailure { err ->
+                statusMsgFlow.value = err.message?.takeIf { it.isNotBlank() } ?: shareErrorMsg
+            }
+        }
     }
 
     private data class MedicalCatalogBundle(

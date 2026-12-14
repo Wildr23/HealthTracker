@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -126,13 +127,10 @@ class ActiveWorkoutViewModel @Inject constructor(
         val techSheet: TechSheetBundle
     )
 
-    val uiState: StateFlow<ActiveWorkoutUiState> = combine(
+    private val domainStateFlow = combine(
         workoutRepository.observeWorkout(workoutId),
         exerciseDao.observeAll(),
         prefsRepo.preferences,
-        combine(elapsedSec, restRemainingSec, livePrHits, plateBreakdown, repMaxRows) { e, r, p, pb, rm ->
-            ExtraActiveState(e, r, p, pb, rm)
-        },
         combine(
             historicalE1rmByExId,
             customRestByExId,
@@ -142,7 +140,7 @@ class ActiveWorkoutViewModel @Inject constructor(
         ) { e1, restMap, jw, bws, (plan, load, tech) ->
             MapsBundle(e1, restMap, jw, bws, plan, load, tech)
         }
-    ) { wf, allEx, prefs, extra, maps ->
+    ) { wf, allEx, prefs, maps ->
         val userBw = EffectiveLoadCalculator.resolveBodyWeightForDate(
             date = java.time.LocalDate.now(),
             bodyWeights = maps.bodyWeights,
@@ -154,7 +152,11 @@ class ActiveWorkoutViewModel @Inject constructor(
         wf?.exercises?.forEach { we ->
             if (we.exercise.type != ExerciseType.CARDIO) {
                 val liveBest = we.sets
-                    .filter { it.setType != SetType.WARMUP && (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS }
+                    .filter {
+                        com.gymtracker.app.domain.WorkoutSetFilter.isCompletedForStats(wf.workout, it) &&
+                            it.setType != SetType.WARMUP &&
+                            (it.reps ?: 0) in 1..OneRmEngine.MAX_REPS
+                    }
                     .mapNotNull {
                         val effW = EffectiveLoadCalculator.effectiveWeightKg(we.exercise.type, it.weightKg, userBw)
                         if (effW <= 0.0) null else OneRmEngine.calculate(effW, it.reps!!, prefs.preferredFormula, it.rpe)?.e1rmKg
@@ -199,13 +201,8 @@ class ActiveWorkoutViewModel @Inject constructor(
             exerciseBestE1rmMap = mergedE1rm,
             exerciseGoalProgressMap = goalProgressMap,
             exerciseRestSecMap = maps.restMap,
-            elapsedSec = extra.elapsed,
-            restRemainingSec = extra.rest,
             keepScreenAwake = prefs.keepScreenAwake,
             defaultRestSec = prefs.defaultRestSec,
-            livePrHits = extra.prHits,
-            plateBreakdown = extra.plates,
-            repMaxRows = extra.repMax,
             painWarningsByExerciseId = painWarnMap,
             activeIllnessTitle = maps.journalWarnings.second,
             aiPlan = maps.aiPlan,
@@ -215,6 +212,29 @@ class ActiveWorkoutViewModel @Inject constructor(
             techniqueGuide = maps.techSheet.guide,
             isLoadingTechnique = maps.techSheet.isLoading,
             techniqueError = maps.techSheet.error
+        )
+    }.flowOn(Dispatchers.Default)
+
+    private val fastTickFlow = combine(
+        elapsedSec,
+        restRemainingSec,
+        livePrHits,
+        plateBreakdown,
+        repMaxRows
+    ) { e, r, p, pb, rm ->
+        ExtraActiveState(e, r, p, pb, rm)
+    }
+
+    val uiState: StateFlow<ActiveWorkoutUiState> = combine(
+        domainStateFlow,
+        fastTickFlow
+    ) { domain, extra ->
+        domain.copy(
+            elapsedSec = extra.elapsed,
+            restRemainingSec = extra.rest,
+            livePrHits = extra.prHits,
+            plateBreakdown = extra.plates,
+            repMaxRows = extra.repMax
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ActiveWorkoutUiState())
 

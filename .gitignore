@@ -1,6 +1,7 @@
 # Personal data, local notes & screenshots (NEVER commit)
 dikiyr_*.csv
 *.csv
+*.pdf
 Screenshots/
 ANALYSIS.md
 BUILD_SPEC.md
@@ -15,6 +16,7 @@ app/build/
 */build/
 *.apk
 *.aab
+*.log
 .idea/
 .idea/workspace.xml
 *.iml
@@ -27,8 +29,12 @@ captures/
 Thumbs.db
 
 # Keystores & secrets
+.env
+.env.*
 *.jks
 *.keystore
+*.pem
+*.p12
 secrets.properties
 
 # Local private medical archive / sample PDFs (never commit)

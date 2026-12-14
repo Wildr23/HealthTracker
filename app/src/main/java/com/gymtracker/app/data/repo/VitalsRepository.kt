@@ -20,11 +20,14 @@ import com.gymtracker.app.domain.sleep.SleepStagesSource
 import com.gymtracker.app.widget.WidgetRefresher
 import com.gymtracker.app.work.CloudSyncWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -96,8 +99,12 @@ class VitalsRepository @Inject constructor(
     private val _todayHcWorkoutWindows = MutableStateFlow<List<Pair<Instant, Instant>>>(emptyList())
     val todayHcWorkoutWindows: StateFlow<List<Pair<Instant, Instant>>> = _todayHcWorkoutWindows.asStateFlow()
 
+    private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     init {
-        loadCache()
+        cacheScope.launch {
+            loadCache()
+        }
     }
 
     private fun loadCache() {

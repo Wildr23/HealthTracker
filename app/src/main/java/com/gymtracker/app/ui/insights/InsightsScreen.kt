@@ -62,11 +62,11 @@ fun InsightsScreen(
     val semantic = LocalAppSemanticColors.current
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var selectedReportTypeName by rememberSaveable { mutableStateOf(ReportPeriodType.WEEKLY.name) }
-    val selectedReportType = runCatching { ReportPeriodType.valueOf(selectedReportTypeName) }
-        .getOrDefault(ReportPeriodType.WEEKLY)
-
     var showGoalSheet by rememberSaveable { mutableStateOf(false) }
+    val selectedReportType = if (state.selectedPeriodDays <= 7) ReportPeriodType.WEEKLY else ReportPeriodType.MONTHLY
+    var showReportHistory by rememberSaveable { mutableStateOf(false) }
+    val chooserTitle = stringResource(R.string.insights_reports_title)
+    val shareErrMsg = stringResource(R.string.settings_export_share_error)
     var editingGoalExerciseId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(state.statusMessage) {
@@ -103,62 +103,27 @@ fun InsightsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Period Switch (7D | 30D) + AI Status Chip
+            // Unified Period Switch (7D / Weekly | 30D / Monthly) — no duplicate Settings chip
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            7 to R.string.insights_period_7d,
-                            30 to R.string.insights_period_30d
-                        ).forEach { (days, labelRes) ->
-                            FilterChip(
-                                selected = state.selectedPeriodDays == days,
-                                onClick = { viewModel.setPeriodDays(days) },
-                                label = { Text(stringResource(labelRes), maxLines = 1) }
-                            )
-                        }
-                    }
-                    val aiColor = if (state.hasGeminiKey) semantic.statusGood else MaterialTheme.colorScheme.primary
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = aiColor.copy(alpha = 0.14f),
-                        onClick = onOpenSettings,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (state.hasGeminiKey) Icons.Default.AutoAwesome else Icons.Default.Settings,
-                                contentDescription = stringResource(
-                                    if (state.hasGeminiKey) R.string.insights_ai_ready_chip
-                                    else R.string.insights_ai_setup_chip
-                                ),
-                                tint = aiColor,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = stringResource(
-                                    if (state.hasGeminiKey) R.string.insights_ai_ready_chip
-                                    else R.string.insights_ai_setup_chip
-                                ),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = aiColor,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                        }
+                    listOf(
+                        7 to R.string.insights_period_7d,
+                        30 to R.string.insights_period_30d
+                    ).forEach { (days, labelRes) ->
+                        FilterChip(
+                            selected = state.selectedPeriodDays == days,
+                            onClick = { viewModel.setPeriodDays(days) },
+                            label = { Text(stringResource(labelRes), maxLines = 1) }
+                        )
                     }
                 }
             }
 
-            // 1. Top 3 Plain-Language Pillar Status Cards (5-second scan)
+            // 1. Top 4 Plain-Language Pillar Status Cards (5-second scan)
             state.holisticSnapshot?.let { holistic ->
                 item {
                     InsightsPillarStatusSection(
@@ -166,7 +131,8 @@ fun InsightsScreen(
                         isUk = isUk,
                         onOpenGymGoals = onOpenGymGoals,
                         onOpenSleepDetail = onOpenSleepDetail,
-                        onOpenLabs = onOpenLabs
+                        onOpenLabs = onOpenLabs,
+                        onOpenFood = onOpenFood
                     )
                 }
             }
@@ -194,19 +160,26 @@ fun InsightsScreen(
                                 StackOptimizationActionType.ADJUST_DOSE,
                                 StackOptimizationActionType.OPEN_STACK -> onOpenStack(null)
                                 StackOptimizationActionType.OPEN_LABS -> onOpenLabs()
+                                StackOptimizationActionType.OPEN_FOOD -> onOpenFood()
                             }
                         }
                     )
                 }
             }
 
-            // 4. Structured Weekly / Monthly Report Controls + v2 Cards
+            // 4. Structured Periodic Report Controls (synced with top 7D/30D period + Export PDF/MD)
             item {
                 StructuredPeriodicReportControlsCard(
                     selectedType = selectedReportType,
                     isGenerating = state.isGeneratingReport,
-                    onSelectType = { selectedReportTypeName = it.name },
-                    onGenerate = { viewModel.generatePeriodicReport(selectedReportType, isUk) }
+                    onGenerate = { viewModel.generatePeriodicReport(selectedReportType, isUk) },
+                    onCancel = { viewModel.cancelReportGeneration() },
+                    onExportPdf = {
+                        viewModel.exportReport(state.selectedPeriodDays, isPdf = true, isUk = isUk, chooserTitle = chooserTitle, shareErrorMsg = shareErrMsg)
+                    },
+                    onExportMd = {
+                        viewModel.exportReport(state.selectedPeriodDays, isPdf = false, isUk = isUk, chooserTitle = chooserTitle, shareErrorMsg = shareErrMsg)
+                    }
                 )
             }
 
@@ -222,7 +195,8 @@ fun InsightsScreen(
                     }
                 }
             } else {
-                itemsIndexed(filteredReports, key = { _, r -> r.id }) { idx, report ->
+                val visibleReports = if (showReportHistory) filteredReports else filteredReports.take(1)
+                itemsIndexed(visibleReports, key = { _, r -> r.id }) { idx, report ->
                     PeriodicReportV2Card(
                         report = report,
                         isUk = isUk,
@@ -230,6 +204,25 @@ fun InsightsScreen(
                         onDelete = { viewModel.deleteReport(report.id) },
                         onActionRoute = routeHandler
                     )
+                }
+                if (filteredReports.size > 1) {
+                    item(key = "insights_report_history_toggle") {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { showReportHistory = !showReportHistory },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = if (showReportHistory) {
+                                    stringResource(R.string.insights_hide_report_history)
+                                } else {
+                                    stringResource(R.string.insights_view_report_history, filteredReports.size - 1)
+                                }
+                            )
+                        }
+                    }
                 }
             }
 

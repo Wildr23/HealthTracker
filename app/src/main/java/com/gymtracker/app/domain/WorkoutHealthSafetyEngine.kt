@@ -166,8 +166,8 @@ object WorkoutHealthSafetyEngine {
                 capLoad(0.85)
                 requireRir(2)
             }
-            detailsUk += "Активний біль (${worst.painLevel1To10}/10, ${zoneLabelUk(worst.bodyZone)}) — зменш вагу або заміни вправу."
-            detailsEn += "Active pain (${worst.painLevel1To10}/10, ${worst.bodyZone.name}) — reduce load or swap exercise."
+            detailsUk += "Активний біль (${worst.painLevel1To10}/10, ${EnumDisplayLabels.bodyZone(worst.bodyZone, isUk = true)}) — зменш вагу або заміни вправу."
+            detailsEn += "Active pain (${worst.painLevel1To10}/10, ${EnumDisplayLabels.bodyZone(worst.bodyZone, isUk = false)}) — reduce load or swap exercise."
         }
 
         // Recurrent pain (>=2 logs in 90d in a zone affecting this exercise)
@@ -182,11 +182,36 @@ object WorkoutHealthSafetyEngine {
             escalate(SafetyLevel.CAUTION)
             capLoad(0.92)
             requireRir(2)
-            detailsUk += "Повторюваний дискомфорт за 90д (${zoneLabelUk(topZone)}) — додай підвідний сет, без відмови."
-            detailsEn += "Recurrent 90d discomfort (${topZone.name}) — add extra warm-up set, avoid failure."
+            detailsUk += "Повторюваний дискомфорт за 90д (${EnumDisplayLabels.bodyZone(topZone, isUk = true)}) — додай підвідний сет, без відмови."
+            detailsEn += "Recurrent 90d discomfort (${EnumDisplayLabels.bodyZone(topZone, isUk = false)}) — add extra warm-up set, avoid failure."
         }
 
-        // 3. Health events: active/recent INJURY (90d) & ILLNESS (+ 7-day return bridge)
+        // 3. Unified illness/injury status across health_events + medical_cases
+        val unifiedStatus = UnifiedHealthStatusProvider.evaluate(
+            healthEvents = ctx.healthEvents,
+            medicalCases = ctx.medicalCases,
+            today = ctx.today
+        )
+        if (unifiedStatus.hasActiveIllness) {
+            flags += HealthFlagKind.ACTIVE_ILLNESS
+            anonTags += "ACTIVE_ILLNESS"
+            escalate(SafetyLevel.AVOID)
+            capLoad(0.75)
+            requireRir(3)
+            val titleHint = unifiedStatus.activeIllnessTitles.firstOrNull()?.let { " ($it)" } ?: ""
+            detailsUk += "Активна хвороба$titleHint — легкий тонус або відпочинок."
+            detailsEn += "Active illness$titleHint — light recovery movement or rest."
+        } else if (unifiedStatus.recentResolvedIllnessDaysAgo != null) {
+            val daysSinceEnd = unifiedStatus.recentResolvedIllnessDaysAgo
+            flags += HealthFlagKind.POST_ILLNESS_BRIDGE
+            anonTags += "POST_ILLNESS_BRIDGE_${daysSinceEnd}D"
+            escalate(SafetyLevel.CAUTION)
+            capLoad(0.85)
+            requireRir(2)
+            detailsUk += "Період відновлення після хвороби ($daysSinceEnd дн. тому) — помірне навантаження."
+            detailsEn += "Post-illness return bridge ($daysSinceEnd d ago) — moderate load & volume."
+        }
+
         val validEvents = ctx.healthEvents.filter { it.deletedAt == null }
         for (ev in validEvents) {
             when (ev.type) {
@@ -213,25 +238,7 @@ object WorkoutHealthSafetyEngine {
                     }
                 }
                 HealthEventType.ILLNESS -> {
-                    val isActive = ev.endDate == null || !ev.endDate.isBefore(ctx.today)
-                    val daysSinceEnd = ev.endDate?.let { ChronoUnit.DAYS.between(it, ctx.today) } ?: 0L
-                    if (isActive) {
-                        flags += HealthFlagKind.ACTIVE_ILLNESS
-                        anonTags += "ACTIVE_ILLNESS"
-                        escalate(SafetyLevel.AVOID)
-                        capLoad(0.75)
-                        requireRir(3)
-                        detailsUk += "Активна хвороба — легкий тонус або відпочинок."
-                        detailsEn += "Active illness — light recovery movement or rest."
-                    } else if (daysSinceEnd in 1..7) {
-                        flags += HealthFlagKind.POST_ILLNESS_BRIDGE
-                        anonTags += "POST_ILLNESS_BRIDGE_${daysSinceEnd}D"
-                        escalate(SafetyLevel.CAUTION)
-                        capLoad(0.85)
-                        requireRir(2)
-                        detailsUk += "Повернення після хвороби ($daysSinceEnd дн.) — щадний режим -15%."
-                        detailsEn += "Post-illness bridge ($daysSinceEnd d) — ease back at -15% load."
-                    }
+                    // Handled uniformly via UnifiedHealthStatusProvider above
                 }
                 HealthEventType.MEDICATION_COURSE -> Unit
             }

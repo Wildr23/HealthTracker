@@ -244,10 +244,12 @@ class SupplementLabGapEngineTest {
         val crAdjust = underItems.firstOrNull { it.targetTag == IngredientTag.CREATINE }
         assertEquals(StackOptimizationType.DOSE_ADJUST, crAdjust?.type)
         assertTrue((crAdjust?.suggestedDose ?: 0.0) in 8.5..10.0)
-        // LBM dropped by 1.3 kg and no protein in stack -> LBM-scaled protein candidate
-        val protCand = underItems.firstOrNull { it.targetTag == IngredientTag.PROTEIN }
-        assertEquals(StackOptimizationType.NEW_CANDIDATE, protCand?.type)
-        assertTrue(protCand!!.reasonEn.contains("84.0 kg LBM"))
+        // LBM dropped by 1.3 kg and no nutrition logged -> Nutrition-first protein tracking card routing to OPEN_FOOD
+        val protGap = underItems.firstOrNull { it.id == "gap_nutrition_protein_untracked" }
+        assertTrue("Expected Nutrition-first untracked protein card", protGap != null)
+        assertEquals(StackOptimizationType.ADHERENCE_GAP, protGap!!.type)
+        assertEquals(StackOptimizationActionType.OPEN_FOOD, protGap.actionType)
+        assertTrue(protGap.reasonEn.contains("84.0 kg LBM"))
 
         // Now taking 9.5 g/day every day (100% adherence) -> optimal Creatine must be SUPPRESSED!
         val optimalLogs = (0..6).map { d ->

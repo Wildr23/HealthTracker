@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.gymtracker.app.R
+import com.gymtracker.app.data.db.BodyZone
 import com.gymtracker.app.data.db.ExerciseEntity
 import com.gymtracker.app.data.db.ExerciseType
 import com.gymtracker.app.data.db.Muscle
@@ -286,10 +289,28 @@ fun BodyMapCanvas(
     showBack: Boolean = true,
     mode: BodyMapMode = BodyMapMode.FOCUS,
     injuredMuscles: Set<Muscle> = emptySet(),
+    onZoneClick: ((BodyZone) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = rememberBodyMapPalette()
-    Canvas(modifier = modifier) {
+    val tapModifier = if (onZoneClick != null) {
+        modifier.pointerInput(showBack, onZoneClick) {
+            detectTapGestures { offset ->
+                val virtualW = if (showBack) 215f else 100f
+                val virtualH = 190f
+                val scale = minOf(size.width / virtualW, size.height / virtualH)
+                if (scale <= 0f) return@detectTapGestures
+                val xOffset = (size.width - virtualW * scale) / 2f
+                val yOffset = (size.height - virtualH * scale) / 2f
+                val vx = (offset.x - xOffset) / scale
+                val vy = (offset.y - yOffset) / scale
+                resolveBodyZoneAtVirtualPoint(vx, vy, showBack)?.let(onZoneClick)
+            }
+        }
+    } else {
+        modifier
+    }
+    Canvas(modifier = tapModifier) {
         val virtualW = if (showBack) 215f else 100f
         val virtualH = 190f
         val scale = minOf(size.width / virtualW, size.height / virtualH)
@@ -303,6 +324,56 @@ fun BodyMapCanvas(
         if (showBack) {
             drawBackSilhouette(xOffset + 115f * scale, yOffset, scale, palette.silhouetteFill, ::colorFor)
         }
+    }
+}
+
+internal fun resolveBodyZoneAtVirtualPoint(vx: Float, vy: Float, showBack: Boolean): BodyZone? {
+    if (vy < 14f || vy > 186f) return null
+    return if (vx in 0f..105f) {
+        when {
+            vy < 34f && vx in 36f..64f -> BodyZone.NECK
+            vy < 54f -> when {
+                vx < 32f -> BodyZone.RIGHT_SHOULDER
+                vx > 68f -> BodyZone.LEFT_SHOULDER
+                else -> BodyZone.CHEST
+            }
+            vy < 78f -> when {
+                vx < 28f -> BodyZone.RIGHT_ELBOW
+                vx > 72f -> BodyZone.LEFT_ELBOW
+                else -> BodyZone.ABS
+            }
+            vy < 102f -> when {
+                vx < 26f -> BodyZone.RIGHT_WRIST
+                vx > 74f -> BodyZone.LEFT_WRIST
+                vx < 50f -> BodyZone.RIGHT_HIP
+                else -> BodyZone.LEFT_HIP
+            }
+            else -> if (vx < 50f) BodyZone.RIGHT_KNEE else BodyZone.LEFT_KNEE
+        }
+    } else if (showBack && vx in 110f..215f) {
+        val bx = vx - 115f
+        when {
+            vy < 34f && bx in 36f..64f -> BodyZone.NECK
+            vy < 58f -> when {
+                bx < 32f -> BodyZone.LEFT_SHOULDER
+                bx > 68f -> BodyZone.RIGHT_SHOULDER
+                else -> BodyZone.UPPER_BACK
+            }
+            vy < 82f -> when {
+                bx < 28f -> BodyZone.LEFT_ELBOW
+                bx > 72f -> BodyZone.RIGHT_ELBOW
+                else -> BodyZone.LOWER_BACK
+            }
+            vy < 104f -> when {
+                bx < 26f -> BodyZone.LEFT_WRIST
+                bx > 74f -> BodyZone.RIGHT_WRIST
+                bx < 50f -> BodyZone.LEFT_HIP
+                else -> BodyZone.RIGHT_HIP
+            }
+            else -> if (bx < 50f) BodyZone.LEFT_KNEE else BodyZone.RIGHT_KNEE
+        }
+    } else {
+        null
     }
 }
 

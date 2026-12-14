@@ -450,7 +450,7 @@ object TrainingInsightsEngine {
             )
         } else if (nut.loggedDaysCount > 0) {
             val pairedMealSleep = nut.dailyTotalKcalByDate.keys.count { d ->
-                val sr = vitalsByDate[d.plusDays(1)] ?: vitalsByDate[d]
+                val sr = vitalsByDate[d.plusDays(1)]
                 sr?.sleepHrNadirPct != null || sr?.sleepHrMinNight != null
             }
             val needed = (MIN_PAIRED_SAMPLES_FOR_HABIT_LINK - pairedMealSleep).coerceAtLeast(1)
@@ -727,7 +727,7 @@ object TrainingInsightsEngine {
         }
         val earlyMealDates = nut.dailyTotalKcalByDate.keys - nut.lateMealIncidents.map { it.date }.toSet()
         val earlyMealNightsWithVitals = earlyMealDates.count { d ->
-            val sr = vitalsByDate[d.plusDays(1)] ?: vitalsByDate[d]
+            val sr = vitalsByDate[d.plusDays(1)]
             sr?.sleepHrNadirPct != null || sr?.sleepHrMinNight != null
         }
         if (lateMealNightsWithVitals >= 2 && earlyMealNightsWithVitals >= 2 &&

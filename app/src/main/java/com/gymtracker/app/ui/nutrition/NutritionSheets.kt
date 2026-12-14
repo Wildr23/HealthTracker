@@ -2,6 +2,7 @@ package com.gymtracker.app.ui.nutrition
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -25,7 +26,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.platform.LocalConfiguration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import com.gymtracker.app.domain.StackDayClock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -60,7 +70,9 @@ import com.gymtracker.app.data.db.FoodLogEntity
 import com.gymtracker.app.data.db.MealType
 import com.gymtracker.app.data.db.SavedFoodEntity
 import com.gymtracker.app.data.prefs.NutritionGoalMode
+import com.gymtracker.app.domain.FoodCatalogCategory
 import com.gymtracker.app.ui.common.labelRes
+import com.gymtracker.app.ui.common.GuardedModalBottomSheet
 import com.gymtracker.app.ui.theme.CoralEnergy
 import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.EmeraldRest
@@ -81,15 +93,14 @@ fun NutritionPreviewSheet(
     onConfirmSave: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var upsertToCatalog by remember { mutableStateOf(true) }
     val validCount = drafts.count { it.name.isNotBlank() && it.grams > 0.0 }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
+    GuardedModalBottomSheet(
+        isDirty = drafts.isNotEmpty(),
+        onDismiss = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface
-    ) {
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -219,13 +230,15 @@ private fun PreviewDraftEditorCard(
     onUpdate: (NutritionDraftItem) -> Unit,
     onRemove: () -> Unit
 ) {
-    var nameStr by remember(draft.key) { mutableStateOf(draft.name) }
+    val isUk = LocalConfiguration.current.locales[0]?.language == "uk"
+    var nameStr by remember(draft.key) { mutableStateOf(draft.localizedName(isUk)) }
     var gramsStr by remember(draft.key) { mutableStateOf(formatNumInput(draft.grams)) }
     var kcalStr by remember(draft.key) { mutableStateOf(formatNumInput(draft.kcal)) }
     var proteinStr by remember(draft.key) { mutableStateOf(formatNumInput(draft.proteinG)) }
     var fatStr by remember(draft.key) { mutableStateOf(formatNumInput(draft.fatG)) }
     var carbsStr by remember(draft.key) { mutableStateOf(formatNumInput(draft.carbsG)) }
     var fiberStr by remember(draft.key) { mutableStateOf(formatNumInput(draft.fiberG)) }
+    var caffeineStr by remember(draft.key) { mutableStateOf(draft.caffeineMg.toString()) }
 
     ObsidianCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -282,6 +295,7 @@ private fun PreviewDraftEditorCard(
                             fatStr = formatNumInput(scaled.fatG)
                             carbsStr = formatNumInput(scaled.carbsG)
                             fiberStr = formatNumInput(scaled.fiberG)
+                            caffeineStr = scaled.caffeineMg.toString()
                             onUpdate(scaled)
                         }
                     },
@@ -294,10 +308,23 @@ private fun PreviewDraftEditorCard(
                     value = kcalStr,
                     onValueChange = { raw ->
                         kcalStr = raw
-                        parseDoubleOrNull(raw)?.let { onUpdate(draft.copy(kcal = it.coerceAtLeast(0.0))) }
+                        parseDoubleOrNull(raw)?.let { onUpdate(draft.copy(kcal = it.coerceAtLeast(0.0)).reanchored()) }
                     },
                     label = { Text(stringResource(R.string.nutrition_field_kcal)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = caffeineStr,
+                    onValueChange = { raw ->
+                        caffeineStr = raw
+                        parseDoubleOrNull(raw)?.let {
+                            onUpdate(draft.copy(caffeineMg = it.roundToInt().coerceAtLeast(0)).reanchored())
+                        }
+                    },
+                    label = { Text(stringResource(R.string.nutrition_field_caffeine_mg)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
@@ -308,7 +335,7 @@ private fun PreviewDraftEditorCard(
                     value = proteinStr,
                     onValueChange = { raw ->
                         proteinStr = raw
-                        parseDoubleOrNull(raw)?.let { onUpdate(draft.copy(proteinG = it.coerceAtLeast(0.0))) }
+                        parseDoubleOrNull(raw)?.let { onUpdate(draft.copy(proteinG = it.coerceAtLeast(0.0)).reanchored()) }
                     },
                     label = { Text(stringResource(R.string.nutrition_field_protein)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -319,7 +346,7 @@ private fun PreviewDraftEditorCard(
                     value = fatStr,
                     onValueChange = { raw ->
                         fatStr = raw
-                        parseDoubleOrNull(raw)?.let { onUpdate(draft.copy(fatG = it.coerceAtLeast(0.0))) }
+                        parseDoubleOrNull(raw)?.let { onUpdate(draft.copy(fatG = it.coerceAtLeast(0.0)).reanchored()) }
                     },
                     label = { Text(stringResource(R.string.nutrition_field_fat)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -330,7 +357,7 @@ private fun PreviewDraftEditorCard(
                     value = carbsStr,
                     onValueChange = { raw ->
                         carbsStr = raw
-                        parseDoubleOrNull(raw)?.let { onUpdate(draft.copy(carbsG = it.coerceAtLeast(0.0))) }
+                        parseDoubleOrNull(raw)?.let { onUpdate(draft.copy(carbsG = it.coerceAtLeast(0.0)).reanchored()) }
                     },
                     label = { Text(stringResource(R.string.nutrition_field_carbs)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -341,7 +368,7 @@ private fun PreviewDraftEditorCard(
                     value = fiberStr,
                     onValueChange = { raw ->
                         fiberStr = raw
-                        parseDoubleOrNull(raw)?.let { onUpdate(draft.copy(fiberG = it.coerceAtLeast(0.0))) }
+                        parseDoubleOrNull(raw)?.let { onUpdate(draft.copy(fiberG = it.coerceAtLeast(0.0)).reanchored()) }
                     },
                     label = { Text(stringResource(R.string.nutrition_field_fiber)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -360,18 +387,26 @@ fun MyFoodsCatalogSheet(
     selectedMealType: MealType,
     onSelectMealType: (MealType) -> Unit,
     onLogSavedFood: (Long, Double, MealType) -> Unit,
+    onUpdateSavedFood: (SavedFoodEntity) -> Unit = {},
     onDeleteSavedFood: (Long) -> Unit,
     onOpenManualAdd: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isUk = LocalConfiguration.current.locales[0]?.language == "uk"
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf(FoodCatalogCategory.ALL) }
     var expandedFoodId by remember { mutableStateOf<Long?>(null) }
+    var editingSavedFood by remember { mutableStateOf<SavedFoodEntity?>(null) }
 
-    val filtered = remember(savedFoods, query) {
+    val filtered = remember(savedFoods, query, selectedCategory) {
         val q = query.trim().lowercase()
-        if (q.isBlank()) savedFoods
-        else savedFoods.filter { it.name.lowercase().contains(q) }
+        savedFoods.filter { food ->
+            val matchesCategory = selectedCategory == FoodCatalogCategory.ALL ||
+                FoodCatalogCategory.classify(food) == selectedCategory
+            val matchesQuery = q.isBlank() || food.matchesQuery(q)
+            matchesCategory && matchesQuery
+        }
     }
 
     ModalBottomSheet(
@@ -418,6 +453,27 @@ fun MyFoodsCatalogSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FoodCatalogCategory.entries.forEach { category ->
+                    FilterChip(
+                        selected = selectedCategory == category,
+                        onClick = { selectedCategory = category },
+                        label = {
+                            Text(
+                                text = stringResource(category.labelRes()),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        }
+                    )
+                }
+            }
 
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -479,20 +535,30 @@ fun MyFoodsCatalogSheet(
                                 ) {
                                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                         Text(
-                                            text = food.name,
+                                            text = food.localizedName(isUk),
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        food.secondaryName(isUk)?.let { alt ->
+                                            Text(
+                                                text = alt,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        val per100Text = stringResource(
+                                            R.string.nutrition_catalog_per_100g,
+                                            food.kcalPer100g.roundToInt(),
+                                            formatMacro(food.proteinPer100g),
+                                            formatMacro(food.fatPer100g),
+                                            formatMacro(food.carbsPer100g)
+                                        )
                                         Text(
-                                            text = stringResource(
-                                                R.string.nutrition_catalog_per_100g,
-                                                food.kcalPer100g.roundToInt(),
-                                                formatMacro(food.proteinPer100g),
-                                                formatMacro(food.fatPer100g),
-                                                formatMacro(food.carbsPer100g)
-                                            ),
+                                            text = if (food.caffeineMg > 0) "$per100Text • ☕ ${food.caffeineMg} mg" else per100Text,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -562,6 +628,13 @@ fun MyFoodsCatalogSheet(
                                             ) {
                                                 Text(stringResource(R.string.action_save))
                                             }
+                                            IconButton(onClick = { editingSavedFood = food }) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Edit,
+                                                    contentDescription = stringResource(R.string.nutrition_edit_saved_food_cd),
+                                                    tint = ElectricBlue
+                                                )
+                                            }
                                             IconButton(onClick = { onDeleteSavedFood(food.id) }) {
                                                 Icon(
                                                     imageVector = Icons.Default.Delete,
@@ -570,15 +643,16 @@ fun MyFoodsCatalogSheet(
                                                 )
                                             }
                                         }
+                                        val scaledText = stringResource(
+                                            R.string.nutrition_catalog_scaled_preview,
+                                            scaled.kcal.roundToInt(),
+                                            formatMacro(scaled.proteinG),
+                                            formatMacro(scaled.fatG),
+                                            formatMacro(scaled.carbsG),
+                                            formatMacro(scaled.fiberG)
+                                        )
                                         Text(
-                                            text = stringResource(
-                                                R.string.nutrition_catalog_scaled_preview,
-                                                scaled.kcal.roundToInt(),
-                                                formatMacro(scaled.proteinG),
-                                                formatMacro(scaled.fatG),
-                                                formatMacro(scaled.carbsG),
-                                                formatMacro(scaled.fiberG)
-                                            ),
+                                            text = if (scaled.caffeineMg > 0) "$scaledText • ☕ ${scaled.caffeineMg} mg" else scaledText,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = EmeraldRest
                                         )
@@ -591,6 +665,156 @@ fun MyFoodsCatalogSheet(
             }
         }
     }
+
+    editingSavedFood?.let { target ->
+        SavedFoodEditorDialog(
+            food = target,
+            onDismiss = { editingSavedFood = null },
+            onSave = { updated ->
+                onUpdateSavedFood(updated)
+                editingSavedFood = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun SavedFoodEditorDialog(
+    food: SavedFoodEntity,
+    onDismiss: () -> Unit,
+    onSave: (SavedFoodEntity) -> Unit
+) {
+    var nameUk by remember(food.id) { mutableStateOf(food.nameUk.ifBlank { food.name }) }
+    var nameEn by remember(food.id) { mutableStateOf(food.nameEn.ifBlank { food.name }) }
+    var defaultGramsStr by remember(food.id) { mutableStateOf(formatNumInput(food.defaultGrams)) }
+    var kcalStr by remember(food.id) { mutableStateOf(formatNumInput(food.kcalPer100g)) }
+    var proteinStr by remember(food.id) { mutableStateOf(formatNumInput(food.proteinPer100g)) }
+    var fatStr by remember(food.id) { mutableStateOf(formatNumInput(food.fatPer100g)) }
+    var carbsStr by remember(food.id) { mutableStateOf(formatNumInput(food.carbsPer100g)) }
+    var fiberStr by remember(food.id) { mutableStateOf(formatNumInput(food.fiberPer100g)) }
+    var caffeineStr by remember(food.id) { mutableStateOf(food.caffeineMg.toString()) }
+
+    val canSave = (nameUk.isNotBlank() || nameEn.isNotBlank()) && (parseDoubleOrNull(defaultGramsStr) ?: 0.0) > 0.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.nutrition_edit_saved_food_title)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = nameUk,
+                    onValueChange = { nameUk = it },
+                    label = { Text(stringResource(R.string.nutrition_field_name_uk)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = nameEn,
+                    onValueChange = { nameEn = it },
+                    label = { Text(stringResource(R.string.nutrition_field_name_en)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = defaultGramsStr,
+                        onValueChange = { defaultGramsStr = it },
+                        label = { Text(stringResource(R.string.nutrition_field_grams)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = kcalStr,
+                        onValueChange = { kcalStr = it },
+                        label = { Text("${stringResource(R.string.nutrition_field_kcal)} /100g") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = proteinStr,
+                        onValueChange = { proteinStr = it },
+                        label = { Text("${stringResource(R.string.nutrition_field_protein)} /100g") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = fatStr,
+                        onValueChange = { fatStr = it },
+                        label = { Text("${stringResource(R.string.nutrition_field_fat)} /100g") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = carbsStr,
+                        onValueChange = { carbsStr = it },
+                        label = { Text("${stringResource(R.string.nutrition_field_carbs)} /100g") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = fiberStr,
+                        onValueChange = { fiberStr = it },
+                        label = { Text("${stringResource(R.string.nutrition_field_fiber)} /100g") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = caffeineStr,
+                    onValueChange = { caffeineStr = it },
+                    label = { Text("${stringResource(R.string.nutrition_field_caffeine_mg)} /100g") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = canSave,
+                onClick = {
+                    val uk = nameUk.trim().ifBlank { nameEn.trim() }
+                    val en = nameEn.trim().ifBlank { uk }
+                    onSave(
+                        food.copy(
+                            name = uk,
+                            nameUk = uk,
+                            nameEn = en,
+                            defaultGrams = (parseDoubleOrNull(defaultGramsStr) ?: 100.0).coerceAtLeast(1.0),
+                            kcalPer100g = (parseDoubleOrNull(kcalStr) ?: 0.0).coerceAtLeast(0.0),
+                            proteinPer100g = (parseDoubleOrNull(proteinStr) ?: 0.0).coerceAtLeast(0.0),
+                            fatPer100g = (parseDoubleOrNull(fatStr) ?: 0.0).coerceAtLeast(0.0),
+                            carbsPer100g = (parseDoubleOrNull(carbsStr) ?: 0.0).coerceAtLeast(0.0),
+                            fiberPer100g = (parseDoubleOrNull(fiberStr) ?: 0.0).coerceAtLeast(0.0),
+                            caffeineMg = (parseDoubleOrNull(caffeineStr)?.roundToInt() ?: 0).coerceAtLeast(0)
+                        )
+                    )
+                }
+            ) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -598,6 +822,7 @@ fun MyFoodsCatalogSheet(
 fun FoodLogEditorDialog(
     initial: FoodLogEntity?,
     defaultMealType: MealType,
+    defaultDate: LocalDate = StackDayClock.logicalToday(),
     onDismiss: () -> Unit,
     onSaveNew: (
         name: String,
@@ -607,12 +832,20 @@ fun FoodLogEditorDialog(
         fatG: Double,
         carbsG: Double,
         fiberG: Double,
+        caffeineMg: Int,
         mealType: MealType,
-        upsertToCatalog: Boolean
+        upsertToCatalog: Boolean,
+        logicalDate: LocalDate,
+        loggedAt: Instant
     ) -> Unit,
     onSaveEdit: (FoodLogEntity) -> Unit
 ) {
-    var nameStr by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    val isUk = LocalConfiguration.current.locales[0]?.language == "uk"
+    val zoneId = remember { ZoneId.systemDefault() }
+    val initialLdt = remember(initial?.id) {
+        (initial?.loggedAt ?: Instant.now()).atZone(zoneId).toLocalDateTime()
+    }
+    var nameStr by remember(initial?.id) { mutableStateOf(initial?.localizedName(isUk).orEmpty()) }
     var mealType by remember(initial?.id) { mutableStateOf(initial?.mealType ?: defaultMealType) }
     var gramsStr by remember(initial?.id) { mutableStateOf(formatNumInput(initial?.grams ?: 100.0)) }
     var kcalStr by remember(initial?.id) { mutableStateOf(if (initial != null) formatNumInput(initial.kcal) else "") }
@@ -620,7 +853,32 @@ fun FoodLogEditorDialog(
     var fatStr by remember(initial?.id) { mutableStateOf(if (initial != null) formatNumInput(initial.fatG) else "") }
     var carbsStr by remember(initial?.id) { mutableStateOf(if (initial != null) formatNumInput(initial.carbsG) else "") }
     var fiberStr by remember(initial?.id) { mutableStateOf(if (initial != null) formatNumInput(initial.fiberG) else "0") }
+    var caffeineStr by remember(initial?.id) { mutableStateOf(if (initial != null) initial.caffeineMg.toString() else "0") }
+    var selectedDate by remember(initial?.id) { mutableStateOf(initial?.logicalDate ?: defaultDate) }
+    var timeStr by remember(initial?.id) {
+        mutableStateOf(initialLdt.toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm")))
+    }
     var upsertToCatalog by remember(initial?.id) { mutableStateOf(true) }
+
+    // Immutable anchor for proportional auto-rescaling when grams is edited (re-anchored when macros are manually edited)
+    var baseGrams by remember(initial?.id) { mutableStateOf((initial?.grams ?: 100.0).coerceAtLeast(1.0)) }
+    var baseKcal by remember(initial?.id) { mutableStateOf(initial?.kcal) }
+    var baseProtein by remember(initial?.id) { mutableStateOf(initial?.proteinG) }
+    var baseFat by remember(initial?.id) { mutableStateOf(initial?.fatG) }
+    var baseCarbs by remember(initial?.id) { mutableStateOf(initial?.carbsG) }
+    var baseFiber by remember(initial?.id) { mutableStateOf(initial?.fiberG) }
+    var baseCaffeine by remember(initial?.id) { mutableStateOf(initial?.caffeineMg) }
+
+    fun reanchorFromCurrentFields() {
+        val g = (parseDoubleOrNull(gramsStr) ?: 100.0).coerceAtLeast(1.0)
+        baseGrams = g
+        baseKcal = parseDoubleOrNull(kcalStr)
+        baseProtein = parseDoubleOrNull(proteinStr)
+        baseFat = parseDoubleOrNull(fatStr)
+        baseCarbs = parseDoubleOrNull(carbsStr)
+        baseFiber = parseDoubleOrNull(fiberStr)
+        baseCaffeine = parseDoubleOrNull(caffeineStr)?.roundToInt()
+    }
 
     val canSave = nameStr.isNotBlank() && (parseDoubleOrNull(gramsStr) ?: 0.0) > 0.0
 
@@ -660,10 +918,52 @@ fun FoodLogEditorDialog(
                         )
                     }
                 }
+                // Date & time row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AssistChip(
+                        onClick = { selectedDate = selectedDate.minusDays(1) },
+                        label = { Text("-1d", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    Text(
+                        text = selectedDate.toString(),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    AssistChip(
+                        onClick = { selectedDate = selectedDate.plusDays(1) },
+                        label = { Text("+1d", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    OutlinedTextField(
+                        value = timeStr,
+                        onValueChange = { timeStr = it },
+                        label = { Text(stringResource(R.string.nutrition_field_time)) },
+                        singleLine = true,
+                        modifier = Modifier.width(96.dp)
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = gramsStr,
-                        onValueChange = { gramsStr = it },
+                        onValueChange = { raw ->
+                            gramsStr = raw
+                            val newG = parseDoubleOrNull(raw)
+                            if (newG != null && newG > 0.0 && baseGrams > 0.0 &&
+                                (baseKcal != null || baseProtein != null || baseCaffeine != null)
+                            ) {
+                                val ratio = newG / baseGrams
+                                baseKcal?.let { kcalStr = formatNumInput(((it * ratio) * 10.0).roundToInt() / 10.0) }
+                                baseProtein?.let { proteinStr = formatNumInput(((it * ratio) * 10.0).roundToInt() / 10.0) }
+                                baseFat?.let { fatStr = formatNumInput(((it * ratio) * 10.0).roundToInt() / 10.0) }
+                                baseCarbs?.let { carbsStr = formatNumInput(((it * ratio) * 10.0).roundToInt() / 10.0) }
+                                baseFiber?.let { fiberStr = formatNumInput(((it * ratio) * 10.0).roundToInt() / 10.0) }
+                                baseCaffeine?.let { caffeineStr = (it * ratio).roundToInt().coerceAtLeast(0).toString() }
+                            }
+                        },
                         label = { Text(stringResource(R.string.nutrition_field_grams)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -671,7 +971,10 @@ fun FoodLogEditorDialog(
                     )
                     OutlinedTextField(
                         value = kcalStr,
-                        onValueChange = { kcalStr = it },
+                        onValueChange = {
+                            kcalStr = it
+                            reanchorFromCurrentFields()
+                        },
                         label = { Text(stringResource(R.string.nutrition_field_kcal)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -681,7 +984,10 @@ fun FoodLogEditorDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = proteinStr,
-                        onValueChange = { proteinStr = it },
+                        onValueChange = {
+                            proteinStr = it
+                            reanchorFromCurrentFields()
+                        },
                         label = { Text(stringResource(R.string.nutrition_field_protein)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -689,7 +995,10 @@ fun FoodLogEditorDialog(
                     )
                     OutlinedTextField(
                         value = fatStr,
-                        onValueChange = { fatStr = it },
+                        onValueChange = {
+                            fatStr = it
+                            reanchorFromCurrentFields()
+                        },
                         label = { Text(stringResource(R.string.nutrition_field_fat)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -699,7 +1008,10 @@ fun FoodLogEditorDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = carbsStr,
-                        onValueChange = { carbsStr = it },
+                        onValueChange = {
+                            carbsStr = it
+                            reanchorFromCurrentFields()
+                        },
                         label = { Text(stringResource(R.string.nutrition_field_carbs)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -707,13 +1019,27 @@ fun FoodLogEditorDialog(
                     )
                     OutlinedTextField(
                         value = fiberStr,
-                        onValueChange = { fiberStr = it },
+                        onValueChange = {
+                            fiberStr = it
+                            reanchorFromCurrentFields()
+                        },
                         label = { Text(stringResource(R.string.nutrition_field_fiber)) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                 }
+                OutlinedTextField(
+                    value = caffeineStr,
+                    onValueChange = {
+                        caffeineStr = it
+                        reanchorFromCurrentFields()
+                    },
+                    label = { Text(stringResource(R.string.nutrition_field_caffeine_mg)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 if (initial == null) {
                     Row(
                         modifier = Modifier
@@ -739,20 +1065,43 @@ fun FoodLogEditorDialog(
                     val f = (parseDoubleOrNull(fatStr) ?: 0.0).coerceAtLeast(0.0)
                     val c = (parseDoubleOrNull(carbsStr) ?: 0.0).coerceAtLeast(0.0)
                     val fib = (parseDoubleOrNull(fiberStr) ?: 0.0).coerceAtLeast(0.0)
+                    val caf = (parseDoubleOrNull(caffeineStr)?.roundToInt() ?: 0).coerceAtLeast(0)
                     val kcal = (parseDoubleOrNull(kcalStr) ?: (p * 4.0 + c * 4.0 + f * 9.0)).coerceAtLeast(0.0)
+                    val parsedTime = runCatching { LocalTime.parse(timeStr.trim()) }
+                        .getOrElse { initialLdt.toLocalTime() }
+                    val resolvedInstant = LocalDateTime.of(selectedDate, parsedTime).atZone(zoneId).toInstant()
                     if (initial == null) {
-                        onSaveNew(nameStr.trim(), grams, kcal, p, f, c, fib, mealType, upsertToCatalog)
+                        onSaveNew(
+                            nameStr.trim(),
+                            grams,
+                            kcal,
+                            p,
+                            f,
+                            c,
+                            fib,
+                            caf,
+                            mealType,
+                            upsertToCatalog,
+                            selectedDate,
+                            resolvedInstant
+                        )
                     } else {
+                        val trimmedName = nameStr.trim()
                         onSaveEdit(
                             initial.copy(
-                                name = nameStr.trim(),
+                                name = trimmedName,
+                                nameUk = if (isUk) trimmedName else initial.nameUk.ifBlank { trimmedName },
+                                nameEn = if (!isUk) trimmedName else initial.nameEn.ifBlank { trimmedName },
+                                logicalDate = selectedDate,
+                                loggedAt = resolvedInstant,
                                 mealType = mealType,
                                 grams = grams,
                                 kcal = kcal,
                                 proteinG = p,
                                 fatG = f,
                                 carbsG = c,
-                                fiberG = fib
+                                fiberG = fib,
+                                caffeineMg = caf
                             )
                         )
                     }
@@ -944,4 +1293,12 @@ internal fun formatMacro(v: Double): String = formatNumInput(v)
 internal fun formatSignedDecimal(v: Double): String {
     val sign = if (v > 0.0) "+" else ""
     return "$sign${String.format(Locale.US, "%.2f", v)}"
+}
+
+private fun FoodCatalogCategory.labelRes(): Int = when (this) {
+    FoodCatalogCategory.ALL -> R.string.nutrition_catalog_cat_all
+    FoodCatalogCategory.PROTEIN -> R.string.nutrition_catalog_cat_protein
+    FoodCatalogCategory.DAIRY -> R.string.nutrition_catalog_cat_dairy
+    FoodCatalogCategory.CARBS_SNACKS -> R.string.nutrition_catalog_cat_carbs_snacks
+    FoodCatalogCategory.EATING_OUT -> R.string.nutrition_catalog_cat_eating_out
 }
