@@ -288,6 +288,7 @@ class SupplementRepository @Inject constructor(
         if (scheduleId != null && logId > 0L) {
             prefsRepo.recordLogScheduleMapping(logId, scheduleId)
         }
+        runCatching { reminderScheduler.reconcileActiveReminders() }
         reminderScheduler.notifyStackChanged()
         logId
     }
@@ -316,6 +317,7 @@ class SupplementRepository @Inject constructor(
         if (mappings.isNotEmpty()) {
             prefsRepo.recordLogScheduleMappings(mappings)
         }
+        runCatching { reminderScheduler.reconcileActiveReminders() }
         reminderScheduler.notifyStackChanged()
         created.map { it.first }
     }

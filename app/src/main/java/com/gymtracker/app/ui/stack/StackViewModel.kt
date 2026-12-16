@@ -25,6 +25,7 @@ import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.data.repo.VitalsRepository
 import com.gymtracker.app.data.repo.WebSearchAdviceResult
 import com.gymtracker.app.data.scale.ScaleReadingsRepository
+import com.gymtracker.app.domain.ActiveReminderStatus
 import com.gymtracker.app.domain.CaffeineAnalysis
 import com.gymtracker.app.domain.CaffeineDose
 import com.gymtracker.app.domain.CaffeineHalfLifeEngine
@@ -40,6 +41,7 @@ import com.gymtracker.app.domain.StackInteraction
 import com.gymtracker.app.domain.StackRecommendationCard
 import com.gymtracker.app.domain.StackRecommendationEngine
 import com.gymtracker.app.domain.StackRecommendationInput
+import com.gymtracker.app.domain.StackReminderPolicy
 import com.gymtracker.app.domain.StackTimeSlot
 import com.gymtracker.app.domain.SupplementInteractionEngine
 import com.gymtracker.app.domain.SupplementRecommendation
@@ -106,6 +108,17 @@ data class StackLogEntryUi(
     val item: SupplementItemEntity?
 )
 
+data class ActiveStackReminderUi(
+    val minuteOfDay: Int,
+    val status: ActiveReminderStatus,
+    val nagCount: Int,
+    val nextTriggerEpochMs: Long,
+    val itemIds: List<Long>,
+    val scheduleIds: List<Long>,
+    val itemNamesUk: List<String>,
+    val itemNamesEn: List<String>
+)
+
 data class StackUiState(
     val slotGroups: List<StackSlotGroupUi> = emptyList(),
     val optionalWorkoutDayDoses: List<StackDoseItemUi> = emptyList(),
@@ -128,6 +141,11 @@ data class StackUiState(
     val adherence14dPercent: Int = 0,
     val bedtimeMinutesOfDay: Int = 0,
     val remindersEnabled: Boolean = true,
+    val nagRemindersEnabled: Boolean = StackReminderPolicy.DEFAULT_NAG_ENABLED,
+    val nagIntervalMinutes: Int = StackReminderPolicy.DEFAULT_NAG_INTERVAL_MIN,
+    val nagMaxMinutes: Int = StackReminderPolicy.DEFAULT_NAG_MAX_MIN,
+    val snoozeMinutes: Int = StackReminderPolicy.DEFAULT_SNOOZE_MIN,
+    val activeReminderSessions: List<ActiveStackReminderUi> = emptyList(),
     val nextReminder: NextReminderInfo? = null,
     val isStackEmpty: Boolean = true,
     val hasGeminiKey: Boolean = false,
@@ -481,6 +499,30 @@ class StackViewModel @Inject constructor(
             )
         )
 
+        val logicalTodayIso = logicalToday.toString()
+        val activeSessionsUi = if (!prefs.stackRemindersEnabled) {
+            emptyList()
+        } else {
+            StackReminderPolicy.pruneStaleSessions(prefs.activeStackReminders, logicalTodayIso)
+                .values
+                .sortedBy { it.minuteOfDay }
+                .mapNotNull { session ->
+                    val namesUk = session.itemIds.mapNotNull { id -> itemsById[id]?.item?.nameUk }.distinct()
+                    val namesEn = session.itemIds.mapNotNull { id -> itemsById[id]?.item?.nameEn }.distinct()
+                    if (namesUk.isEmpty() && namesEn.isEmpty()) null
+                    else ActiveStackReminderUi(
+                        minuteOfDay = session.minuteOfDay,
+                        status = session.status,
+                        nagCount = session.nagCount,
+                        nextTriggerEpochMs = session.nextTriggerEpochMs,
+                        itemIds = session.itemIds,
+                        scheduleIds = session.scheduleIds,
+                        itemNamesUk = namesUk,
+                        itemNamesEn = namesEn
+                    )
+                }
+        }
+
         StackUiState(
             slotGroups = slotGroups,
             optionalWorkoutDayDoses = optionalWorkoutDoses,
@@ -503,6 +545,11 @@ class StackViewModel @Inject constructor(
             adherence14dPercent = adherence,
             bedtimeMinutesOfDay = prefs.bedtimeMinutesOfDay,
             remindersEnabled = prefs.stackRemindersEnabled,
+            nagRemindersEnabled = prefs.stackReminderNagEnabled,
+            nagIntervalMinutes = prefs.stackReminderNagIntervalMin,
+            nagMaxMinutes = prefs.stackReminderNagMaxMin,
+            snoozeMinutes = prefs.stackReminderSnoozeMin,
+            activeReminderSessions = activeSessionsUi,
             nextReminder = nextRem,
             isStackEmpty = visibleStack.isEmpty(),
             hasGeminiKey = !prefs.geminiApiKey.isNullOrBlank(),
@@ -719,6 +766,64 @@ class StackViewModel @Inject constructor(
         viewModelScope.launch {
             prefsRepo.setStackRemindersEnabled(enabled)
             reminderScheduler.rescheduleAll()
+            refreshNow()
+        }
+    }
+
+    fun setNagRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setStackReminderNagEnabled(enabled)
+            reminderScheduler.reconcileActiveReminders()
+            refreshNow()
+        }
+    }
+
+    fun setNagIntervalMinutes(minutes: Int) {
+        viewModelScope.launch {
+            prefsRepo.setStackReminderNagIntervalMin(minutes)
+            refreshNow()
+        }
+    }
+
+    fun setNagMaxMinutes(minutes: Int) {
+        viewModelScope.launch {
+            prefsRepo.setStackReminderNagMaxMin(minutes)
+            refreshNow()
+        }
+    }
+
+    fun setSnoozeMinutes(minutes: Int) {
+        viewModelScope.launch {
+            prefsRepo.setStackReminderSnoozeMin(minutes)
+            refreshNow()
+        }
+    }
+
+    fun takeActiveReminderSession(session: ActiveStackReminderUi) {
+        viewModelScope.launch {
+            val targets = session.itemIds.indices.map { idx ->
+                val itemId = session.itemIds[idx]
+                val schedId = session.scheduleIds.getOrNull(idx)?.takeIf { it > 0L }
+                itemId to schedId
+            }
+            if (targets.isNotEmpty()) {
+                supplementRepository.logBatch(targets)
+            }
+            reminderScheduler.cancelActiveSession(session.minuteOfDay)
+            refreshNow()
+        }
+    }
+
+    fun snoozeActiveReminderSession(minuteOfDay: Int) {
+        viewModelScope.launch {
+            reminderScheduler.snoozeActiveSession(minuteOfDay)
+            refreshNow()
+        }
+    }
+
+    fun dismissActiveReminderSession(minuteOfDay: Int) {
+        viewModelScope.launch {
+            reminderScheduler.cancelActiveSession(minuteOfDay)
             refreshNow()
         }
     }

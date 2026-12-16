@@ -162,6 +162,8 @@ import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.ObsidianCard
+import com.gymtracker.app.domain.ActiveReminderStatus
+import com.gymtracker.app.domain.StackReminderPolicy
 import com.gymtracker.app.work.NextReminderInfo
 import java.time.Instant
 import java.time.LocalDate
@@ -687,7 +689,10 @@ fun StackScreen(
                         onEditCaffeineLog = { caffeineDialogTarget = it },
                         onRestockClick = { restockTarget = it },
                         onOpenBedtimePicker = { showBedtimeDialog = true },
-                        onApplyCreatineSplit = { viewModel.applyCreatineSplitRecommendation() }
+                        onApplyCreatineSplit = { viewModel.applyCreatineSplitRecommendation() },
+                        onTakeActiveSession = { viewModel.takeActiveReminderSession(it) },
+                        onSnoozeActiveSession = { viewModel.snoozeActiveReminderSession(it) },
+                        onDismissActiveSession = { viewModel.dismissActiveReminderSession(it) }
                     )
                 } else {
                     StackInventoryTab(
@@ -700,6 +705,10 @@ fun StackScreen(
                             }
                             viewModel.setRemindersEnabled(enabled)
                         },
+                        onToggleNagReminders = { viewModel.setNagRemindersEnabled(it) },
+                        onSelectNagInterval = { viewModel.setNagIntervalMinutes(it) },
+                        onSelectNagMaxMinutes = { viewModel.setNagMaxMinutes(it) },
+                        onSelectSnoozeMinutes = { viewModel.setSnoozeMinutes(it) },
                         onTestPush = {
                             if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -1223,7 +1232,10 @@ private fun StackTodayTab(
     onEditCaffeineLog: (StackLogEntryUi) -> Unit,
     onRestockClick: (StackShelfItemUi) -> Unit,
     onOpenBedtimePicker: () -> Unit,
-    onApplyCreatineSplit: () -> Unit
+    onApplyCreatineSplit: () -> Unit,
+    onTakeActiveSession: (ActiveStackReminderUi) -> Unit,
+    onSnoozeActiveSession: (Int) -> Unit,
+    onDismissActiveSession: (Int) -> Unit
 ) {
     val expandedOverrides = remember { mutableStateMapOf<StackTimeSlot, Boolean>() }
 
@@ -1449,6 +1461,100 @@ private fun StackTodayTab(
                             shape = RoundedCornerShape(14.dp)
                         ) {
                             Text(stringResource(R.string.stack_perm_grant_btn), maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2.5 Active Nagging / Snoozed Reminder Banner (today only)
+        if (selectedDayOffset == 0 && state.activeReminderSessions.isNotEmpty()) {
+            items(state.activeReminderSessions, key = { "active_rem_${it.minuteOfDay}" }) { session ->
+                val isNagging = session.status == ActiveReminderStatus.NAGGING
+                val slotTime = LocalTime.of(
+                    (session.minuteOfDay / 60).coerceIn(0, 23),
+                    (session.minuteOfDay % 60).coerceIn(0, 59)
+                ).format(DateTimeFormatter.ofPattern("HH:mm"))
+                val nextPingStr = Instant.ofEpochMilli(session.nextTriggerEpochMs)
+                    .atZone(ZoneId.systemDefault())
+                    .toLocalTime()
+                    .format(DateTimeFormatter.ofPattern("HH:mm"))
+                val namesStr = (if (isUk) session.itemNamesUk else session.itemNamesEn).joinToString(", ")
+
+                ObsidianCard(
+                    highlightedBorder = if (isNagging) CoralEnergy else ElectricBlue,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                tint = if (isNagging) CoralEnergy else ElectricBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (isNagging) {
+                                    stringResource(R.string.stack_active_banner_nagging, slotTime)
+                                } else {
+                                    stringResource(R.string.stack_active_banner_snoozed, slotTime)
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (isNagging) {
+                                    stringResource(R.string.stack_active_banner_next_ping, nextPingStr, session.nagCount + 1)
+                                } else {
+                                    stringResource(R.string.stack_active_banner_snoozed_until, nextPingStr)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (namesStr.isNotBlank()) {
+                            Text(
+                                text = namesStr,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { onTakeActiveSession(session) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.stack_notif_action_take), maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { onSnoozeActiveSession(session.minuteOfDay) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(
+                                    stringResource(R.string.stack_notif_action_snooze_min, state.snoozeMinutes),
+                                    maxLines = 1
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onDismissActiveSession(session.minuteOfDay) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(stringResource(R.string.stack_active_banner_stop), maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -2123,11 +2229,16 @@ private fun StackDoseRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StackInventoryTab(
     state: StackUiState,
     isUk: Boolean,
     onToggleReminders: (Boolean) -> Unit,
+    onToggleNagReminders: (Boolean) -> Unit,
+    onSelectNagInterval: (Int) -> Unit,
+    onSelectNagMaxMinutes: (Int) -> Unit,
+    onSelectSnoozeMinutes: (Int) -> Unit,
     onTestPush: () -> Unit,
     onEditItem: (StackShelfItemUi) -> Unit,
     onRestockItem: (StackShelfItemUi) -> Unit
@@ -2177,6 +2288,102 @@ private fun StackInventoryTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = if (state.nextReminder != null) ElectricBlue else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    if (state.remindersEnabled) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = stringResource(R.string.stack_nag_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = stringResource(R.string.stack_nag_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = state.nagRemindersEnabled,
+                                onCheckedChange = onToggleNagReminders
+                            )
+                        }
+
+                        AnimatedVisibility(visible = state.nagRemindersEnabled) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.stack_nag_interval_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        StackReminderPolicy.ALLOWED_NAG_INTERVALS.forEach { min ->
+                                            FilterChip(
+                                                selected = state.nagIntervalMinutes == min,
+                                                onClick = { onSelectNagInterval(min) },
+                                                label = { Text(stringResource(R.string.stack_min_short, min)) }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.stack_nag_max_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        StackReminderPolicy.ALLOWED_NAG_MAX_MINUTES.forEach { maxMin ->
+                                            val label = if (maxMin >= 60 && maxMin % 60 == 0) {
+                                                stringResource(R.string.stack_hour_short, maxMin / 60)
+                                            } else {
+                                                stringResource(R.string.stack_min_short, maxMin)
+                                            }
+                                            FilterChip(
+                                                selected = state.nagMaxMinutes == maxMin,
+                                                onClick = { onSelectNagMaxMinutes(maxMin) },
+                                                label = { Text(label) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = stringResource(R.string.stack_snooze_duration_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                StackReminderPolicy.ALLOWED_SNOOZE_MINUTES.forEach { snoozeMin ->
+                                    FilterChip(
+                                        selected = state.snoozeMinutes == snoozeMin,
+                                        onClick = { onSelectSnoozeMinutes(snoozeMin) },
+                                        label = { Text(stringResource(R.string.stack_min_short, snoozeMin)) }
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     OutlinedButton(
                         onClick = onTestPush,

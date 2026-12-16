@@ -12,6 +12,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.gymtracker.app.BuildConfig
 import com.gymtracker.app.data.db.OneRmFormula
+import com.gymtracker.app.domain.ActiveStackReminderSession
+import com.gymtracker.app.domain.StackReminderPolicy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -106,6 +108,11 @@ data class UserPreferences(
     val caffeineHalfLifeHours: Double = 5.0,
     val caffeineSleepThresholdMg: Int = 50,
     val stackRemindersEnabled: Boolean = true,
+    val stackReminderNagEnabled: Boolean = StackReminderPolicy.DEFAULT_NAG_ENABLED,
+    val stackReminderNagIntervalMin: Int = StackReminderPolicy.DEFAULT_NAG_INTERVAL_MIN,
+    val stackReminderNagMaxMin: Int = StackReminderPolicy.DEFAULT_NAG_MAX_MIN,
+    val stackReminderSnoozeMin: Int = StackReminderPolicy.DEFAULT_SNOOZE_MIN,
+    val activeStackReminders: Map<Int, ActiveStackReminderSession> = emptyMap(),
     val supabaseUrl: String = BuildConfig.SUPABASE_URL,
     val supabasePublishableKey: String = BuildConfig.SUPABASE_PUBLISHABLE_KEY,
     val supabaseUserEmail: String? = null,
@@ -192,6 +199,11 @@ class UserPreferencesRepository @Inject constructor(
         val CAFFEINE_HALF_LIFE_H = doublePreferencesKey("caffeine_half_life_hours")
         val CAFFEINE_SLEEP_THRESH_MG = intPreferencesKey("caffeine_sleep_threshold_mg")
         val STACK_REMINDERS_ENABLED = booleanPreferencesKey("stack_reminders_enabled")
+        val STACK_REMINDER_NAG_ENABLED = booleanPreferencesKey("stack_reminder_nag_enabled")
+        val STACK_REMINDER_NAG_INTERVAL_MIN = intPreferencesKey("stack_reminder_nag_interval_min")
+        val STACK_REMINDER_NAG_MAX_MIN = intPreferencesKey("stack_reminder_nag_max_min")
+        val STACK_REMINDER_SNOOZE_MIN = intPreferencesKey("stack_reminder_snooze_min")
+        val ACTIVE_STACK_REMINDERS_JSON = stringPreferencesKey("active_stack_reminders_json")
         val SUPABASE_URL = stringPreferencesKey("supabase_url")
         val SUPABASE_KEY = stringPreferencesKey("supabase_publishable_key")
         val SUPABASE_EMAIL = stringPreferencesKey("supabase_user_email")
@@ -262,6 +274,10 @@ class UserPreferencesRepository @Inject constructor(
             runCatching { Json.decodeFromString<Map<String, Long>>(raw) }.getOrNull()
         }?.mapNotNull { (k, v) -> k.toLongOrNull()?.let { it to v } }?.toMap() ?: emptyMap()
 
+        val activeStackReminders = prefs[Keys.ACTIVE_STACK_REMINDERS_JSON]?.let { raw ->
+            runCatching { lenientJson.decodeFromString<Map<String, ActiveStackReminderSession>>(raw) }.getOrNull()
+        }?.mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v } }?.toMap() ?: emptyMap()
+
         val todayIso = java.time.LocalDate.now().toString()
         val storedUsageDate = prefs[Keys.AI_USAGE_DATE_ISO]
         val usageCountsMap = if (storedUsageDate == todayIso) {
@@ -303,6 +319,14 @@ class UserPreferencesRepository @Inject constructor(
             caffeineHalfLifeHours = prefs[Keys.CAFFEINE_HALF_LIFE_H] ?: 5.0,
             caffeineSleepThresholdMg = prefs[Keys.CAFFEINE_SLEEP_THRESH_MG] ?: 50,
             stackRemindersEnabled = prefs[Keys.STACK_REMINDERS_ENABLED] ?: true,
+            stackReminderNagEnabled = prefs[Keys.STACK_REMINDER_NAG_ENABLED] ?: StackReminderPolicy.DEFAULT_NAG_ENABLED,
+            stackReminderNagIntervalMin = (prefs[Keys.STACK_REMINDER_NAG_INTERVAL_MIN]
+                ?: StackReminderPolicy.DEFAULT_NAG_INTERVAL_MIN).coerceIn(3, 30),
+            stackReminderNagMaxMin = (prefs[Keys.STACK_REMINDER_NAG_MAX_MIN]
+                ?: StackReminderPolicy.DEFAULT_NAG_MAX_MIN).coerceIn(15, 180),
+            stackReminderSnoozeMin = (prefs[Keys.STACK_REMINDER_SNOOZE_MIN]
+                ?: StackReminderPolicy.DEFAULT_SNOOZE_MIN).coerceIn(5, 120),
+            activeStackReminders = activeStackReminders,
             supabaseUrl = prefs[Keys.SUPABASE_URL]?.takeIf { it.isNotBlank() } ?: BuildConfig.SUPABASE_URL,
             supabasePublishableKey = prefs[Keys.SUPABASE_KEY]?.takeIf { it.isNotBlank() }
                 ?: BuildConfig.SUPABASE_PUBLISHABLE_KEY,
@@ -441,6 +465,75 @@ class UserPreferencesRepository @Inject constructor(
             prefs[Keys.STACK_REMINDERS_ENABLED] = enabled
         }
     }
+
+    suspend fun setStackReminderNagEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.STACK_REMINDER_NAG_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setStackReminderNagIntervalMin(minutes: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.STACK_REMINDER_NAG_INTERVAL_MIN] = minutes.coerceIn(3, 30)
+        }
+    }
+
+    suspend fun setStackReminderNagMaxMin(minutes: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.STACK_REMINDER_NAG_MAX_MIN] = minutes.coerceIn(15, 180)
+        }
+    }
+
+    suspend fun setStackReminderSnoozeMin(minutes: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.STACK_REMINDER_SNOOZE_MIN] = minutes.coerceIn(5, 120)
+        }
+    }
+
+    suspend fun upsertActiveStackReminder(session: ActiveStackReminderSession) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.ACTIVE_STACK_REMINDERS_JSON]?.let { raw ->
+                runCatching { lenientJson.decodeFromString<Map<String, ActiveStackReminderSession>>(raw) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            current[session.minuteOfDay.toString()] = session
+            prefs[Keys.ACTIVE_STACK_REMINDERS_JSON] = lenientJson.encodeToString(current)
+        }
+    }
+
+    suspend fun removeActiveStackReminder(minuteOfDay: Int) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.ACTIVE_STACK_REMINDERS_JSON]?.let { raw ->
+                runCatching { lenientJson.decodeFromString<Map<String, ActiveStackReminderSession>>(raw) }.getOrNull()
+            }?.toMutableMap() ?: return@edit
+            if (current.remove(minuteOfDay.toString()) != null) {
+                if (current.isEmpty()) {
+                    prefs.remove(Keys.ACTIVE_STACK_REMINDERS_JSON)
+                } else {
+                    prefs[Keys.ACTIVE_STACK_REMINDERS_JSON] = lenientJson.encodeToString(current)
+                }
+            }
+        }
+    }
+
+    suspend fun replaceActiveStackReminders(sessions: Map<Int, ActiveStackReminderSession>) {
+        context.dataStore.edit { prefs ->
+            if (sessions.isEmpty()) {
+                prefs.remove(Keys.ACTIVE_STACK_REMINDERS_JSON)
+            } else {
+                val stringKeyed = sessions.mapKeys { it.key.toString() }
+                prefs[Keys.ACTIVE_STACK_REMINDERS_JSON] = lenientJson.encodeToString(stringKeyed)
+            }
+        }
+    }
+
+    suspend fun clearActiveStackReminders() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.ACTIVE_STACK_REMINDERS_JSON)
+        }
+    }
+
+    suspend fun getActiveStackRemindersOnce(): Map<Int, ActiveStackReminderSession> =
+        getOnce().activeStackReminders
 
     suspend fun setSupabaseConfig(url: String, publishableKey: String) {
         context.dataStore.edit { prefs ->
