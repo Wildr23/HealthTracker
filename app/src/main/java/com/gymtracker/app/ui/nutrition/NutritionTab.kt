@@ -59,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,8 +85,10 @@ import com.gymtracker.app.domain.DailyEnergyBalanceCalculator
 import com.gymtracker.app.domain.MealRecommendationPlan
 import com.gymtracker.app.domain.MealSuggestion
 import com.gymtracker.app.domain.MealSuggestionTag
+import com.gymtracker.app.ui.common.PhotoSourcePickerDialog
 import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.common.labelRes
+import com.gymtracker.app.ui.common.rememberPrivateCameraLauncher
 import com.gymtracker.app.ui.theme.BlueWatch
 import com.gymtracker.app.ui.theme.CoralEnergy
 import com.gymtracker.app.ui.theme.ElectricBlue
@@ -93,6 +96,7 @@ import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.ObsidianCard
 import com.gymtracker.app.ui.theme.TealAccent
+import kotlinx.coroutines.launch
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
@@ -109,9 +113,11 @@ fun NutritionTab(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val isUk = isUkrainianLocale()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
 
     var showCatalogSheet by rememberSaveable { mutableStateOf(false) }
     var showManualAddDialog by rememberSaveable { mutableStateOf(false) }
+    var showPhotoSourceDialog by rememberSaveable { mutableStateOf(false) }
     var editingLog by remember { mutableStateOf<FoodLogEntity?>(null) }
     var showGoalsDialog by rememberSaveable { mutableStateOf(false) }
     var mealIdeasExpanded by rememberSaveable { mutableStateOf(false) }
@@ -127,6 +133,10 @@ fun NutritionTab(
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.scanFoodPhoto(uri)
     }
+    val cameraLauncher = rememberPrivateCameraLauncher(
+        onPhotoCaptured = { uri, file -> viewModel.scanFoodPhoto(uri, tempCaptureFile = file) },
+        onError = { msg -> scope.launch { snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short) } }
+    )
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -224,7 +234,7 @@ fun NutritionTab(
                 onCalculateAi = { viewModel.calculateFromText() },
                 onCancelParsing = { viewModel.cancelFoodParsing() },
                 onRestoreLastDraft = { viewModel.restoreLastAiDraft() },
-                onPickPhoto = { photoPicker.launch(arrayOf("image/*")) },
+                onPickPhoto = { showPhotoSourceDialog = true },
                 onOpenCatalog = { showCatalogSheet = true },
                 onOpenManual = { showManualAddDialog = true }
             )
@@ -350,6 +360,15 @@ fun NutritionTab(
                 viewModel.saveNutritionGoals(mode, kcal, p, f, c, fib, targetW, delta)
                 showGoalsDialog = false
             }
+        )
+    }
+
+    if (showPhotoSourceDialog) {
+        PhotoSourcePickerDialog(
+            title = stringResource(R.string.photo_source_food_title),
+            onTakePhoto = { cameraLauncher() },
+            onPickGallery = { photoPicker.launch(arrayOf("image/*")) },
+            onDismiss = { showPhotoSourceDialog = false }
         )
     }
 }
@@ -973,10 +992,16 @@ private fun QuickFoodInputCard(
             }
 
             state.parseErrorKind?.let { kind ->
-                val baseMsg = when (kind) {
-                    NutritionErrorKind.PARSE_EMPTY -> stringResource(R.string.nutrition_parse_empty_error)
-                    NutritionErrorKind.IMAGE_READ_FAILED -> stringResource(R.string.nutrition_parse_image_read_error)
-                    NutritionErrorKind.AI_NETWORK_ERROR -> stringResource(R.string.nutrition_parse_ai_error)
+                val aiErr = state.parseErrorAi
+                val baseMsg = if (kind == NutritionErrorKind.AI_NETWORK_ERROR && aiErr != null) {
+                    val localized = stringResource(aiErr.kind.labelRes())
+                    if (aiErr.codeHint != null) "$localized (${aiErr.codeHint})" else localized
+                } else {
+                    when (kind) {
+                        NutritionErrorKind.PARSE_EMPTY -> stringResource(R.string.nutrition_parse_empty_error)
+                        NutritionErrorKind.IMAGE_READ_FAILED -> stringResource(R.string.nutrition_parse_image_read_error)
+                        NutritionErrorKind.AI_NETWORK_ERROR -> stringResource(R.string.nutrition_parse_ai_error)
+                    }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -984,14 +1009,16 @@ private fun QuickFoodInputCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = CoralEnergy
                     )
-                    state.parseErrorDetail?.takeIf { it.isNotBlank() }?.let { detail ->
-                        Text(
-                            text = detail,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CoralEnergy.copy(alpha = 0.8f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (kind != NutritionErrorKind.AI_NETWORK_ERROR || aiErr == null) {
+                        state.parseErrorDetail?.takeIf { it.isNotBlank() }?.let { detail ->
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CoralEnergy.copy(alpha = 0.8f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -1233,8 +1260,8 @@ private fun AdaptiveTdeeCard(
                                 text = stringResource(
                                     R.string.nutrition_tdee_data_coverage,
                                     rec.validCalorieDays,
-                                    rec.recentWeightSamples,
-                                    rec.priorWeightSamples
+                                    rec.priorWeightSamples,
+                                    rec.recentWeightSamples
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1289,7 +1316,11 @@ private fun AdaptiveTdeeCard(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = stringResource(R.string.nutrition_tdee_weight_trend_label),
+                                    text = if (rec.usedPreliminaryTrend) {
+                                        stringResource(R.string.nutrition_tdee_weight_trend_ols_label, rec.weightLookbackDays)
+                                    } else {
+                                        stringResource(R.string.nutrition_tdee_weight_trend_label)
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1310,8 +1341,8 @@ private fun AdaptiveTdeeCard(
                                 text = stringResource(
                                     R.string.nutrition_tdee_data_coverage,
                                     rec.validCalorieDays,
-                                    rec.recentWeightSamples,
-                                    rec.priorWeightSamples
+                                    rec.priorWeightSamples,
+                                    rec.recentWeightSamples
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1321,7 +1352,10 @@ private fun AdaptiveTdeeCard(
                                 color = ElectricBlue.copy(alpha = 0.14f)
                             ) {
                                 Text(
-                                    text = stringResource(rec.confidence.labelRes()),
+                                    text = stringResource(
+                                        if (rec.usedPreliminaryTrend) R.string.nutrition_confidence_preliminary
+                                        else rec.confidence.labelRes()
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = ElectricBlue,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1440,7 +1474,7 @@ private fun SmartMealRecommendationsCard(
     plan: MealRecommendationPlan,
     aiIdeas: List<MealSuggestion>,
     isLoadingAi: Boolean,
-    aiError: String?,
+    aiError: NutritionAiError?,
     hasGeminiKey: Boolean,
     isUk: Boolean,
     expanded: Boolean,
@@ -1553,9 +1587,11 @@ private fun SmartMealRecommendationsCard(
                         }
                     }
 
-                    if (!aiError.isNullOrBlank()) {
+                    if (aiError != null) {
+                        val base = stringResource(aiError.kind.labelRes())
+                        val text = if (aiError.codeHint != null) "$base (${aiError.codeHint})" else base
                         Text(
-                            text = aiError,
+                            text = text,
                             style = MaterialTheme.typography.labelSmall,
                             color = CoralEnergy,
                             maxLines = 2,

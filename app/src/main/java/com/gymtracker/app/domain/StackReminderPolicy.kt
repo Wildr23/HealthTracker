@@ -9,6 +9,18 @@ enum class ActiveReminderStatus {
     SNOOZED
 }
 
+enum class StackReminderSoundPreset(val channelKey: String) {
+    WARM_MARIMBA("warm"),
+    BRIGHT_CHIME("bright"),
+    URGENT_MELODY("urgent"),
+    SYSTEM_ALARM("system_alarm");
+
+    companion object {
+        fun fromNameOrDefault(raw: String?): StackReminderSoundPreset =
+            raw?.let { runCatching { valueOf(it) }.getOrNull() } ?: WARM_MARIMBA
+    }
+}
+
 @Serializable
 data class ActiveStackReminderSession(
     val minuteOfDay: Int,
@@ -26,6 +38,9 @@ object StackReminderPolicy {
     const val DEFAULT_NAG_INTERVAL_MIN = 5
     const val DEFAULT_NAG_MAX_MIN = 60
     const val DEFAULT_SNOOZE_MIN = 30
+    val DEFAULT_SOUND_PRESET = StackReminderSoundPreset.WARM_MARIMBA
+    const val DEFAULT_USE_ALARM_VOLUME = true
+    const val DEFAULT_INSISTENT_RING = false
 
     val ALLOWED_NAG_INTERVALS = listOf(3, 5, 10, 15)
     val ALLOWED_NAG_MAX_MINUTES = listOf(30, 60, 120)

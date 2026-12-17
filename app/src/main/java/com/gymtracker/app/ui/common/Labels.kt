@@ -18,6 +18,8 @@ import com.gymtracker.app.domain.AdaptiveEnergyStatus
 import com.gymtracker.app.domain.MealHeadlineKind
 import com.gymtracker.app.domain.MealSuggestionTag
 import com.gymtracker.app.domain.StackRecommendationCategory
+import com.gymtracker.app.domain.StackReminderSoundPreset
+import com.gymtracker.app.ui.nutrition.NutritionAiErrorKind
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -156,6 +158,26 @@ fun StackRecommendationCategory.labelRes(): Int = when (this) {
     StackRecommendationCategory.ADD_CONSIDER -> R.string.stack_insights_cat_add
     StackRecommendationCategory.ADJUST_TIMING_DOSE -> R.string.stack_insights_cat_adjust
     StackRecommendationCategory.FIX_ADHERENCE_FOOD_FIRST -> R.string.stack_insights_cat_adherence_food
+}
+
+@StringRes
+fun NutritionAiErrorKind.labelRes(): Int = when (this) {
+    NutritionAiErrorKind.API_KEY_MISSING -> R.string.nutrition_ai_err_key_missing
+    NutritionAiErrorKind.API_KEY_INVALID -> R.string.nutrition_ai_err_key_invalid
+    NutritionAiErrorKind.RATE_LIMITED -> R.string.nutrition_ai_err_rate_limit
+    NutritionAiErrorKind.NETWORK_TIMEOUT -> R.string.nutrition_ai_err_network
+    NutritionAiErrorKind.INVALID_ARGUMENT -> R.string.nutrition_ai_err_invalid_arg
+    NutritionAiErrorKind.SERVICE_UNAVAILABLE -> R.string.nutrition_ai_err_unavailable
+    NutritionAiErrorKind.EMPTY_IDEAS -> R.string.nutrition_ai_err_empty_ideas
+    NutritionAiErrorKind.GENERIC -> R.string.nutrition_ai_err_generic
+}
+
+@StringRes
+fun StackReminderSoundPreset.labelRes(): Int = when (this) {
+    StackReminderSoundPreset.WARM_MARIMBA -> R.string.stack_sound_preset_warm
+    StackReminderSoundPreset.BRIGHT_CHIME -> R.string.stack_sound_preset_bright
+    StackReminderSoundPreset.URGENT_MELODY -> R.string.stack_sound_preset_urgent
+    StackReminderSoundPreset.SYSTEM_ALARM -> R.string.stack_sound_preset_system_alarm
 }
 
 fun formatInstantShort(instant: Instant): String {

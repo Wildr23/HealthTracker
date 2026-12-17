@@ -320,25 +320,25 @@ class AiModelRouter @Inject constructor(
             when (role) {
                 AiTaskRole.FAST_TEXT -> {
                     val allowGemma = !jsonMode && estimatedTokens <= GEMMA_SAFE_TOKEN_CEILING
+                    addMatching(
+                        Regex("gemini-3\\.5-flash-lite"),
+                        Regex("gemini-3\\.1-flash-lite"),
+                        Regex("gemini-3-flash")
+                    )
                     if (allowGemma) {
                         addMatching(
                             Regex("gemma-4-31b"),
                             Regex("gemma-4-26b")
                         )
                     }
-                    addMatching(
-                        Regex("gemini-3\\.5-flash-lite"),
-                        Regex("gemini-3\\.1-flash-lite"),
-                        Regex("gemini-3-flash")
-                    )
                     if (result.size == sizeBeforeRole) {
+                        result += "gemini-3.5-flash-lite"
+                        result += "gemini-3.1-flash-lite"
+                        result += "gemini-3-flash"
                         if (allowGemma) {
                             result += "gemma-4-31b-it"
                             result += "gemma-4-26b-it"
                         }
-                        result += "gemini-3.5-flash-lite"
-                        result += "gemini-3.1-flash-lite"
-                        result += "gemini-3-flash"
                     }
                 }
 

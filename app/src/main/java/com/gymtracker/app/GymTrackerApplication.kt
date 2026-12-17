@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.gymtracker.app.data.scale.XiaomiScaleBleController
+import com.gymtracker.app.ui.common.PrivateCameraCapture
 import com.gymtracker.app.widget.WidgetRefresher
 import com.gymtracker.app.work.CloudSyncWorker
 import com.gymtracker.app.work.ScaleScanWatchdogWorker
@@ -34,6 +35,7 @@ class GymTrackerApplication : Application(), Configuration.Provider {
         CloudSyncWorker.schedulePeriodic(this)
         ScaleScanWatchdogWorker.schedulePeriodic(this)
         appScope.launch {
+            runCatching { PrivateCameraCapture.sweepStaleCaptures(this@GymTrackerApplication) }
             xiaomiScaleBleController.syncBackgroundScan()
             stackReminderScheduler.rescheduleAll()
             WidgetRefresher.refreshAll(this@GymTrackerApplication)

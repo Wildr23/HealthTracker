@@ -60,6 +60,7 @@ import com.gymtracker.app.domain.ReadinessStatus
 import com.gymtracker.app.domain.SmartCheckupEngine
 import com.gymtracker.app.domain.VitalsMetric
 import com.gymtracker.app.domain.affectedMuscles
+import com.gymtracker.app.ui.common.PrivateCameraCapture
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,6 +70,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import javax.inject.Inject
@@ -609,11 +611,15 @@ class HealthViewModel @Inject constructor(
         }
     }
 
-    fun scanPickedUri(uri: Uri) {
+    fun scanPickedUri(uri: Uri, tempCaptureFile: File? = null) {
         viewModelScope.launch {
             ocrScanning.value = true
             pendingOcrErrFlow.value = null
-            val path = emrAttachmentStorage.importUriToVault(uri)
+            val path = try {
+                emrAttachmentStorage.importUriToVault(uri)
+            } finally {
+                PrivateCameraCapture.cleanupTempCapture(tempCaptureFile)
+            }
             if (path == null) {
                 ocrScanning.value = false
                 pendingOcrErrFlow.value = "Не вдалося імпортувати файл"
@@ -631,11 +637,15 @@ class HealthViewModel @Inject constructor(
         }
     }
 
-    fun scanLabUri(uri: Uri) {
+    fun scanLabUri(uri: Uri, tempCaptureFile: File? = null) {
         viewModelScope.launch {
             ocrScanning.value = true
             pendingOcrErrFlow.value = null
-            val path = emrAttachmentStorage.importUriToVault(uri)
+            val path = try {
+                emrAttachmentStorage.importUriToVault(uri)
+            } finally {
+                PrivateCameraCapture.cleanupTempCapture(tempCaptureFile)
+            }
             if (path == null) {
                 ocrScanning.value = false
                 pendingOcrErrFlow.value = "Не вдалося імпортувати файл"
@@ -904,9 +914,13 @@ class HealthViewModel @Inject constructor(
         pendingOcrErrFlow.value = null
     }
 
-    fun importAttachmentForVisit(uri: Uri, onImported: (String) -> Unit) {
+    fun importAttachmentForVisit(uri: Uri, tempCaptureFile: File? = null, onImported: (String) -> Unit) {
         viewModelScope.launch {
-            val path = emrAttachmentStorage.importUriToVault(uri)
+            val path = try {
+                emrAttachmentStorage.importUriToVault(uri)
+            } finally {
+                PrivateCameraCapture.cleanupTempCapture(tempCaptureFile)
+            }
             if (path != null) onImported(path)
         }
     }

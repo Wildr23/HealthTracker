@@ -139,10 +139,13 @@ import com.gymtracker.app.domain.ReadinessStatus
 import com.gymtracker.app.domain.VitalsMetric
 import java.io.File
 import java.util.UUID
+import com.gymtracker.app.ui.common.PhotoSourcePickerDialog
+import com.gymtracker.app.ui.common.PrivateCameraCapture
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.formatInstantShort
 import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.common.openWatchCompanionApp
+import com.gymtracker.app.ui.common.rememberPrivateCameraLauncher
 import com.gymtracker.app.ui.components.BodyCompositionMetricChart
 import com.gymtracker.app.ui.components.BodyMapCanvas
 import com.gymtracker.app.ui.components.BodyMapMode
@@ -350,6 +353,7 @@ fun HealthScreen(
                         onScanLabUri = viewModel::scanLabUri,
                         onImportArchiveUri = viewModel::importLabMarkdownArchiveUri,
                         onImportAttachment = viewModel::importAttachmentForVisit,
+                        onCameraError = { err -> scope.launch { snackbarHostState.showSnackbar(err) } },
                         onOpenAttachment = openAttachmentSafe,
                         onDismissLabDraft = viewModel::dismissLabDraft,
                         onClearLabDraftAfterSave = viewModel::clearLabDraftAfterSave,
@@ -364,6 +368,7 @@ fun HealthScreen(
                         isUk = isUk,
                         onScanUri = viewModel::scanPickedUri,
                         onImportAttachment = viewModel::importAttachmentForVisit,
+                        onCameraError = { err -> scope.launch { snackbarHostState.showSnackbar(err) } },
                         onOpenAttachment = openAttachmentSafe,
                         onSaveVisit = viewModel::saveVisitWithPrescriptions,
                         onDeleteVisit = viewModel::deleteVisit,
@@ -440,7 +445,7 @@ private fun TabLabel(selected: Boolean, onClick: () -> Unit, label: String) {
     androidx.compose.material3.Tab(
         selected = selected,
         onClick = onClick,
-        text = { Text(label, maxLines = 1) }
+        text = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
     )
 }
 
@@ -1009,9 +1014,10 @@ private fun LabsAndCheckupTab(
     onCopyCheckupList: () -> Unit,
     onSaveReport: (LabReportEntity, List<LabMarkerEntity>) -> Unit,
     onDeleteReport: (Long) -> Unit,
-    onScanLabUri: (Uri) -> Unit,
+    onScanLabUri: (Uri, File?) -> Unit,
     onImportArchiveUri: (Uri) -> Unit,
-    onImportAttachment: (Uri, (String) -> Unit) -> Unit,
+    onImportAttachment: (Uri, File?, (String) -> Unit) -> Unit,
+    onCameraError: (String) -> Unit = {},
     onOpenAttachment: (String) -> Unit,
     onDismissLabDraft: () -> Unit,
     onClearLabDraftAfterSave: () -> Unit = onDismissLabDraft,
@@ -1026,14 +1032,19 @@ private fun LabsAndCheckupTab(
     var editingReportId by rememberSaveable { mutableStateOf<Long?>(null) }
     var trendMarkerCode by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDeleteReportId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showScanLabSourceDialog by rememberSaveable { mutableStateOf(false) }
     val editingReport = remember(state.labReports, editingReportId) {
         val id = editingReportId ?: return@remember null
         state.labReports.firstOrNull { it.report.id == id }
     }
 
     val scanLabPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onScanLabUri(uri)
+        if (uri != null) onScanLabUri(uri, null)
     }
+    val scanLabCameraLauncher = rememberPrivateCameraLauncher(
+        onPhotoCaptured = { uri, file -> onScanLabUri(uri, file) },
+        onError = onCameraError
+    )
     val importMdPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onImportArchiveUri(uri)
     }
@@ -1147,7 +1158,7 @@ private fun LabsAndCheckupTab(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
-                            onClick = { scanLabPicker.launch(arrayOf("application/pdf", "image/*")) },
+                            onClick = { showScanLabSourceDialog = true },
                             shape = RoundedCornerShape(16.dp)
                         ) {
                             Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1369,6 +1380,17 @@ private fun LabsAndCheckupTab(
             }
         )
     }
+
+    if (showScanLabSourceDialog) {
+        PhotoSourcePickerDialog(
+            title = stringResource(R.string.photo_source_lab_title),
+            galleryLabel = stringResource(R.string.photo_source_gallery_pdf),
+            galleryIcon = Icons.Default.AttachFile,
+            onTakePhoto = { scanLabCameraLauncher() },
+            onPickGallery = { scanLabPicker.launch(arrayOf("application/pdf", "image/*")) },
+            onDismiss = { showScanLabSourceDialog = false }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -1381,8 +1403,8 @@ private fun LabReportEditorDialog(
     isScanningOcr: Boolean = false,
     hasGeminiApiKey: Boolean = false,
     isUk: Boolean,
-    onImportAttachment: (Uri, (String) -> Unit) -> Unit,
-    onScanUri: (Uri) -> Unit,
+    onImportAttachment: (Uri, File?, (String) -> Unit) -> Unit,
+    onScanUri: (Uri, File?) -> Unit,
     onEnhanceWithGemini: (String?) -> Unit = {},
     onSwitchToVisit: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -1422,18 +1444,42 @@ private fun LabReportEditorDialog(
     }
     var rawTextExpanded by rememberSaveable { mutableStateOf(false) }
     var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
+    var pickerMode by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeCameraMode by rememberSaveable { mutableStateOf<String?>(null) }
+    val dialogSnackbarHostState = remember { SnackbarHostState() }
+    val dialogScope = rememberCoroutineScope()
 
     val attachPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            onImportAttachment(uri) { vaulted -> attachmentPath = vaulted }
+            onImportAttachment(uri, null) { vaulted -> attachmentPath = vaulted }
         }
     }
     val rescanPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             onDismiss()
-            onScanUri(uri)
+            onScanUri(uri, null)
         }
     }
+    val dialogCameraLauncher = rememberPrivateCameraLauncher(
+        onPhotoCaptured = { uri, file ->
+            val mode = activeCameraMode
+            activeCameraMode = null
+            when (mode) {
+                "rescan" -> {
+                    onDismiss()
+                    onScanUri(uri, file)
+                }
+                "attach" -> {
+                    onImportAttachment(uri, file) { vaulted -> attachmentPath = vaulted }
+                }
+                else -> PrivateCameraCapture.cleanupTempCapture(file)
+            }
+        },
+        onError = { msg ->
+            activeCameraMode = null
+            dialogScope.launch { dialogSnackbarHostState.showSnackbar(msg) }
+        }
+    )
 
     val existingByCode = remember(editingReport) {
         editingReport?.markers?.associateBy { it.markerCode }.orEmpty()
@@ -1495,6 +1541,7 @@ private fun LabReportEditorDialog(
         BackHandler(onBack = requestClose)
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(dialogSnackbarHostState) },
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -1639,7 +1686,7 @@ private fun LabReportEditorDialog(
                         AssistChip(onClick = { labName = preset }, label = { Text(preset, maxLines = 1) })
                     }
                     AssistChip(
-                        onClick = { attachPicker.launch(arrayOf("application/pdf", "image/*")) },
+                        onClick = { pickerMode = "attach" },
                         leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         label = {
                             Text(
@@ -1651,7 +1698,7 @@ private fun LabReportEditorDialog(
                     )
                     if (editingReport == null) {
                         AssistChip(
-                            onClick = { rescanPicker.launch(arrayOf("application/pdf", "image/*")) },
+                            onClick = { pickerMode = "rescan" },
                             leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             label = { Text(stringResource(R.string.health_labs_scan_btn), maxLines = 1) }
                         )
@@ -1765,6 +1812,28 @@ private fun LabReportEditorDialog(
                     Text(stringResource(R.string.action_cancel))
                 }
             }
+        )
+    }
+
+    pickerMode?.let { mode ->
+        PhotoSourcePickerDialog(
+            title = stringResource(
+                if (mode == "rescan") R.string.photo_source_lab_title else R.string.photo_source_attach_title
+            ),
+            galleryLabel = stringResource(R.string.photo_source_gallery_pdf),
+            galleryIcon = Icons.Default.AttachFile,
+            onTakePhoto = {
+                activeCameraMode = mode
+                dialogCameraLauncher()
+            },
+            onPickGallery = {
+                if (mode == "rescan") {
+                    rescanPicker.launch(arrayOf("application/pdf", "image/*"))
+                } else {
+                    attachPicker.launch(arrayOf("application/pdf", "image/*"))
+                }
+            },
+            onDismiss = { pickerMode = null }
         )
     }
 }

@@ -14,6 +14,7 @@ import com.gymtracker.app.BuildConfig
 import com.gymtracker.app.data.db.OneRmFormula
 import com.gymtracker.app.domain.ActiveStackReminderSession
 import com.gymtracker.app.domain.StackReminderPolicy
+import com.gymtracker.app.domain.StackReminderSoundPreset
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -112,6 +113,9 @@ data class UserPreferences(
     val stackReminderNagIntervalMin: Int = StackReminderPolicy.DEFAULT_NAG_INTERVAL_MIN,
     val stackReminderNagMaxMin: Int = StackReminderPolicy.DEFAULT_NAG_MAX_MIN,
     val stackReminderSnoozeMin: Int = StackReminderPolicy.DEFAULT_SNOOZE_MIN,
+    val stackReminderSoundPreset: StackReminderSoundPreset = StackReminderPolicy.DEFAULT_SOUND_PRESET,
+    val stackReminderUseAlarmVolume: Boolean = StackReminderPolicy.DEFAULT_USE_ALARM_VOLUME,
+    val stackReminderInsistentRing: Boolean = StackReminderPolicy.DEFAULT_INSISTENT_RING,
     val activeStackReminders: Map<Int, ActiveStackReminderSession> = emptyMap(),
     val supabaseUrl: String = BuildConfig.SUPABASE_URL,
     val supabasePublishableKey: String = BuildConfig.SUPABASE_PUBLISHABLE_KEY,
@@ -203,6 +207,9 @@ class UserPreferencesRepository @Inject constructor(
         val STACK_REMINDER_NAG_INTERVAL_MIN = intPreferencesKey("stack_reminder_nag_interval_min")
         val STACK_REMINDER_NAG_MAX_MIN = intPreferencesKey("stack_reminder_nag_max_min")
         val STACK_REMINDER_SNOOZE_MIN = intPreferencesKey("stack_reminder_snooze_min")
+        val STACK_REMINDER_SOUND_PRESET = stringPreferencesKey("stack_reminder_sound_preset")
+        val STACK_REMINDER_USE_ALARM_VOLUME = booleanPreferencesKey("stack_reminder_use_alarm_volume")
+        val STACK_REMINDER_INSISTENT_RING = booleanPreferencesKey("stack_reminder_insistent_ring")
         val ACTIVE_STACK_REMINDERS_JSON = stringPreferencesKey("active_stack_reminders_json")
         val SUPABASE_URL = stringPreferencesKey("supabase_url")
         val SUPABASE_KEY = stringPreferencesKey("supabase_publishable_key")
@@ -326,6 +333,11 @@ class UserPreferencesRepository @Inject constructor(
                 ?: StackReminderPolicy.DEFAULT_NAG_MAX_MIN).coerceIn(15, 180),
             stackReminderSnoozeMin = (prefs[Keys.STACK_REMINDER_SNOOZE_MIN]
                 ?: StackReminderPolicy.DEFAULT_SNOOZE_MIN).coerceIn(5, 120),
+            stackReminderSoundPreset = StackReminderSoundPreset.fromNameOrDefault(prefs[Keys.STACK_REMINDER_SOUND_PRESET]),
+            stackReminderUseAlarmVolume = prefs[Keys.STACK_REMINDER_USE_ALARM_VOLUME]
+                ?: StackReminderPolicy.DEFAULT_USE_ALARM_VOLUME,
+            stackReminderInsistentRing = prefs[Keys.STACK_REMINDER_INSISTENT_RING]
+                ?: StackReminderPolicy.DEFAULT_INSISTENT_RING,
             activeStackReminders = activeStackReminders,
             supabaseUrl = prefs[Keys.SUPABASE_URL]?.takeIf { it.isNotBlank() } ?: BuildConfig.SUPABASE_URL,
             supabasePublishableKey = prefs[Keys.SUPABASE_KEY]?.takeIf { it.isNotBlank() }
@@ -487,6 +499,24 @@ class UserPreferencesRepository @Inject constructor(
     suspend fun setStackReminderSnoozeMin(minutes: Int) {
         context.dataStore.edit { prefs ->
             prefs[Keys.STACK_REMINDER_SNOOZE_MIN] = minutes.coerceIn(5, 120)
+        }
+    }
+
+    suspend fun setStackReminderSoundPreset(preset: StackReminderSoundPreset) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.STACK_REMINDER_SOUND_PRESET] = preset.name
+        }
+    }
+
+    suspend fun setStackReminderUseAlarmVolume(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.STACK_REMINDER_USE_ALARM_VOLUME] = enabled
+        }
+    }
+
+    suspend fun setStackReminderInsistentRing(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.STACK_REMINDER_INSISTENT_RING] = enabled
         }
     }
 

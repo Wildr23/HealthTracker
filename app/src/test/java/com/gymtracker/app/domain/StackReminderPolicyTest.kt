@@ -1,5 +1,6 @@
 package com.gymtracker.app.domain
 
+import com.gymtracker.app.work.StackReminderNotifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -59,5 +60,21 @@ class StackReminderPolicyTest {
 
         assertEquals(1, pruned.size)
         assertEquals(keep, pruned[9 * 60])
+    }
+
+    @Test
+    fun channelIdFor_generatesUniqueImmutableChannelPerPresetAndVolumeMode() {
+        val ids = StackReminderSoundPreset.entries.flatMap { preset ->
+            listOf(
+                StackReminderNotifier.channelIdFor(preset, useAlarmVolume = true),
+                StackReminderNotifier.channelIdFor(preset, useAlarmVolume = false)
+            )
+        }
+        assertEquals(8, ids.toSet().size)
+        assertEquals("stack_reminders_v4_warm_alarm", StackReminderNotifier.channelIdFor(StackReminderSoundPreset.WARM_MARIMBA, true))
+        assertEquals("stack_reminders_v4_bright_notif", StackReminderNotifier.channelIdFor(StackReminderSoundPreset.BRIGHT_CHIME, false))
+        assertEquals("stack_reminders_v4_urgent_alarm", StackReminderNotifier.channelIdFor(StackReminderSoundPreset.URGENT_MELODY, true))
+        assertEquals("stack_reminders_v4_system_alarm_notif", StackReminderNotifier.channelIdFor(StackReminderSoundPreset.SYSTEM_ALARM, false))
+        assertEquals(StackReminderSoundPreset.WARM_MARIMBA, StackReminderSoundPreset.fromNameOrDefault("UNKNOWN"))
     }
 }

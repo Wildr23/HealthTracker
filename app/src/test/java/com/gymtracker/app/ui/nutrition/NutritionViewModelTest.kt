@@ -1,5 +1,6 @@
 package com.gymtracker.app.ui.nutrition
 
+import com.gymtracker.app.data.ai.GeminiHttpException
 import com.gymtracker.app.data.ai.ParsedFoodItem
 import com.gymtracker.app.data.db.FoodLogSource
 import com.gymtracker.app.data.db.MealType
@@ -7,6 +8,7 @@ import com.gymtracker.app.data.db.SavedFoodEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.net.SocketTimeoutException
 import java.time.LocalTime
 
 class NutritionViewModelTest {
@@ -96,5 +98,33 @@ class NutritionViewModelTest {
         assertEquals("12.5", formatNumInput(12.5))
         assertEquals("+0.25", formatSignedDecimal(0.25))
         assertEquals("-0.50", formatSignedDecimal(-0.5))
+    }
+
+    @Test
+    fun `classifyAiError maps HTTP codes and network errors cleanly with compact hint`() {
+        val invalidArg = NutritionViewModel.classifyAiError(
+            GeminiHttpException(400, "Request contains an invalid argument.", "gemini-3.5-flash-lite")
+        )
+        assertEquals(NutritionAiErrorKind.INVALID_ARGUMENT, invalidArg.kind)
+        assertEquals("gemini-3.5-flash-lite • HTTP 400", invalidArg.codeHint)
+
+        val invalidKey = NutritionViewModel.classifyAiError(
+            GeminiHttpException(400, "API_KEY_INVALID", "gemini-3.5-flash-lite")
+        )
+        assertEquals(NutritionAiErrorKind.API_KEY_INVALID, invalidKey.kind)
+
+        val rateLimit = NutritionViewModel.classifyAiError(
+            GeminiHttpException(429, "Quota exceeded", "gemini-3-flash")
+        )
+        assertEquals(NutritionAiErrorKind.RATE_LIMITED, rateLimit.kind)
+
+        val timeout = NutritionViewModel.classifyAiError(SocketTimeoutException("Read timed out"))
+        assertEquals(NutritionAiErrorKind.NETWORK_TIMEOUT, timeout.kind)
+
+        val routerSummary = NutritionViewModel.classifyAiErrorMessage(
+            "All 2 Gemini models failed for role FAST_TEXT: gemma-4-31b-it -> HTTP 400: Request contains an invalid argument. | gemini-3.5-flash-lite -> HTTP 400: Request contains an invalid argument."
+        )
+        assertEquals(NutritionAiErrorKind.INVALID_ARGUMENT, routerSummary.kind)
+        assertEquals("gemini-3.5-flash-lite • HTTP 400", routerSummary.codeHint)
     }
 }

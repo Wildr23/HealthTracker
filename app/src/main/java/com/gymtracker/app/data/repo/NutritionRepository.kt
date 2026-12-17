@@ -357,16 +357,17 @@ class NutritionRepository @Inject constructor(
             DailyCaloriePoint(date = d, totalKcal = foodKcal + stackContrib.estimatedKcal)
         }
 
+        val weightWindowStart = referenceDate.minusDays((AdaptiveEnergyEngine.EXTENDED_WEIGHT_LOOKBACK_DAYS - 1).toLong())
         val allBwInWindow = bodyWeightDao.getAllAsc()
             .filter { it.deletedAt == null }
-            .filter { !it.date.isBefore(windowStart) && !it.date.isAfter(referenceDate) }
+            .filter { !it.date.isBefore(weightWindowStart) && !it.date.isAfter(referenceDate) }
         val outlierDates = allBwInWindow.filter { it.flaggedOutlier }.map { it.date }.toSet()
         val bwWeights = allBwInWindow
             .filter { !it.flaggedOutlier }
             .associate { it.date to it.kg }
 
         val scaleWeights = scaleReadingsRepository.readingsByDate.first()
-            .filterKeys { d -> !d.isBefore(windowStart) && !d.isAfter(referenceDate) && d !in outlierDates }
+            .filterKeys { d -> !d.isBefore(weightWindowStart) && !d.isAfter(referenceDate) && d !in outlierDates }
             .mapValues { (_, snap) -> snap.weightKg }
 
         val mergedDates = (bwWeights.keys + scaleWeights.keys).distinct().sorted()

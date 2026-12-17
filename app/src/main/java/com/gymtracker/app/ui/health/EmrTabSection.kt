@@ -62,6 +62,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,6 +75,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -101,8 +104,10 @@ import com.gymtracker.app.domain.MedicalSafetySeverity
 import com.gymtracker.app.domain.ParsedPrescriptionDraft
 import com.gymtracker.app.domain.ParsedVisitDraft
 import com.gymtracker.app.domain.PrescriptionTextParser
+import com.gymtracker.app.ui.common.PhotoSourcePickerDialog
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.promptEmrBiometricUnlock
+import com.gymtracker.app.ui.common.rememberPrivateCameraLauncher
 import com.gymtracker.app.ui.scale.ScaleBadgePill
 import com.gymtracker.app.ui.theme.CardElevated
 import com.gymtracker.app.ui.theme.CoralEnergy
@@ -110,6 +115,7 @@ import com.gymtracker.app.ui.theme.ElectricBlue
 import com.gymtracker.app.ui.theme.EmeraldRest
 import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.ObsidianCard
+import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -178,8 +184,9 @@ fun EmrBiometricLockCard(
 fun EmrMedicalCardContent(
     state: HealthUiState,
     isUk: Boolean,
-    onScanUri: (Uri) -> Unit,
-    onImportAttachment: (Uri, (String) -> Unit) -> Unit,
+    onScanUri: (Uri, File?) -> Unit,
+    onImportAttachment: (Uri, File?, (String) -> Unit) -> Unit,
+    onCameraError: (String) -> Unit = {},
     onOpenAttachment: (String) -> Unit,
     onSaveVisit: (DoctorVisitEntity, List<MedicalPrescriptionEntity>, String?) -> Unit,
     onDeleteVisit: (Long) -> Unit,
@@ -211,13 +218,18 @@ fun EmrMedicalCardContent(
     var pendingDeleteVisitId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingDeleteAllergyId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingDeleteRxId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showScanSourceDialog by rememberSaveable { mutableStateOf(false) }
     val activeSuppIds = remember(state.activeStack) {
         state.activeStack.filter { it.item.deletedAt == null }.map { it.item.id }.toSet()
     }
 
     val scanPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onScanUri(uri)
+        if (uri != null) onScanUri(uri, null)
     }
+    val scanCameraLauncher = rememberPrivateCameraLauncher(
+        onPhotoCaptured = { uri, file -> onScanUri(uri, file) },
+        onError = onCameraError
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -243,7 +255,7 @@ fun EmrMedicalCardContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = { scanPicker.launch(arrayOf("application/pdf", "image/*")) },
+                    onClick = { showScanSourceDialog = true },
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -793,6 +805,17 @@ fun EmrMedicalCardContent(
         )
     }
 
+    if (showScanSourceDialog) {
+        PhotoSourcePickerDialog(
+            title = stringResource(R.string.photo_source_emr_title),
+            galleryLabel = stringResource(R.string.photo_source_gallery_pdf),
+            galleryIcon = Icons.Default.AttachFile,
+            onTakePhoto = { scanCameraLauncher() },
+            onPickGallery = { scanPicker.launch(arrayOf("application/pdf", "image/*")) },
+            onDismiss = { showScanSourceDialog = false }
+        )
+    }
+
     val editingCase = remember(editingCaseId, state.medicalCases) {
         editingCaseId?.let { id -> state.medicalCases.firstOrNull { it.id == id } }
     }
@@ -1036,7 +1059,7 @@ private fun VisitEditorDialog(
     isScanningOcr: Boolean = false,
     hasGeminiApiKey: Boolean = false,
     isUk: Boolean,
-    onImportAttachment: (Uri, (String) -> Unit) -> Unit,
+    onImportAttachment: (Uri, File?, (String) -> Unit) -> Unit,
     onEvaluateAlerts: (String, String?) -> List<MedicalSafetyAlert>,
     onEnhanceWithGemini: (String?) -> Unit = {},
     onSwitchToLab: (() -> Unit)?,
@@ -1116,6 +1139,9 @@ private fun VisitEditorDialog(
     var showAddRxRow by rememberSaveable { mutableStateOf(false) }
     var rawTextExpanded by rememberSaveable { mutableStateOf(false) }
     var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
+    var showAttachSourceDialog by rememberSaveable { mutableStateOf(false) }
+    val dialogSnackbarHostState = remember { SnackbarHostState() }
+    val dialogScope = rememberCoroutineScope()
 
     val canSave = specialty.isNotBlank() || diagnosis.isNotBlank() || clinic.isNotBlank() || rxDrafts.isNotEmpty()
     val hasChanges = clinic.isNotBlank() || doctor.isNotBlank() || specialty.isNotBlank() ||
@@ -1128,11 +1154,19 @@ private fun VisitEditorDialog(
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            onImportAttachment(uri) { savedPath ->
+            onImportAttachment(uri, null) { savedPath ->
                 attachedPaths = (attachedPaths + savedPath).distinct()
             }
         }
     }
+    val attachCameraLauncher = rememberPrivateCameraLauncher(
+        onPhotoCaptured = { uri, file ->
+            onImportAttachment(uri, file) { savedPath ->
+                attachedPaths = (attachedPaths + savedPath).distinct()
+            }
+        },
+        onError = { msg -> dialogScope.launch { dialogSnackbarHostState.showSnackbar(msg) } }
+    )
 
     Dialog(
         onDismissRequest = requestClose,
@@ -1145,6 +1179,7 @@ private fun VisitEditorDialog(
         BackHandler(onBack = requestClose)
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(dialogSnackbarHostState) },
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -1311,7 +1346,7 @@ private fun VisitEditorDialog(
                         AssistChip(onClick = { clinic = c }, label = { Text(c, maxLines = 1) })
                     }
                     AssistChip(
-                        onClick = { filePicker.launch(arrayOf("application/pdf", "image/*")) },
+                        onClick = { showAttachSourceDialog = true },
                         leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(15.dp)) },
                         label = {
                             Text(
@@ -1570,6 +1605,17 @@ private fun VisitEditorDialog(
                     Text(stringResource(R.string.action_cancel))
                 }
             }
+        )
+    }
+
+    if (showAttachSourceDialog) {
+        PhotoSourcePickerDialog(
+            title = stringResource(R.string.photo_source_attach_title),
+            galleryLabel = stringResource(R.string.photo_source_gallery_pdf),
+            galleryIcon = Icons.Default.AttachFile,
+            onTakePhoto = { attachCameraLauncher() },
+            onPickGallery = { filePicker.launch(arrayOf("application/pdf", "image/*")) },
+            onDismiss = { showAttachSourceDialog = false }
         )
     }
 }

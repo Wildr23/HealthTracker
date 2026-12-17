@@ -6,4 +6,7 @@
     <files-path
         name="exports"
         path="exports/" />
+    <cache-path
+        name="ai_captures"
+        path="ai_captures/" />
 </paths>

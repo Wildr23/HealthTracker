@@ -451,7 +451,10 @@ class StackReminderScheduler @Inject constructor(
                         isOngoing = prefs.stackReminderNagEnabled,
                         snoozeMinutes = prefs.stackReminderSnoozeMin,
                         showSkipAction = prefs.stackReminderNagEnabled,
-                        silentUpdate = true
+                        silentUpdate = true,
+                        soundPreset = prefs.stackReminderSoundPreset,
+                        useAlarmVolume = prefs.stackReminderUseAlarmVolume,
+                        insistentRing = false
                     )
                 }
             } else {

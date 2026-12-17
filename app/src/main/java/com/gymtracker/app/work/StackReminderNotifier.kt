@@ -8,7 +8,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
+import androidx.annotation.RawRes
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -17,6 +21,8 @@ import com.gymtracker.app.R
 import com.gymtracker.app.data.db.SupplementItemEntity
 import com.gymtracker.app.data.db.SupplementScheduleEntity
 import com.gymtracker.app.data.db.SupplementUnit
+import com.gymtracker.app.domain.StackReminderPolicy
+import com.gymtracker.app.domain.StackReminderSoundPreset
 import com.gymtracker.app.ui.navigation.Routes
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -25,8 +31,10 @@ import kotlin.math.roundToInt
 
 object StackReminderNotifier {
 
-    const val CHANNEL_ID = "stack_reminders_v3"
-    private const val LEGACY_CHANNEL_ID = "stack_reminders_v2"
+    const val CHANNEL_PREFIX_V4 = "stack_reminders_v4"
+    const val CHANNEL_ID = "stack_reminders_v4_warm_alarm"
+    private val LEGACY_CHANNEL_IDS = listOf("stack_reminders_v3", "stack_reminders_v2")
+    val VIBRATION_PATTERN = longArrayOf(0L, 260L, 140L, 260L, 140L, 420L)
     const val TEST_NOTIF_ID = 9999
 
     private const val NOTIF_ID_BASE = 8100
@@ -41,31 +49,96 @@ object StackReminderNotifier {
 
     fun notifIdForSlot(minuteOfDay: Int): Int = NOTIF_ID_BASE + normalizeSlot(minuteOfDay)
 
+    fun channelIdFor(
+        preset: StackReminderSoundPreset = StackReminderPolicy.DEFAULT_SOUND_PRESET,
+        useAlarmVolume: Boolean = StackReminderPolicy.DEFAULT_USE_ALARM_VOLUME
+    ): String {
+        val modeSuffix = if (useAlarmVolume) "alarm" else "notif"
+        return "${CHANNEL_PREFIX_V4}_${preset.channelKey}_$modeSuffix"
+    }
+
+    fun allV4ChannelIds(): Set<String> = StackReminderSoundPreset.entries.flatMap { preset ->
+        listOf(channelIdFor(preset, true), channelIdFor(preset, false))
+    }.toSet()
+
+    @RawRes
+    fun rawResIdFor(preset: StackReminderSoundPreset): Int? = when (preset) {
+        StackReminderSoundPreset.WARM_MARIMBA -> R.raw.stack_chime_warm
+        StackReminderSoundPreset.BRIGHT_CHIME -> R.raw.stack_chime_bright
+        StackReminderSoundPreset.URGENT_MELODY -> R.raw.stack_chime_urgent
+        StackReminderSoundPreset.SYSTEM_ALARM -> null
+    }
+
+    fun soundUriFor(context: Context, preset: StackReminderSoundPreset): Uri? {
+        val rawRes = rawResIdFor(preset)
+        if (rawRes != null) {
+            return Uri.parse("android.resource://${context.packageName}/$rawRes")
+        }
+        return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+    }
+
+    fun audioAttributesFor(useAlarmVolume: Boolean): AudioAttributes {
+        return AudioAttributes.Builder()
+            .setUsage(
+                if (useAlarmVolume) AudioAttributes.USAGE_ALARM
+                else AudioAttributes.USAGE_NOTIFICATION_EVENT
+            )
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+    }
+
     fun hasNotificationPermission(context: Context): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
     }
 
-    fun ensureChannel(context: Context) {
-        val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
-        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+    fun ensureChannel(
+        context: Context,
+        preset: StackReminderSoundPreset = StackReminderPolicy.DEFAULT_SOUND_PRESET,
+        useAlarmVolume: Boolean = StackReminderPolicy.DEFAULT_USE_ALARM_VOLUME
+    ): String {
+        val channelId = channelIdFor(preset, useAlarmVolume)
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return channelId
+        LEGACY_CHANNEL_IDS.forEach { legacyId ->
+            runCatching { nm.deleteNotificationChannel(legacyId) }
+        }
+        if (nm.getNotificationChannel(channelId) == null) {
+            val presetLabel = context.getString(
+                when (preset) {
+                    StackReminderSoundPreset.WARM_MARIMBA -> R.string.stack_sound_preset_warm
+                    StackReminderSoundPreset.BRIGHT_CHIME -> R.string.stack_sound_preset_bright
+                    StackReminderSoundPreset.URGENT_MELODY -> R.string.stack_sound_preset_urgent
+                    StackReminderSoundPreset.SYSTEM_ALARM -> R.string.stack_sound_preset_system_alarm
+                }
+            )
+            val modeLabel = context.getString(
+                if (useAlarmVolume) R.string.stack_notif_channel_mode_alarm
+                else R.string.stack_notif_channel_mode_notif
+            )
+            val channelName = context.getString(
+                R.string.stack_notif_channel_name_with_preset,
+                presetLabel,
+                modeLabel
+            )
             nm.createNotificationChannel(
                 NotificationChannel(
-                    CHANNEL_ID,
-                    context.getString(R.string.stack_notif_channel_name),
+                    channelId,
+                    channelName,
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
                     description = context.getString(R.string.stack_notif_channel_desc)
+                    setSound(soundUriFor(context, preset), audioAttributesFor(useAlarmVolume))
                     enableVibration(true)
-                    vibrationPattern = longArrayOf(0L, 260L, 140L, 260L, 140L, 420L)
+                    vibrationPattern = VIBRATION_PATTERN
                     enableLights(true)
                     lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                     setShowBadge(true)
                 }
             )
         }
+        return channelId
     }
 
     fun buildOpenStackPendingIntent(context: Context, requestCode: Int): PendingIntent {
@@ -96,10 +169,13 @@ object StackReminderNotifier {
         isOngoing: Boolean,
         snoozeMinutes: Int,
         showSkipAction: Boolean,
-        silentUpdate: Boolean = false
+        silentUpdate: Boolean = false,
+        soundPreset: StackReminderSoundPreset = StackReminderPolicy.DEFAULT_SOUND_PRESET,
+        useAlarmVolume: Boolean = StackReminderPolicy.DEFAULT_USE_ALARM_VOLUME,
+        insistentRing: Boolean = StackReminderPolicy.DEFAULT_INSISTENT_RING
     ) {
         if (!hasNotificationPermission(context) || duePairs.isEmpty()) return
-        ensureChannel(context)
+        val channelId = ensureChannel(context, soundPreset, useAlarmVolume)
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
 
         val slot = normalizeSlot(minuteOfDay)
@@ -172,19 +248,20 @@ object StackReminderNotifier {
             snoozePi
         ).setShowsUserInterface(false).build()
 
-        val publicPlaceholder = NotificationCompat.Builder(context, CHANNEL_ID)
+        val publicPlaceholder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_health_tracker)
             .setContentTitle(title)
             .setContentText(context.getString(R.string.stack_notif_private_body))
             .build()
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+        val category = if (useAlarmVolume) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_health_tracker)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setCategory(category)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicPlaceholder)
             .setWhen(System.currentTimeMillis())
@@ -220,22 +297,30 @@ object StackReminderNotifier {
             builder.setOnlyAlertOnce(true)
         } else {
             builder.setOnlyAlertOnce(false)
-            builder.setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_LIGHTS)
+            builder.setDefaults(NotificationCompat.DEFAULT_LIGHTS)
             // Cancel before notify so One UI 7 / Android 15 + watches trigger a fresh heads-up banner, sound, and vibration
             nm.cancel(notifId)
         }
 
-        nm.notify(notifId, builder.build())
+        val notification = builder.build().apply {
+            if (!silentUpdate && insistentRing) {
+                flags = flags or Notification.FLAG_INSISTENT
+            }
+        }
+        nm.notify(notifId, notification)
     }
 
     fun postTestNotification(
         context: Context,
         snoozeMinutes: Int,
         nagEnabled: Boolean,
-        nagIntervalMin: Int
+        nagIntervalMin: Int,
+        soundPreset: StackReminderSoundPreset = StackReminderPolicy.DEFAULT_SOUND_PRESET,
+        useAlarmVolume: Boolean = StackReminderPolicy.DEFAULT_USE_ALARM_VOLUME,
+        insistentRing: Boolean = StackReminderPolicy.DEFAULT_INSISTENT_RING
     ) {
         if (!hasNotificationPermission(context)) return
-        ensureChannel(context)
+        val channelId = ensureChannel(context, soundPreset, useAlarmVolume)
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
 
         val openPi = buildOpenStackPendingIntent(context, REQ_TEST_BASE)
@@ -277,15 +362,16 @@ object StackReminderNotifier {
             context.getString(R.string.stack_notif_test_body)
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val category = if (useAlarmVolume) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER
+        val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_health_tracker)
             .setContentTitle(context.getString(R.string.stack_notif_test_title))
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setCategory(category)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_LIGHTS)
+            .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
             .setOnlyAlertOnce(false)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
@@ -295,6 +381,11 @@ object StackReminderNotifier {
             .addAction(skipTestAction)
             .setAutoCancel(true)
             .build()
+            .apply {
+                if (insistentRing) {
+                    flags = flags or Notification.FLAG_INSISTENT
+                }
+            }
 
         nm.cancel(TEST_NOTIF_ID)
         nm.notify(TEST_NOTIF_ID, notification)

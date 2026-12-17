@@ -1,7 +1,10 @@
 package com.gymtracker.app.work
 
 import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.media.AudioAttributes
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.gymtracker.app.data.db.GymTrackerDatabase
@@ -15,9 +18,12 @@ import com.gymtracker.app.data.repo.SupplementRepository
 import com.gymtracker.app.domain.ActiveReminderStatus
 import com.gymtracker.app.domain.ActiveStackReminderSession
 import com.gymtracker.app.domain.StackDayClock
+import com.gymtracker.app.domain.StackReminderSoundPreset
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -116,5 +122,48 @@ class StackReminderReconciliationTest {
         val afterSecond = prefsRepo.getActiveStackRemindersOnce()
         assertNull(afterSecond[slotMin])
         assertTrue(afterSecond.isEmpty())
+    }
+
+    @Test
+    fun reminderSoundPrefs_defaultAndRoundTrip_andNotifierCreatesImmutableChannels() = runTest {
+        val defaults = prefsRepo.getOnce()
+        assertEquals(StackReminderSoundPreset.WARM_MARIMBA, defaults.stackReminderSoundPreset)
+        assertTrue(defaults.stackReminderUseAlarmVolume)
+        assertFalse(defaults.stackReminderInsistentRing)
+
+        prefsRepo.setStackReminderSoundPreset(StackReminderSoundPreset.URGENT_MELODY)
+        prefsRepo.setStackReminderUseAlarmVolume(false)
+        prefsRepo.setStackReminderInsistentRing(true)
+
+        val updated = prefsRepo.getOnce()
+        assertEquals(StackReminderSoundPreset.URGENT_MELODY, updated.stackReminderSoundPreset)
+        assertFalse(updated.stackReminderUseAlarmVolume)
+        assertTrue(updated.stackReminderInsistentRing)
+
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        nm.createNotificationChannel(NotificationChannel("stack_reminders_v3", "Legacy v3", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel("stack_reminders_v2", "Legacy v2", NotificationManager.IMPORTANCE_HIGH))
+
+        val alarmChannelId = StackReminderNotifier.ensureChannel(
+            context = context,
+            preset = StackReminderSoundPreset.WARM_MARIMBA,
+            useAlarmVolume = true
+        )
+        assertEquals("stack_reminders_v4_warm_alarm", alarmChannelId)
+        assertNull(nm.getNotificationChannel("stack_reminders_v3"))
+        assertNull(nm.getNotificationChannel("stack_reminders_v2"))
+
+        val alarmChannel = nm.getNotificationChannel(alarmChannelId)
+        assertNotNull(alarmChannel)
+        assertEquals(AudioAttributes.USAGE_ALARM, alarmChannel!!.audioAttributes.usage)
+
+        val notifChannelId = StackReminderNotifier.ensureChannel(
+            context = context,
+            preset = StackReminderSoundPreset.BRIGHT_CHIME,
+            useAlarmVolume = false
+        )
+        val notifChannel = nm.getNotificationChannel(notifChannelId)
+        assertNotNull(notifChannel)
+        assertEquals(AudioAttributes.USAGE_NOTIFICATION_EVENT, notifChannel!!.audioAttributes.usage)
     }
 }

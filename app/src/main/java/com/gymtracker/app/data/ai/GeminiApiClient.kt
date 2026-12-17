@@ -23,10 +23,25 @@ import javax.inject.Singleton
 
 class GeminiHttpException(
     val httpCode: Int,
-    override val message: String
+    override val message: String,
+    val modelId: String? = null
 ) : IOException(message) {
+    val isAuthOrKeyError: Boolean
+        get() = httpCode == 401 ||
+            httpCode == 403 ||
+            (httpCode == 400 && (
+                message.contains("API_KEY_INVALID", ignoreCase = true) ||
+                    message.contains("API key not valid", ignoreCase = true) ||
+                    message.contains("API key expired", ignoreCase = true) ||
+                    message.contains("invalid api key", ignoreCase = true)
+                ))
+
     val isFallbackEligible: Boolean
-        get() = httpCode == 429 || httpCode == 404 || httpCode == 503 || httpCode == 500
+        get() = httpCode == 429 ||
+            httpCode == 404 ||
+            httpCode == 503 ||
+            httpCode == 500 ||
+            (httpCode == 400 && !isAuthOrKeyError)
 }
 
 @Serializable
@@ -102,6 +117,7 @@ class GeminiApiClient @Inject constructor() {
         systemPrompt: String,
         userPrompt: String,
         responseMimeType: String? = null,
+        responseSchema: JsonObject? = null,
         useGoogleSearch: Boolean = false,
         relaxedSafetySettings: Boolean = false,
         temperature: Double = 0.4,
@@ -109,64 +125,20 @@ class GeminiApiClient @Inject constructor() {
         minimalThinking: Boolean = false,
         readTimeoutMs: Int = READ_TIMEOUT_FAST_MS
     ): GeminiGenerationResult = withContext(Dispatchers.IO) {
-        val isGemma = model.lowercase().contains("gemma")
-        fun buildBody(includeThinkingConfig: Boolean): String = buildJsonObject {
-            if (!isGemma && systemPrompt.isNotBlank()) {
-                put("systemInstruction", buildJsonObject {
-                    put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", JsonPrimitive(systemPrompt)) })
-                    })
-                })
-            }
-            val effectiveUserPrompt = if (isGemma && systemPrompt.isNotBlank()) {
-                "$systemPrompt\n\n$userPrompt"
-            } else {
-                userPrompt
-            }
-            put("contents", buildJsonArray {
-                add(buildJsonObject {
-                    put("role", JsonPrimitive("user"))
-                    put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", JsonPrimitive(effectiveUserPrompt)) })
-                    })
-                })
-            })
-            if (useGoogleSearch) {
-                put("tools", buildJsonArray {
-                    add(buildJsonObject {
-                        put("google_search", buildJsonObject {})
-                    })
-                })
-            }
-            if (relaxedSafetySettings && !isGemma) {
-                put("safetySettings", buildRelaxedSafetySettings())
-            }
-            put("generationConfig", buildJsonObject {
-                put("temperature", JsonPrimitive(temperature))
-                put("maxOutputTokens", JsonPrimitive(maxOutputTokens))
-                if (!responseMimeType.isNullOrBlank() && !isGemma && !useGoogleSearch) {
-                    put("responseMimeType", JsonPrimitive(responseMimeType))
-                }
-                if (includeThinkingConfig && !isGemma) {
-                    put("thinkingConfig", buildJsonObject {
-                        put("thinkingBudget", JsonPrimitive(0))
-                    })
-                }
-            })
-        }.toString()
-
-        if (minimalThinking && !isGemma) {
-            try {
-                executeGenerateContent(apiKey, model, buildBody(includeThinkingConfig = true), readTimeoutMs)
-            } catch (e: GeminiHttpException) {
-                if (e.httpCode == 400 && e.message.contains("thinking", ignoreCase = true)) {
-                    executeGenerateContent(apiKey, model, buildBody(includeThinkingConfig = false), readTimeoutMs)
-                } else {
-                    throw e
-                }
-            }
-        } else {
-            executeGenerateContent(apiKey, model, buildBody(includeThinkingConfig = false), readTimeoutMs)
+        executeWithThinkingFallback(model = model, minimalThinking = minimalThinking) { includeThinking ->
+            val body = buildGenerateContentRequestBody(
+                model = model,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                responseMimeType = responseMimeType,
+                responseSchema = responseSchema,
+                useGoogleSearch = useGoogleSearch,
+                relaxedSafetySettings = relaxedSafetySettings,
+                temperature = temperature,
+                maxOutputTokens = maxOutputTokens,
+                includeThinkingConfig = includeThinking
+            )
+            executeGenerateContent(apiKey, model, body, readTimeoutMs)
         }
     }
 
@@ -178,6 +150,7 @@ class GeminiApiClient @Inject constructor() {
         responseMimeType: String? = null,
         readTimeoutMs: Int = READ_TIMEOUT_VISION_MS
     ): String = withContext(Dispatchers.IO) {
+        val isGemma = isGemmaModel(model)
         val parts = buildJsonArray {
             add(buildJsonObject { put("text", JsonPrimitive(instruction)) })
             imageParts.forEach { (mimeType, bytes) ->
@@ -201,27 +174,13 @@ class GeminiApiClient @Inject constructor() {
             put("generationConfig", buildJsonObject {
                 put("temperature", JsonPrimitive(0.1))
                 put("maxOutputTokens", JsonPrimitive(3072))
-                if (!responseMimeType.isNullOrBlank()) {
+                if (!responseMimeType.isNullOrBlank() && !isGemma) {
                     put("responseMimeType", JsonPrimitive(responseMimeType))
                 }
             })
         }.toString()
 
         executeGenerateContent(apiKey, model, body, readTimeoutMs).text
-    }
-
-    private fun buildRelaxedSafetySettings(): JsonArray = buildJsonArray {
-        listOf(
-            "HARM_CATEGORY_HARASSMENT",
-            "HARM_CATEGORY_HATE_SPEECH",
-            "HARM_CATEGORY_SEXUALLY_EXPLICIT",
-            "HARM_CATEGORY_DANGEROUS_CONTENT"
-        ).forEach { cat ->
-            add(buildJsonObject {
-                put("category", JsonPrimitive(cat))
-                put("threshold", JsonPrimitive("BLOCK_NONE"))
-            })
-        }
     }
 
     private fun executeGenerateContent(
@@ -253,7 +212,7 @@ class GeminiApiClient @Inject constructor() {
             val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
             val raw = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                throw GeminiHttpException(code, parseErrorMessage(raw, code))
+                throw GeminiHttpException(code, parseErrorMessage(raw, code), cleanModel)
             }
             extractResultFromResponse(raw)
         } finally {
@@ -296,5 +255,114 @@ class GeminiApiClient @Inject constructor() {
         const val READ_TIMEOUT_FAST_MS = 25_000
         const val READ_TIMEOUT_VISION_MS = 30_000
         const val READ_TIMEOUT_DEEP_MS = 40_000
+
+        internal fun isGemmaModel(model: String): Boolean =
+            model.lowercase().contains("gemma")
+
+        internal fun supportsThinkingConfig(model: String): Boolean {
+            if (model.isBlank() || isGemmaModel(model)) return false
+            val low = model.lowercase()
+            return low.contains("gemini") &&
+                !low.contains("tts") &&
+                !low.contains("embed") &&
+                !low.contains("live") &&
+                !low.contains("image") &&
+                !low.contains("audio")
+        }
+
+        internal fun buildGenerateContentRequestBody(
+            model: String,
+            systemPrompt: String,
+            userPrompt: String,
+            responseMimeType: String? = null,
+            responseSchema: JsonObject? = null,
+            useGoogleSearch: Boolean = false,
+            relaxedSafetySettings: Boolean = false,
+            temperature: Double = 0.4,
+            maxOutputTokens: Int = 2048,
+            includeThinkingConfig: Boolean = false
+        ): String {
+            val isGemma = isGemmaModel(model)
+            return buildJsonObject {
+                if (!isGemma && systemPrompt.isNotBlank()) {
+                    put("systemInstruction", buildJsonObject {
+                        put("parts", buildJsonArray {
+                            add(buildJsonObject { put("text", JsonPrimitive(systemPrompt)) })
+                        })
+                    })
+                }
+                val effectiveUserPrompt = if (isGemma && systemPrompt.isNotBlank()) {
+                    "$systemPrompt\n\n$userPrompt"
+                } else {
+                    userPrompt
+                }
+                put("contents", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", JsonPrimitive("user"))
+                        put("parts", buildJsonArray {
+                            add(buildJsonObject { put("text", JsonPrimitive(effectiveUserPrompt)) })
+                        })
+                    })
+                })
+                if (useGoogleSearch && !isGemma) {
+                    put("tools", buildJsonArray {
+                        add(buildJsonObject {
+                            put("google_search", buildJsonObject {})
+                        })
+                    })
+                }
+                if (relaxedSafetySettings && !isGemma) {
+                    put("safetySettings", buildRelaxedSafetySettings())
+                }
+                put("generationConfig", buildJsonObject {
+                    put("temperature", JsonPrimitive(temperature))
+                    put("maxOutputTokens", JsonPrimitive(maxOutputTokens))
+                    if (!responseMimeType.isNullOrBlank() && !isGemma && !useGoogleSearch) {
+                        put("responseMimeType", JsonPrimitive(responseMimeType))
+                    }
+                    if (responseSchema != null && !isGemma && !useGoogleSearch) {
+                        put("responseSchema", responseSchema)
+                    }
+                    if (includeThinkingConfig && supportsThinkingConfig(model)) {
+                        put("thinkingConfig", buildJsonObject {
+                            put("thinkingBudget", JsonPrimitive(0))
+                        })
+                    }
+                })
+            }.toString()
+        }
+
+        internal suspend fun <T> executeWithThinkingFallback(
+            model: String,
+            minimalThinking: Boolean,
+            execute: suspend (includeThinkingConfig: Boolean) -> T
+        ): T {
+            if (!minimalThinking || !supportsThinkingConfig(model)) {
+                return execute(false)
+            }
+            return try {
+                execute(true)
+            } catch (e: GeminiHttpException) {
+                if (e.httpCode == 400 && !e.isAuthOrKeyError) {
+                    execute(false)
+                } else {
+                    throw e
+                }
+            }
+        }
+
+        private fun buildRelaxedSafetySettings(): JsonArray = buildJsonArray {
+            listOf(
+                "HARM_CATEGORY_HARASSMENT",
+                "HARM_CATEGORY_HATE_SPEECH",
+                "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "HARM_CATEGORY_DANGEROUS_CONTENT"
+            ).forEach { cat ->
+                add(buildJsonObject {
+                    put("category", JsonPrimitive(cat))
+                    put("threshold", JsonPrimitive("BLOCK_NONE"))
+                })
+            }
+        }
     }
 }

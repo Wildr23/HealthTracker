@@ -1523,11 +1523,12 @@ object HolisticHealthSnapshotBuilder {
             )
             DailyCaloriePoint(date = d, totalKcal = foodKcal + stackContrib.estimatedKcal)
         }
+        val tdeeWeightStart = endDate.minusDays((AdaptiveEnergyEngine.EXTENDED_WEIGHT_LOOKBACK_DAYS - 1).toLong())
         val bwMap = cleanWeights
-            .filter { !it.date.isBefore(tdeeWindowStart) && !it.date.isAfter(endDate) }
+            .filter { !it.date.isBefore(tdeeWeightStart) && !it.date.isAfter(endDate) }
             .associate { it.date to it.kg }
         val scaleMap14d = scaleReadings
-            .filterKeys { d -> !d.isBefore(tdeeWindowStart) && !d.isAfter(endDate) }
+            .filterKeys { d -> !d.isBefore(tdeeWeightStart) && !d.isAfter(endDate) }
             .mapValues { (_, snap) -> snap.weightKg }
         val weightPoints = (bwMap.keys + scaleMap14d.keys).distinct().sorted().mapNotNull { d ->
             val kg = scaleMap14d[d] ?: bwMap[d] ?: return@mapNotNull null

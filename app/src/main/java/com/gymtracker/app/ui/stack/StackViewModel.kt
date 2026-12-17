@@ -42,10 +42,12 @@ import com.gymtracker.app.domain.StackRecommendationCard
 import com.gymtracker.app.domain.StackRecommendationEngine
 import com.gymtracker.app.domain.StackRecommendationInput
 import com.gymtracker.app.domain.StackReminderPolicy
+import com.gymtracker.app.domain.StackReminderSoundPreset
 import com.gymtracker.app.domain.StackTimeSlot
 import com.gymtracker.app.domain.SupplementInteractionEngine
 import com.gymtracker.app.domain.SupplementRecommendation
 import com.gymtracker.app.domain.SupplementScheduleEngine
+import com.gymtracker.app.ui.common.PrivateCameraCapture
 import com.gymtracker.app.work.NextReminderInfo
 import com.gymtracker.app.work.StackReminderScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -57,6 +59,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import java.io.File
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
@@ -145,6 +148,9 @@ data class StackUiState(
     val nagIntervalMinutes: Int = StackReminderPolicy.DEFAULT_NAG_INTERVAL_MIN,
     val nagMaxMinutes: Int = StackReminderPolicy.DEFAULT_NAG_MAX_MIN,
     val snoozeMinutes: Int = StackReminderPolicy.DEFAULT_SNOOZE_MIN,
+    val reminderSoundPreset: StackReminderSoundPreset = StackReminderPolicy.DEFAULT_SOUND_PRESET,
+    val reminderUseAlarmVolume: Boolean = StackReminderPolicy.DEFAULT_USE_ALARM_VOLUME,
+    val reminderInsistentRing: Boolean = StackReminderPolicy.DEFAULT_INSISTENT_RING,
     val activeReminderSessions: List<ActiveStackReminderUi> = emptyList(),
     val nextReminder: NextReminderInfo? = null,
     val isStackEmpty: Boolean = true,
@@ -549,6 +555,9 @@ class StackViewModel @Inject constructor(
             nagIntervalMinutes = prefs.stackReminderNagIntervalMin,
             nagMaxMinutes = prefs.stackReminderNagMaxMin,
             snoozeMinutes = prefs.stackReminderSnoozeMin,
+            reminderSoundPreset = prefs.stackReminderSoundPreset,
+            reminderUseAlarmVolume = prefs.stackReminderUseAlarmVolume,
+            reminderInsistentRing = prefs.stackReminderInsistentRing,
             activeReminderSessions = activeSessionsUi,
             nextReminder = nextRem,
             isStackEmpty = visibleStack.isEmpty(),
@@ -799,6 +808,24 @@ class StackViewModel @Inject constructor(
         }
     }
 
+    fun setReminderSoundPreset(preset: StackReminderSoundPreset) {
+        viewModelScope.launch {
+            prefsRepo.setStackReminderSoundPreset(preset)
+        }
+    }
+
+    fun setReminderUseAlarmVolume(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setStackReminderUseAlarmVolume(enabled)
+        }
+    }
+
+    fun setReminderInsistentRing(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setStackReminderInsistentRing(enabled)
+        }
+    }
+
     fun takeActiveReminderSession(session: ActiveStackReminderUi) {
         viewModelScope.launch {
             val targets = session.itemIds.indices.map { idx ->
@@ -833,11 +860,18 @@ class StackViewModel @Inject constructor(
         _events.tryEmit(StackSnackbarEvent.TestReminderScheduled)
     }
 
-    fun scanSupplementBottleUri(uri: Uri, isUk: Boolean) {
-        if (aiStackFlow.value.isScanningBottle) return
+    fun scanSupplementBottleUri(uri: Uri, isUk: Boolean, tempCaptureFile: File? = null) {
+        if (aiStackFlow.value.isScanningBottle) {
+            PrivateCameraCapture.cleanupTempCapture(tempCaptureFile)
+            return
+        }
         viewModelScope.launch {
             aiStackFlow.value = aiStackFlow.value.copy(isScanningBottle = true, bottleScanError = null)
-            val path = emrAttachmentStorage.importUriToVault(uri)
+            val path = try {
+                emrAttachmentStorage.importUriToVault(uri)
+            } finally {
+                PrivateCameraCapture.cleanupTempCapture(tempCaptureFile)
+            }
             if (path == null) {
                 aiStackFlow.value = aiStackFlow.value.copy(
                     isScanningBottle = false,

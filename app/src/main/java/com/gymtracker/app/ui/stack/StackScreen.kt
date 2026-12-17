@@ -5,6 +5,9 @@ import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -60,8 +63,10 @@ import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.WbTwilight
@@ -107,6 +112,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -150,9 +156,12 @@ import com.gymtracker.app.domain.SupplementInteractionEngine
 import com.gymtracker.app.domain.SupplementRecommendation
 import com.gymtracker.app.domain.SupplementReferenceEntry
 import com.gymtracker.app.domain.holistic.StackOptimizationItem
+import com.gymtracker.app.ui.common.PhotoSourcePickerDialog
 import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.common.labelRes
+import com.gymtracker.app.ui.common.rememberPrivateCameraLauncher
+import kotlinx.coroutines.launch
 import com.gymtracker.app.ui.components.CaffeineDecayChart
 import com.gymtracker.app.ui.nutrition.NutritionTab
 import com.gymtracker.app.ui.scale.ScaleBadgePill
@@ -164,7 +173,12 @@ import com.gymtracker.app.ui.theme.GoldPr
 import com.gymtracker.app.ui.theme.ObsidianCard
 import com.gymtracker.app.domain.ActiveReminderStatus
 import com.gymtracker.app.domain.StackReminderPolicy
+import com.gymtracker.app.domain.StackReminderSoundPreset
 import com.gymtracker.app.work.NextReminderInfo
+import com.gymtracker.app.work.StackReminderNotifier
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -201,6 +215,7 @@ fun StackScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var stackSubSection by rememberSaveable { mutableIntStateOf(0) }
@@ -218,6 +233,7 @@ fun StackScreen(
     var showWebSearchDialog by rememberSaveable { mutableStateOf(false) }
     var showHistorySheet by rememberSaveable { mutableStateOf(false) }
     var showStackMoreMenu by remember { mutableStateOf(false) }
+    var showBottleSourceDialog by rememberSaveable { mutableStateOf(false) }
 
     val editingWithSchedules = remember(state.shelfItems, editingItemId) {
         val id = editingItemId ?: return@remember null
@@ -392,6 +408,10 @@ fun StackScreen(
                 val bottlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     if (uri != null) viewModel.scanSupplementBottleUri(uri, isUk)
                 }
+                val bottleCameraLauncher = rememberPrivateCameraLauncher(
+                    onPhotoCaptured = { uri, file -> viewModel.scanSupplementBottleUri(uri, isUk, tempCaptureFile = file) },
+                    onError = { msg -> scope.launch { snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short) } }
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -435,7 +455,16 @@ fun StackScreen(
                             expanded = showStackMoreMenu,
                             onDismissRequest = { showStackMoreMenu = false }
                         ) {
-                            if (state.hasGeminiKey) {
+                            if (showBottleSourceDialog) {
+                    PhotoSourcePickerDialog(
+                        title = stringResource(R.string.photo_source_bottle_title),
+                        onTakePhoto = { bottleCameraLauncher() },
+                        onPickGallery = { bottlePicker.launch(arrayOf("image/*")) },
+                        onDismiss = { showBottleSourceDialog = false }
+                    )
+                }
+
+                if (state.hasGeminiKey) {
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -449,7 +478,7 @@ fun StackScreen(
                                     enabled = !state.isScanningBottle,
                                     onClick = {
                                         showStackMoreMenu = false
-                                        bottlePicker.launch(arrayOf("image/*"))
+                                        showBottleSourceDialog = true
                                     }
                                 )
                                 DropdownMenuItem(
@@ -488,6 +517,15 @@ fun StackScreen(
                             )
                         }
                     }
+                }
+
+                if (showBottleSourceDialog) {
+                    PhotoSourcePickerDialog(
+                        title = stringResource(R.string.photo_source_bottle_title),
+                        onTakePhoto = { bottleCameraLauncher() },
+                        onPickGallery = { bottlePicker.launch(arrayOf("image/*")) },
+                        onDismiss = { showBottleSourceDialog = false }
+                    )
                 }
 
                 if (state.hasGeminiKey) {
@@ -709,6 +747,9 @@ fun StackScreen(
                         onSelectNagInterval = { viewModel.setNagIntervalMinutes(it) },
                         onSelectNagMaxMinutes = { viewModel.setNagMaxMinutes(it) },
                         onSelectSnoozeMinutes = { viewModel.setSnoozeMinutes(it) },
+                        onSelectSoundPreset = { viewModel.setReminderSoundPreset(it) },
+                        onToggleUseAlarmVolume = { viewModel.setReminderUseAlarmVolume(it) },
+                        onToggleInsistentRing = { viewModel.setReminderInsistentRing(it) },
                         onTestPush = {
                             if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -2239,10 +2280,80 @@ private fun StackInventoryTab(
     onSelectNagInterval: (Int) -> Unit,
     onSelectNagMaxMinutes: (Int) -> Unit,
     onSelectSnoozeMinutes: (Int) -> Unit,
+    onSelectSoundPreset: (StackReminderSoundPreset) -> Unit,
+    onToggleUseAlarmVolume: (Boolean) -> Unit,
+    onToggleInsistentRing: (Boolean) -> Unit,
     onTestPush: () -> Unit,
     onEditItem: (StackShelfItemUi) -> Unit,
     onRestockItem: (StackShelfItemUi) -> Unit
 ) {
+    val context = LocalContext.current
+    val previewScope = rememberCoroutineScope()
+    var playingPreview by remember { mutableStateOf(false) }
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var activeRingtone by remember { mutableStateOf<Ringtone?>(null) }
+    var ringtoneStopJob by remember { mutableStateOf<Job?>(null) }
+
+    fun stopSoundPreview() {
+        ringtoneStopJob?.cancel()
+        ringtoneStopJob = null
+        runCatching { activeRingtone?.stop() }
+        activeRingtone = null
+        runCatching { mediaPlayer?.stop() }
+        runCatching { mediaPlayer?.release() }
+        mediaPlayer = null
+        playingPreview = false
+    }
+
+    fun toggleSoundPreview() {
+        if (playingPreview) {
+            stopSoundPreview()
+            return
+        }
+        val attrs = StackReminderNotifier.audioAttributesFor(state.reminderUseAlarmVolume)
+        val rawRes = StackReminderNotifier.rawResIdFor(state.reminderSoundPreset)
+        if (rawRes != null) {
+            runCatching {
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(attrs)
+                    context.resources.openRawResourceFd(rawRes).use { afd ->
+                        setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    }
+                    setOnCompletionListener { stopSoundPreview() }
+                    setOnErrorListener { _, _, _ ->
+                        stopSoundPreview()
+                        true
+                    }
+                    prepare()
+                    start()
+                }
+                mediaPlayer = mp
+                playingPreview = true
+            }.onFailure { stopSoundPreview() }
+        } else {
+            val uri = StackReminderNotifier.soundUriFor(context, state.reminderSoundPreset) ?: return
+            runCatching {
+                val rt = RingtoneManager.getRingtone(context, uri)?.apply {
+                    audioAttributes = attrs
+                    play()
+                } ?: return
+                activeRingtone = rt
+                playingPreview = true
+                ringtoneStopJob = previewScope.launch {
+                    delay(5_000L)
+                    stopSoundPreview()
+                }
+            }.onFailure { stopSoundPreview() }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { stopSoundPreview() }
+    }
+
+    LaunchedEffect(state.reminderSoundPreset, state.reminderUseAlarmVolume) {
+        stopSoundPreview()
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
@@ -2381,6 +2492,128 @@ private fun StackInventoryTab(
                                         label = { Text(stringResource(R.string.stack_min_short, snoozeMin)) }
                                     )
                                 }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.stack_sound_title),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                AssistChip(
+                                    onClick = { toggleSoundPreview() },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (playingPreview) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(
+                                                if (playingPreview) R.string.stack_sound_preview_stop
+                                                else R.string.stack_sound_preview_play
+                                            ),
+                                            maxLines = 1
+                                        )
+                                    }
+                                )
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                StackReminderSoundPreset.entries.forEach { preset ->
+                                    FilterChip(
+                                        selected = state.reminderSoundPreset == preset,
+                                        onClick = { onSelectSoundPreset(preset) },
+                                        label = { Text(stringResource(preset.labelRes()), maxLines = 1) }
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.stack_sound_alarm_volume_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.stack_sound_alarm_volume_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = state.reminderUseAlarmVolume,
+                                    onCheckedChange = onToggleUseAlarmVolume
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.stack_sound_insistent_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.stack_sound_insistent_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = state.reminderInsistentRing,
+                                    onCheckedChange = onToggleInsistentRing
+                                )
+                            }
+
+                            TextButton(
+                                onClick = {
+                                    val channelId = StackReminderNotifier.ensureChannel(
+                                        context = context,
+                                        preset = state.reminderSoundPreset,
+                                        useAlarmVolume = state.reminderUseAlarmVolume
+                                    )
+                                    val channelIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+                                    }
+                                    runCatching { context.startActivity(channelIntent) }
+                                        .onFailure {
+                                            val appIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            }
+                                            runCatching { context.startActivity(appIntent) }
+                                        }
+                                },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.stack_sound_system_channel_btn),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }

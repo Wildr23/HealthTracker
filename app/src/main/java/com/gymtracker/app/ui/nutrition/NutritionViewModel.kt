@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gymtracker.app.data.ai.FoodAiParser
 import com.gymtracker.app.data.ai.FoodParseStage
+import com.gymtracker.app.data.ai.GeminiHttpException
 import com.gymtracker.app.data.ai.ParsedFoodItem
 import com.gymtracker.app.data.db.DailyVitalsEntity
 import com.gymtracker.app.data.db.FoodLogEntity
@@ -35,6 +36,7 @@ import com.gymtracker.app.domain.MealRecommendationPlan
 import com.gymtracker.app.domain.MealSuggestion
 import com.gymtracker.app.domain.StackDayClock
 import com.gymtracker.app.domain.StackProteinContribution
+import com.gymtracker.app.ui.common.PrivateCameraCapture
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -50,12 +52,17 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.util.UUID
 import javax.inject.Inject
+import javax.net.ssl.SSLException
 import kotlin.math.roundToInt
 
 enum class NutritionErrorKind {
@@ -63,6 +70,22 @@ enum class NutritionErrorKind {
     IMAGE_READ_FAILED,
     AI_NETWORK_ERROR
 }
+
+enum class NutritionAiErrorKind {
+    API_KEY_MISSING,
+    API_KEY_INVALID,
+    RATE_LIMITED,
+    NETWORK_TIMEOUT,
+    INVALID_ARGUMENT,
+    SERVICE_UNAVAILABLE,
+    EMPTY_IDEAS,
+    GENERIC
+}
+
+data class NutritionAiError(
+    val kind: NutritionAiErrorKind,
+    val codeHint: String? = null
+)
 
 data class NutritionDraftItem(
     val key: String = UUID.randomUUID().toString(),
@@ -177,6 +200,7 @@ data class NutritionUiState(
     val isScanningPhoto: Boolean = false,
     val parseErrorKind: NutritionErrorKind? = null,
     val parseErrorDetail: String? = null,
+    val parseErrorAi: NutritionAiError? = null,
     val previewDrafts: List<NutritionDraftItem> = emptyList(),
     val previewUsedOfflineFallback: Boolean = false,
     val previewModelUsed: String? = null,
@@ -190,7 +214,7 @@ data class NutritionUiState(
     val mealRecommendationPlan: MealRecommendationPlan? = null,
     val aiMealIdeas: List<MealSuggestion> = emptyList(),
     val isLoadingAiMealIdeas: Boolean = false,
-    val aiMealIdeasError: String? = null
+    val aiMealIdeasError: NutritionAiError? = null
 )
 
 sealed interface NutritionSnackbarEvent {
@@ -366,6 +390,7 @@ class NutritionViewModel @Inject constructor(
             isScanningPhoto = input.isScanningPhoto,
             parseErrorKind = input.parseErrorKind,
             parseErrorDetail = input.parseErrorDetail,
+            parseErrorAi = input.parseErrorAi,
             previewDrafts = input.previewDrafts,
             previewUsedOfflineFallback = input.previewUsedOfflineFallback,
             previewModelUsed = input.previewModelUsed,
@@ -401,7 +426,7 @@ class NutritionViewModel @Inject constructor(
     fun goToToday() = setSelectedDayOffset(0)
 
     fun setQuickInputText(text: String) {
-        inputStateFlow.update { it.copy(quickInputText = text, parseErrorKind = null, parseErrorDetail = null) }
+        inputStateFlow.update { it.copy(quickInputText = text, parseErrorKind = null, parseErrorDetail = null, parseErrorAi = null) }
     }
 
     fun setSelectedMealType(mealType: MealType) {
@@ -409,7 +434,7 @@ class NutritionViewModel @Inject constructor(
     }
 
     fun clearParseError() {
-        inputStateFlow.update { it.copy(parseErrorKind = null, parseErrorDetail = null) }
+        inputStateFlow.update { it.copy(parseErrorKind = null, parseErrorDetail = null, parseErrorAi = null) }
     }
 
     fun cancelFoodParsing() {
@@ -436,7 +461,8 @@ class NutritionViewModel @Inject constructor(
                     isParsingText = true,
                     parseStage = FoodParseStage.CHECKING_CATALOG,
                     parseErrorKind = null,
-                    parseErrorDetail = null
+                    parseErrorDetail = null,
+                    parseErrorAi = null
                 )
             }
             val result = runCatching {
@@ -465,7 +491,12 @@ class NutritionViewModel @Inject constructor(
                         isParsingText = false,
                         parseStage = null,
                         parseErrorKind = kind,
-                        parseErrorDetail = conciseDetail(warn)
+                        parseErrorDetail = conciseDetail(warn),
+                        parseErrorAi = if (kind == NutritionErrorKind.AI_NETWORK_ERROR) {
+                            classifyAiErrorMessage(warn)
+                        } else {
+                            null
+                        }
                     )
                 }
                 return@launch
@@ -486,23 +517,31 @@ class NutritionViewModel @Inject constructor(
                     lastDismissedUsedOfflineFallback = result.usedOfflineFallback,
                     lastDismissedModelUsed = result.modelUsed,
                     parseErrorKind = null,
-                    parseErrorDetail = null
+                    parseErrorDetail = null,
+                    parseErrorAi = null
                 )
             }
         }
     }
 
-    fun scanFoodPhoto(uri: Uri) {
+    fun scanFoodPhoto(uri: Uri, tempCaptureFile: File? = null) {
         val cur = inputStateFlow.value
-        if (cur.isScanningPhoto || cur.isParsingText) return
+        if (cur.isScanningPhoto || cur.isParsingText) {
+            PrivateCameraCapture.cleanupTempCapture(tempCaptureFile)
+            return
+        }
 
         activeParseJob?.cancel()
         activeParseJob = viewModelScope.launch {
             inputStateFlow.update {
-                it.copy(isScanningPhoto = true, parseStage = FoodParseStage.CALCULATING_AI, parseErrorKind = null, parseErrorDetail = null)
+                it.copy(isScanningPhoto = true, parseStage = FoodParseStage.CALCULATING_AI, parseErrorKind = null, parseErrorDetail = null, parseErrorAi = null)
             }
             Log.d(TAG, "scanFoodPhoto started uri=$uri")
-            val encoded = photoEncoder.encodeUriToJpeg(uri)
+            val encoded = try {
+                photoEncoder.encodeUriToJpeg(uri)
+            } finally {
+                PrivateCameraCapture.cleanupTempCapture(tempCaptureFile)
+            }
             if (encoded is FoodPhotoEncodeResult.Failure) {
                 Log.w(TAG, "scanFoodPhoto decode failed: ${encoded.reason}")
                 inputStateFlow.update {
@@ -510,7 +549,8 @@ class NutritionViewModel @Inject constructor(
                         isScanningPhoto = false,
                         parseStage = null,
                         parseErrorKind = NutritionErrorKind.IMAGE_READ_FAILED,
-                        parseErrorDetail = conciseDetail(encoded.reason)
+                        parseErrorDetail = conciseDetail(encoded.reason),
+                        parseErrorAi = null
                     )
                 }
                 return@launch
@@ -544,7 +584,12 @@ class NutritionViewModel @Inject constructor(
                         isScanningPhoto = false,
                         parseStage = null,
                         parseErrorKind = kind,
-                        parseErrorDetail = conciseDetail(warn)
+                        parseErrorDetail = conciseDetail(warn),
+                        parseErrorAi = if (kind == NutritionErrorKind.AI_NETWORK_ERROR) {
+                            classifyAiErrorMessage(warn)
+                        } else {
+                            null
+                        }
                     )
                 }
                 return@launch
@@ -566,7 +611,8 @@ class NutritionViewModel @Inject constructor(
                     lastDismissedUsedOfflineFallback = result.usedOfflineFallback,
                     lastDismissedModelUsed = result.modelUsed,
                     parseErrorKind = null,
-                    parseErrorDetail = null
+                    parseErrorDetail = null,
+                    parseErrorAi = null
                 )
             }
         }
@@ -848,7 +894,7 @@ class NutritionViewModel @Inject constructor(
                 aiIdeasStateFlow.update {
                     it.copy(
                         isLoading = false,
-                        error = conciseDetail(err.message)
+                        error = classifyAiError(err)
                     )
                 }
             }
@@ -949,6 +995,7 @@ class NutritionViewModel @Inject constructor(
         val isScanningPhoto: Boolean = false,
         val parseErrorKind: NutritionErrorKind? = null,
         val parseErrorDetail: String? = null,
+        val parseErrorAi: NutritionAiError? = null,
         val previewDrafts: List<NutritionDraftItem> = emptyList(),
         val previewUsedOfflineFallback: Boolean = false,
         val previewModelUsed: String? = null,
@@ -966,7 +1013,7 @@ class NutritionViewModel @Inject constructor(
     private data class AiMealIdeasState(
         val ideas: List<MealSuggestion> = emptyList(),
         val isLoading: Boolean = false,
-        val error: String? = null
+        val error: NutritionAiError? = null
     )
 
     private data class EnergySources(
@@ -986,6 +1033,94 @@ class NutritionViewModel @Inject constructor(
     companion object {
         private const val TAG = "NutritionViewModel"
         const val MIN_DAY_OFFSET: Int = -30
+
+        private val ROUTER_MODEL_HTTP_REGEX = Regex("""([A-Za-z0-9._-]+)\s*->\s*HTTP\s*(\d{3})""")
+        private val HTTP_CODE_REGEX = Regex("""HTTP\s*(\d{3})""")
+
+        internal fun classifyAiError(error: Throwable?): NutritionAiError {
+            if (error == null) return NutritionAiError(NutritionAiErrorKind.GENERIC)
+            var geminiEx: GeminiHttpException? = null
+            var isNetwork = false
+            var cur: Throwable? = error
+            while (cur != null) {
+                if (cur is GeminiHttpException && geminiEx == null) {
+                    geminiEx = cur
+                }
+                if (cur is UnknownHostException ||
+                    cur is ConnectException ||
+                    cur is SocketTimeoutException ||
+                    cur is SSLException
+                ) {
+                    isNetwork = true
+                }
+                cur = cur.cause
+            }
+
+            if (geminiEx != null) {
+                val hint = listOfNotNull(
+                    geminiEx.modelId?.takeIf { it.isNotBlank() },
+                    "HTTP ${geminiEx.httpCode}"
+                ).joinToString(" • ").ifBlank { null }
+                val kind = when {
+                    geminiEx.isAuthOrKeyError -> NutritionAiErrorKind.API_KEY_INVALID
+                    geminiEx.httpCode == 429 -> NutritionAiErrorKind.RATE_LIMITED
+                    geminiEx.httpCode == 400 -> NutritionAiErrorKind.INVALID_ARGUMENT
+                    geminiEx.httpCode == 404 || geminiEx.httpCode == 500 || geminiEx.httpCode == 503 ->
+                        NutritionAiErrorKind.SERVICE_UNAVAILABLE
+                    else -> NutritionAiErrorKind.GENERIC
+                }
+                return NutritionAiError(kind = kind, codeHint = hint)
+            }
+
+            if (isNetwork) {
+                return NutritionAiError(NutritionAiErrorKind.NETWORK_TIMEOUT)
+            }
+
+            return classifyAiErrorMessage(error.message)
+        }
+
+        internal fun classifyAiErrorMessage(rawMessage: String?): NutritionAiError {
+            val msg = rawMessage?.trim().orEmpty()
+            if (msg.isBlank()) return NutritionAiError(NutritionAiErrorKind.GENERIC)
+            val low = msg.lowercase()
+
+            val routerMatch = ROUTER_MODEL_HTTP_REGEX.findAll(msg).lastOrNull()
+            val codeFromMsg = routerMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
+                ?: HTTP_CODE_REGEX.find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val modelFromMsg = routerMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+            val hint = when {
+                modelFromMsg != null && codeFromMsg != null -> "$modelFromMsg • HTTP $codeFromMsg"
+                codeFromMsg != null -> "HTTP $codeFromMsg"
+                else -> null
+            }
+
+            val kind = when {
+                low.contains("not configured") || low.contains("api key is empty") ->
+                    NutritionAiErrorKind.API_KEY_MISSING
+                low.contains("api_key_invalid") ||
+                    low.contains("api key not valid") ||
+                    low.contains("api key expired") ||
+                    codeFromMsg == 401 ||
+                    codeFromMsg == 403 ->
+                    NutritionAiErrorKind.API_KEY_INVALID
+                low.contains("no meal ideas") || low.contains("підібрати ідеї страв") ->
+                    NutritionAiErrorKind.EMPTY_IDEAS
+                codeFromMsg == 429 || low.contains("quota") || low.contains("resource_exhausted") || low.contains("rate limit") ->
+                    NutritionAiErrorKind.RATE_LIMITED
+                low.contains("timeout") ||
+                    low.contains("timed out") ||
+                    low.contains("unknownhost") ||
+                    low.contains("connect") ||
+                    low.contains("ssl") ->
+                    NutritionAiErrorKind.NETWORK_TIMEOUT
+                codeFromMsg == 400 || low.contains("invalid argument") || low.contains("invalid_argument") ->
+                    NutritionAiErrorKind.INVALID_ARGUMENT
+                codeFromMsg == 404 || codeFromMsg == 500 || codeFromMsg == 503 || low.contains("unavailable") || low.contains("overloaded") ->
+                    NutritionAiErrorKind.SERVICE_UNAVAILABLE
+                else -> NutritionAiErrorKind.GENERIC
+            }
+            return NutritionAiError(kind = kind, codeHint = hint)
+        }
 
         private fun isAiOrNetworkError(warning: String?): Boolean {
             if (warning.isNullOrBlank()) return false

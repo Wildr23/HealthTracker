@@ -140,7 +140,10 @@ class StackReminderReceiver : BroadcastReceiver() {
                                 context = context,
                                 snoozeMinutes = prefs.stackReminderSnoozeMin,
                                 nagEnabled = prefs.stackReminderNagEnabled,
-                                nagIntervalMin = prefs.stackReminderNagIntervalMin
+                                nagIntervalMin = prefs.stackReminderNagIntervalMin,
+                                soundPreset = prefs.stackReminderSoundPreset,
+                                useAlarmVolume = prefs.stackReminderUseAlarmVolume,
+                                insistentRing = prefs.stackReminderInsistentRing
                             )
                         }
                         ACTION_TEST_ACTION -> {
@@ -232,7 +235,10 @@ class StackReminderReceiver : BroadcastReceiver() {
             isFinalPing = false,
             isOngoing = prefs.stackReminderNagEnabled,
             snoozeMinutes = prefs.stackReminderSnoozeMin,
-            showSkipAction = prefs.stackReminderNagEnabled
+            showSkipAction = prefs.stackReminderNagEnabled,
+            soundPreset = prefs.stackReminderSoundPreset,
+            useAlarmVolume = prefs.stackReminderUseAlarmVolume,
+            insistentRing = prefs.stackReminderInsistentRing
         )
     }
 
@@ -306,7 +312,10 @@ class StackReminderReceiver : BroadcastReceiver() {
             isFinalPing = isFinal,
             isOngoing = !isFinal,
             snoozeMinutes = prefs.stackReminderSnoozeMin,
-            showSkipAction = !isFinal
+            showSkipAction = !isFinal,
+            soundPreset = prefs.stackReminderSoundPreset,
+            useAlarmVolume = prefs.stackReminderUseAlarmVolume,
+            insistentRing = prefs.stackReminderInsistentRing
         )
     }
 
@@ -364,7 +373,10 @@ class StackReminderReceiver : BroadcastReceiver() {
             isFinalPing = false,
             isOngoing = prefs.stackReminderNagEnabled,
             snoozeMinutes = prefs.stackReminderSnoozeMin,
-            showSkipAction = prefs.stackReminderNagEnabled
+            showSkipAction = prefs.stackReminderNagEnabled,
+            soundPreset = prefs.stackReminderSoundPreset,
+            useAlarmVolume = prefs.stackReminderUseAlarmVolume,
+            insistentRing = prefs.stackReminderInsistentRing
         )
     }
 

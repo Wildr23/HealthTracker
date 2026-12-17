@@ -2,6 +2,7 @@ package com.gymtracker.app.domain
 
 import com.gymtracker.app.data.prefs.NutritionGoalMode
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -47,7 +48,9 @@ data class AdaptiveEnergyRecommendation(
     val recommendedKcal: Int,
     val calorieDeltaKcal: Int,
     val lbmRiskFlag: Boolean,
-    val plateauFlag: Boolean
+    val plateauFlag: Boolean,
+    val usedPreliminaryTrend: Boolean = false,
+    val weightLookbackDays: Int = 14
 )
 
 /**
@@ -73,6 +76,9 @@ object AdaptiveEnergyEngine {
     const val MAX_SINGLE_ADJUSTMENT_KCAL: Int = 300
     const val MIN_SAFE_RECOMMENDED_KCAL: Int = 1200
     const val MAX_SAFE_RECOMMENDED_KCAL: Int = 6000
+    const val EXTENDED_WEIGHT_LOOKBACK_DAYS: Int = 21
+    const val MIN_FALLBACK_WEIGHT_SAMPLES: Int = 4
+    const val MIN_FALLBACK_WEIGHT_SPAN_DAYS: Long = 6L
 
     fun evaluate(
         weights: List<DailyWeightPoint>,
@@ -85,13 +91,14 @@ object AdaptiveEnergyEngine {
         excludeDate: LocalDate? = null
     ): AdaptiveEnergyRecommendation {
         val windowStart = referenceDate.minusDays(13)
+        val extendedWeightStart = referenceDate.minusDays((EXTENDED_WEIGHT_LOOKBACK_DAYS - 1).toLong())
         val recentStart = referenceDate.minusDays(6)
         val priorEnd = referenceDate.minusDays(7)
 
         // Deduplicate weights per day (average if multiple readings exist for the same date)
-        val weightsByDate = weights
+        val weightsByDate21d = weights
             .filter { pt ->
-                !pt.date.isBefore(windowStart) &&
+                !pt.date.isBefore(extendedWeightStart) &&
                     !pt.date.isAfter(referenceDate) &&
                     pt.weightKg.isFinite() &&
                     pt.weightKg in 25.0..300.0
@@ -99,11 +106,13 @@ object AdaptiveEnergyEngine {
             .groupBy { it.date }
             .mapValues { (_, pts) -> pts.map { it.weightKg }.average() }
 
-        val recentWeights = weightsByDate
+        val weightsByDate14d = weightsByDate21d.filterKeys { !it.isBefore(windowStart) }
+
+        val recentWeights = weightsByDate14d
             .filterKeys { d -> !d.isBefore(recentStart) && !d.isAfter(referenceDate) }
             .values
             .toList()
-        val priorWeights = weightsByDate
+        val priorWeights = weightsByDate14d
             .filterKeys { d -> !d.isBefore(windowStart) && !d.isAfter(priorEnd) }
             .values
             .toList()
@@ -125,14 +134,43 @@ object AdaptiveEnergyEngine {
         val priorAvgW = priorWeights.takeIf { it.isNotEmpty() }?.average()
         val avgKcal = validCalories.takeIf { it.isNotEmpty() }?.average()
 
-        val hasEnoughData = validCalories.size >= MIN_VALID_CALORIE_DAYS &&
+        val hasStandardHalves = validCalories.size >= MIN_VALID_CALORIE_DAYS &&
             recentWeights.size >= MIN_WEIGHT_SAMPLES_PER_WEEK &&
             priorWeights.size >= MIN_WEIGHT_SAMPLES_PER_WEEK &&
             recentAvgW != null &&
             priorAvgW != null &&
             avgKcal != null
 
-        if (!hasEnoughData) {
+        var usedPreliminary = false
+        var lookbackDays = 14
+        var activeWeightMap = weightsByDate14d
+        val actualWeeklyDelta: Double? = when {
+            hasStandardHalves -> recentAvgW!! - priorAvgW!!
+            validCalories.size >= MIN_VALID_CALORIE_DAYS && avgKcal != null -> {
+                val ols14 = computeOlsWeeklyDelta(weightsByDate14d)
+                if (ols14 != null) {
+                    usedPreliminary = true
+                    lookbackDays = 14
+                    activeWeightMap = weightsByDate14d
+                    ols14
+                } else if (priorWeights.size < MIN_WEIGHT_SAMPLES_PER_WEEK) {
+                    val ols21 = computeOlsWeeklyDelta(weightsByDate21d)
+                    if (ols21 != null) {
+                        usedPreliminary = true
+                        lookbackDays = EXTENDED_WEIGHT_LOOKBACK_DAYS
+                        activeWeightMap = weightsByDate21d
+                        ols21
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+
+        if (actualWeeklyDelta == null || avgKcal == null) {
             return AdaptiveEnergyRecommendation(
                 status = AdaptiveEnergyStatus.INSUFFICIENT_DATA,
                 confidence = AdaptiveConfidence.INSUFFICIENT_DATA,
@@ -151,11 +189,14 @@ object AdaptiveEnergyEngine {
                 recommendedKcal = currentTargetKcal,
                 calorieDeltaKcal = 0,
                 lbmRiskFlag = false,
-                plateauFlag = false
+                plateauFlag = false,
+                usedPreliminaryTrend = false,
+                weightLookbackDays = 14
             )
         }
 
         val confidence = if (
+            !usedPreliminary &&
             validCalories.size >= HIGH_CONFIDENCE_CALORIE_DAYS &&
             recentWeights.size >= HIGH_CONFIDENCE_WEIGHT_SAMPLES_PER_WEEK &&
             priorWeights.size >= HIGH_CONFIDENCE_WEIGHT_SAMPLES_PER_WEEK
@@ -165,8 +206,7 @@ object AdaptiveEnergyEngine {
             AdaptiveConfidence.MEDIUM
         }
 
-        val actualWeeklyDelta = recentAvgW!! - priorAvgW!!
-        val estimatedTdeeRaw = avgKcal!! - (actualWeeklyDelta * KCAL_PER_KG_BODY_MASS / 7.0)
+        val estimatedTdeeRaw = avgKcal - (actualWeeklyDelta * KCAL_PER_KG_BODY_MASS / 7.0)
         val estimatedTdeeKcal = estimatedTdeeRaw.roundToInt().coerceIn(1000, 6500)
 
         // Effective target weekly rate (falls back to sensible defaults if targetWeeklyWeightDeltaKg is 0 on CUT/BULK)
@@ -178,7 +218,8 @@ object AdaptiveEnergyEngine {
         }
 
         // LBM loss risk threshold: > 1.0% body weight per week (clamped to [0.6, 1.25] kg/wk)
-        val maxSafeWeeklyLossKg = (recentAvgW * 0.01).coerceIn(0.6, 1.25)
+        val referenceWeightKg = recentAvgW ?: activeWeightMap.values.average()
+        val maxSafeWeeklyLossKg = (referenceWeightKg * 0.01).coerceIn(0.6, 1.25)
         val lbmRisk = actualWeeklyDelta < -maxSafeWeeklyLossKg
 
         val isCutGoal = goalMode == NutritionGoalMode.CUT || effectiveTargetWeeklyDelta <= -0.15
@@ -215,8 +256,8 @@ object AdaptiveEnergyEngine {
             recentWeightSamples = recentWeights.size,
             priorWeightSamples = priorWeights.size,
             avgDailyKcal = round1(avgKcal),
-            recent7dAvgWeightKg = round2(recentAvgW),
-            prior7dAvgWeightKg = round2(priorAvgW),
+            recent7dAvgWeightKg = recentAvgW?.let(::round2),
+            prior7dAvgWeightKg = priorAvgW?.let(::round2),
             actualWeeklyWeightDeltaKg = round2(actualWeeklyDelta),
             targetWeeklyWeightDeltaKg = round2(effectiveTargetWeeklyDelta),
             estimatedTdeeKcal = estimatedTdeeKcal,
@@ -224,8 +265,33 @@ object AdaptiveEnergyEngine {
             recommendedKcal = recommendedKcal,
             calorieDeltaKcal = recommendedKcal - currentTargetKcal,
             lbmRiskFlag = lbmRisk,
-            plateauFlag = plateau
+            plateauFlag = plateau,
+            usedPreliminaryTrend = usedPreliminary,
+            weightLookbackDays = lookbackDays
         )
+    }
+
+    private fun computeOlsWeeklyDelta(pointsByDate: Map<LocalDate, Double>): Double? {
+        if (pointsByDate.size < MIN_FALLBACK_WEIGHT_SAMPLES) return null
+        val sorted = pointsByDate.entries.sortedBy { it.key }
+        val firstDate = sorted.first().key
+        val lastDate = sorted.last().key
+        if (ChronoUnit.DAYS.between(firstDate, lastDate) < MIN_FALLBACK_WEIGHT_SPAN_DAYS) return null
+
+        val xs = sorted.map { ChronoUnit.DAYS.between(firstDate, it.key).toDouble() }
+        val ys = sorted.map { it.value }
+        val meanX = xs.average()
+        val meanY = ys.average()
+        var num = 0.0
+        var den = 0.0
+        for (i in xs.indices) {
+            val dx = xs[i] - meanX
+            num += dx * (ys[i] - meanY)
+            den += dx * dx
+        }
+        if (den <= 0.0) return null
+        val slopePerWeek = (num / den) * 7.0
+        return slopePerWeek.takeIf { it.isFinite() }
     }
 
     private fun round1(v: Double): Double = (v * 10.0).roundToInt() / 10.0

@@ -33,8 +33,9 @@ class AiModelRouterTest {
     @Test
     fun `routes each role to active 3x and 4x chains, skips Gemma above 12k tokens, and excludes deprecated 2_5 models`() {
         val fastShort = AiModelRouter.resolveChainForRole(AiTaskRole.FAST_TEXT, discoveredSample, estimatedTokens = 1500)
-        assertEquals("gemma-4-31b-it", fastShort.first())
-        assertTrue("gemini-3.5-flash-lite-preview" in fastShort)
+        assertEquals("gemini-3.5-flash-lite-preview", fastShort.first())
+        assertEquals("gemini-3.1-flash-lite", fastShort[1])
+        assertTrue(fastShort.indexOf("gemini-3.5-flash-lite-preview") < fastShort.indexOf("gemini-3-flash"))
         assertFalse(fastShort.any { it.contains("tts") || it.contains("live") || it.contains("2.5") })
 
         val fastLarge = AiModelRouter.resolveChainForRole(AiTaskRole.FAST_TEXT, discoveredSample, estimatedTokens = 15_000)
@@ -187,7 +188,7 @@ class AiModelRouterTest {
     }
 
     @Test
-    fun `executeChainWithFallback fast-fails immediately on offline, TLS, and HTTP 400-401-403 errors`() = runTest {
+    fun `executeChainWithFallback fast-fails on offline, TLS, and auth errors, and falls back on model-parameter 400`() = runTest {
         val chain = listOf("gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite")
 
         val fastFailErrors: List<Throwable> = listOf(
@@ -195,6 +196,7 @@ class AiModelRouterTest {
             ConnectException("refused"),
             SSLException("bad cert"),
             GeminiHttpException(400, "API_KEY_INVALID"),
+            GeminiHttpException(400, "API key not valid. Please pass a valid API key."),
             GeminiHttpException(401, "Unauthorized"),
             GeminiHttpException(403, "Forbidden")
         )
@@ -210,6 +212,81 @@ class AiModelRouterTest {
                 assertEquals("Should not retry other models on ${err.javaClass.simpleName}", 1, attempted.size)
             }
         }
+
+        // Model-specific 400 INVALID_ARGUMENT falls back to the next model in the chain
+        val fallbackAttempted = mutableListOf<String>()
+        val fallbackResult = AiModelRouter.executeChainWithFallback(AiTaskRole.FAST_TEXT, chain) { model ->
+            fallbackAttempted += model
+            if (model == "gemini-4-carbon") {
+                throw GeminiHttpException(400, "Request contains an invalid argument.", model)
+            }
+            "OK:$model"
+        }
+        assertEquals("OK:gemini-3.8-flash", fallbackResult)
+        assertEquals(listOf("gemini-4-carbon", "gemini-3.8-flash"), fallbackAttempted)
+    }
+
+    @Test
+    fun `gemma request body folds systemInstruction into user prompt and strips unsupported fields`() {
+        val body = GeminiApiClient.buildGenerateContentRequestBody(
+            model = "gemma-4-31b-it",
+            systemPrompt = "System rules",
+            userPrompt = "User question",
+            responseMimeType = "application/json",
+            useGoogleSearch = true,
+            relaxedSafetySettings = true,
+            includeThinkingConfig = true
+        )
+        assertFalse("Gemma body must not contain systemInstruction", body.contains("systemInstruction"))
+        assertFalse("Gemma body must not contain responseMimeType", body.contains("responseMimeType"))
+        assertFalse("Gemma body must not contain responseSchema", body.contains("responseSchema"))
+        assertFalse("Gemma body must not contain thinkingConfig", body.contains("thinkingConfig"))
+        assertFalse("Gemma body must not contain google_search", body.contains("google_search"))
+        assertFalse("Gemma body must not contain safetySettings", body.contains("safetySettings"))
+        assertTrue("Gemma body must fold systemPrompt into user text", body.contains("System rules\\n\\nUser question"))
+    }
+
+    @Test
+    fun `executeWithThinkingFallback retries same Gemini model without thinkingConfig on HTTP 400`() = runTest {
+        val calls = mutableListOf<Boolean>()
+        val res = GeminiApiClient.executeWithThinkingFallback(
+            model = "gemini-3.5-flash-lite",
+            minimalThinking = true
+        ) { includeThinking ->
+            calls += includeThinking
+            if (includeThinking) {
+                throw GeminiHttpException(400, "Request contains an invalid argument.", "gemini-3.5-flash-lite")
+            }
+            "OK_NO_THINKING"
+        }
+        assertEquals("OK_NO_THINKING", res)
+        assertEquals(listOf(true, false), calls)
+
+        // API key error 400 must not retry
+        val authCalls = mutableListOf<Boolean>()
+        try {
+            GeminiApiClient.executeWithThinkingFallback(
+                model = "gemini-3.5-flash-lite",
+                minimalThinking = true
+            ) { includeThinking ->
+                authCalls += includeThinking
+                throw GeminiHttpException(400, "API_KEY_INVALID", "gemini-3.5-flash-lite")
+            }
+            fail("Expected auth exception")
+        } catch (_: GeminiHttpException) {
+            assertEquals(listOf(true), authCalls)
+        }
+
+        // Gemma never includes thinkingConfig
+        val gemmaCalls = mutableListOf<Boolean>()
+        GeminiApiClient.executeWithThinkingFallback(
+            model = "gemma-4-31b-it",
+            minimalThinking = true
+        ) { includeThinking ->
+            gemmaCalls += includeThinking
+            "OK_GEMMA"
+        }
+        assertEquals(listOf(false), gemmaCalls)
     }
 
     @Test
