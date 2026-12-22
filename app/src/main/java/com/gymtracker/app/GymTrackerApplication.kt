@@ -3,6 +3,8 @@ package com.gymtracker.app
 import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
+import com.gymtracker.app.data.prefs.ScaleSourceMode
+import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.scale.XiaomiScaleBleController
 import com.gymtracker.app.ui.common.PrivateCameraCapture
 import com.gymtracker.app.widget.WidgetRefresher
@@ -26,6 +28,9 @@ class GymTrackerApplication : Application(), Configuration.Provider {
     lateinit var xiaomiScaleBleController: XiaomiScaleBleController
 
     @Inject
+    lateinit var prefsRepo: UserPreferencesRepository
+
+    @Inject
     lateinit var stackReminderScheduler: StackReminderScheduler
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -33,10 +38,17 @@ class GymTrackerApplication : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         CloudSyncWorker.schedulePeriodic(this)
-        ScaleScanWatchdogWorker.schedulePeriodic(this)
         appScope.launch {
             runCatching { PrivateCameraCapture.sweepStaleCaptures(this@GymTrackerApplication) }
-            xiaomiScaleBleController.syncBackgroundScan()
+            val scaleMode = runCatching { prefsRepo.getOnce().scaleSourceMode }
+                .getOrDefault(ScaleSourceMode.XIAOMI_BLE)
+            if (scaleMode == ScaleSourceMode.XIAOMI_BLE) {
+                ScaleScanWatchdogWorker.schedulePeriodic(this@GymTrackerApplication)
+                xiaomiScaleBleController.syncBackgroundScan()
+            } else {
+                ScaleScanWatchdogWorker.cancelPeriodic(this@GymTrackerApplication)
+                xiaomiScaleBleController.stopBackgroundScan()
+            }
             stackReminderScheduler.rescheduleAll()
             WidgetRefresher.refreshAll(this@GymTrackerApplication)
         }

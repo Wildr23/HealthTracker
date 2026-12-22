@@ -63,6 +63,11 @@ enum class NutritionGoalMode {
     BULK
 }
 
+enum class ScaleSourceMode {
+    XIAOMI_BLE,
+    HEALTH_CONNECT
+}
+
 @Serializable
 data class TrainingCycleConfig(
     val enabled: Boolean = false,
@@ -95,6 +100,8 @@ data class UserPreferences(
     val heightCm: Int = 182,
     val birthYear: Int = 1993,
     val isMale: Boolean = true,
+    val scaleSourceMode: ScaleSourceMode = ScaleSourceMode.XIAOMI_BLE,
+    val hasCompletedOnboarding: Boolean = false,
     val scaleMacAddress: String? = null,
     val scaleName: String? = null,
     val scaleBackgroundEnabled: Boolean = true,
@@ -189,6 +196,8 @@ class UserPreferencesRepository @Inject constructor(
         val HEIGHT_CM = intPreferencesKey("height_cm")
         val BIRTH_YEAR = intPreferencesKey("birth_year")
         val IS_MALE = booleanPreferencesKey("is_male")
+        val SCALE_SOURCE_MODE = stringPreferencesKey("scale_source_mode")
+        val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
         val SCALE_MAC = stringPreferencesKey("scale_mac_address")
         val SCALE_NAME = stringPreferencesKey("scale_device_name")
         val SCALE_BG_ENABLED = booleanPreferencesKey("scale_background_enabled")
@@ -312,6 +321,10 @@ class UserPreferencesRepository @Inject constructor(
             heightCm = prefs[Keys.HEIGHT_CM] ?: 182,
             birthYear = prefs[Keys.BIRTH_YEAR] ?: 1993,
             isMale = prefs[Keys.IS_MALE] ?: true,
+            scaleSourceMode = prefs[Keys.SCALE_SOURCE_MODE]
+                ?.let { runCatching { ScaleSourceMode.valueOf(it) }.getOrNull() }
+                ?: ScaleSourceMode.XIAOMI_BLE,
+            hasCompletedOnboarding = prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false,
             scaleMacAddress = prefs[Keys.SCALE_MAC]?.takeIf { it.isNotBlank() },
             scaleName = prefs[Keys.SCALE_NAME]?.takeIf { it.isNotBlank() },
             scaleBackgroundEnabled = prefs[Keys.SCALE_BG_ENABLED] ?: true,
@@ -399,6 +412,19 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setIsMale(isMale: Boolean) {
         context.dataStore.edit { it[Keys.IS_MALE] = isMale }
+    }
+
+    suspend fun setDefaultBodyWeightKg(kg: Double) {
+        if (!kg.isFinite()) return
+        context.dataStore.edit { it[Keys.DEFAULT_BW_KG] = kg.coerceIn(25.0, 300.0) }
+    }
+
+    suspend fun setScaleSourceMode(mode: ScaleSourceMode) {
+        context.dataStore.edit { it[Keys.SCALE_SOURCE_MODE] = mode.name }
+    }
+
+    suspend fun setHasCompletedOnboarding(completed: Boolean) {
+        context.dataStore.edit { it[Keys.HAS_COMPLETED_ONBOARDING] = completed }
     }
 
     suspend fun setScaleDevice(macAddress: String, name: String?) {

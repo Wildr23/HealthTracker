@@ -26,6 +26,7 @@ import com.gymtracker.app.data.health.HcHrSample
 import com.gymtracker.app.data.health.HcPermissionState
 import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.data.health.MedicalDocumentOcrEngine
+import com.gymtracker.app.data.prefs.ScaleSourceMode
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.AiCoachRepository
@@ -96,6 +97,7 @@ data class HealthUiState(
     val selectedVitalsDays: Int = 30,
     val isSyncingVitals: Boolean = false,
     val watchSourcePackage: String? = null,
+    val scaleSourceMode: ScaleSourceMode = ScaleSourceMode.XIAOMI_BLE,
     val hcPermState: HcPermissionState? = null,
     val labReports: List<LabReportWithMarkers> = emptyList(),
     val checkupPlan: CheckupPlan = CheckupPlan(emptyList(), 0, emptyList(), emptyList(), "", ""),
@@ -306,7 +308,8 @@ class HealthViewModel @Inject constructor(
             lastWorkoutAt = lastWorkoutAt,
             today = today,
             followUpVisits = hp.emr.visits,
-            cases = hp.emr.cases
+            cases = hp.emr.cases,
+            isMale = prefs.isMale
         )
 
         val rxAlerts = hp.emr.prescriptions.associate { rx ->
@@ -335,6 +338,7 @@ class HealthViewModel @Inject constructor(
             selectedVitalsDays = ctrl.vitals.vitalsDays,
             isSyncingVitals = ctrl.vitals.syncingVitals,
             watchSourcePackage = prefs.watchSourcePackage,
+            scaleSourceMode = prefs.scaleSourceMode,
             hcPermState = ctrl.vitals.hcPermState,
             labReports = hp.labs,
             checkupPlan = checkupPlan,
@@ -395,6 +399,9 @@ class HealthViewModel @Inject constructor(
                 if (p.coreReadGranted) {
                     vitalsRepository.syncFromHealthConnect(60)
                 }
+                if (p.scaleReadGranted && prefsRepo.getOnce().scaleSourceMode == ScaleSourceMode.HEALTH_CONNECT) {
+                    scaleReadingsRepository.importFromHealthConnect(90)
+                }
             }
             lastVitalsSyncFinishedMs = System.currentTimeMillis()
             syncingVitals.value = false
@@ -405,9 +412,29 @@ class HealthViewModel @Inject constructor(
         syncVitalsFromWatch()
     }
 
+    fun syncScaleFromHealthConnect() {
+        if (syncingVitals.value) return
+        viewModelScope.launch {
+            syncingVitals.value = true
+            runCatching {
+                val p = healthDataSource.getPermissionState()
+                hcPermStateFlow.value = p
+                if (p.scaleReadGranted) {
+                    scaleReadingsRepository.importFromHealthConnect(90)
+                }
+            }
+            syncingVitals.value = false
+        }
+    }
+
     fun permissionsToRequest(): Set<String> {
         val st = hcPermStateFlow.value
-        val core = healthDataSource.requiredCorePermissions() + healthDataSource.scaleWritePermissions()
+        val scaleWrite = if (uiState.value.scaleSourceMode == ScaleSourceMode.XIAOMI_BLE) {
+            healthDataSource.scaleWritePermissions()
+        } else {
+            emptySet()
+        }
+        val core = healthDataSource.requiredCorePermissions() + scaleWrite
         return if (st != null) core + healthDataSource.optionalHistoryAndBgPermissions(st) else core
     }
 
@@ -757,8 +784,9 @@ class HealthViewModel @Inject constructor(
                         (draft.markers.size / 2).coerceAtLeast(1)
                 }
                 if (duplicate) continue
+                val isMale = uiState.value.isMale
                 val markers = draft.markers.mapNotNull { m ->
-                    val spec = LabReferenceCatalog.findByCode(m.markerCode) ?: return@mapNotNull null
+                    val spec = LabReferenceCatalog.findByCode(m.markerCode, isMale) ?: return@mapNotNull null
                     LabMarkerEntity(
                         labReportId = 0L,
                         markerCode = spec.code,
@@ -944,7 +972,8 @@ class HealthViewModel @Inject constructor(
             activeCases = s.medicalCases,
             prescriptions = s.prescriptions,
             stack = s.activeStack,
-            latestLabs = s.labReports
+            latestLabs = s.labReports,
+            isMale = s.isMale
         )
     }
 

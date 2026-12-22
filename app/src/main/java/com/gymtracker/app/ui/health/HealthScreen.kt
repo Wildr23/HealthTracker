@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Height
 import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.MonitorWeight
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -125,6 +126,7 @@ import com.gymtracker.app.data.db.HealthEventType
 import com.gymtracker.app.data.db.LabMarkerEntity
 import com.gymtracker.app.data.db.LabReportEntity
 import com.gymtracker.app.data.db.LabReportWithMarkers
+import com.gymtracker.app.data.prefs.ScaleSourceMode
 import com.gymtracker.app.domain.BodyCompositionMetric
 import com.gymtracker.app.domain.GymReadinessDecision
 import com.gymtracker.app.domain.BodyMetricRange
@@ -145,6 +147,7 @@ import com.gymtracker.app.ui.common.formatDateShort
 import com.gymtracker.app.ui.common.formatInstantShort
 import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.common.openWatchCompanionApp
+import com.gymtracker.app.ui.common.resolveWatchSourceDisplayName
 import com.gymtracker.app.ui.common.rememberPrivateCameraLauncher
 import com.gymtracker.app.ui.components.BodyCompositionMetricChart
 import com.gymtracker.app.ui.components.BodyMapCanvas
@@ -320,6 +323,7 @@ fun HealthScreen(
                 onOpenSleepDetail = onOpenSleepDetail,
                 onOpenWatchActivity = onOpenWatchActivity,
                 onOpenXiaomiScale = onOpenXiaomiScale,
+                onSyncScaleHc = viewModel::syncScaleFromHealthConnect,
                 onOpenBodyAnalytics = { showBodyAnalyticsSheet = true },
                 onOpenBodyStats = { showBodyStatsSheet = true }
             )
@@ -461,9 +465,14 @@ private fun VitalsReadinessTab(
     onOpenSleepDetail: (String?) -> Unit,
     onOpenWatchActivity: () -> Unit,
     onOpenXiaomiScale: () -> Unit,
+    onSyncScaleHc: () -> Unit,
     onOpenBodyAnalytics: () -> Unit,
     onOpenBodyStats: () -> Unit
 ) {
+    val context = LocalContext.current
+    val watchDisplayName = remember(context, state.watchSourcePackage) {
+        resolveWatchSourceDisplayName(context, state.watchSourcePackage)
+    }
     var showIntradayHrMode by rememberSaveable { mutableStateOf(false) }
     val permLauncher = rememberLauncherForActivityResult(
         contract = PermissionController.createRequestPermissionResultContract()
@@ -581,7 +590,37 @@ private fun VitalsReadinessTab(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            ScaleBadgePill(text = statusText, color = statusColor)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ScaleBadgePill(text = statusText, color = statusColor)
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = ElectricBlue.copy(alpha = 0.14f),
+                                    onClick = { openWatchCompanionApp(context, state.watchSourcePackage) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Watch,
+                                            contentDescription = null,
+                                            tint = ElectricBlue,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = watchDisplayName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = ElectricBlue,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -924,16 +963,30 @@ private fun VitalsReadinessTab(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = onOpenXiaomiScale,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Icon(Icons.Default.MonitorWeight, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.scale_action_weigh_in), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (state.scaleSourceMode == ScaleSourceMode.HEALTH_CONNECT) {
+                            Button(
+                                onClick = onSyncScaleHc,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.scale_action_sync_hc), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else {
+                            Button(
+                                onClick = onOpenXiaomiScale,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Icon(Icons.Default.MonitorWeight, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.scale_action_weigh_in), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                         OutlinedButton(
                             onClick = onOpenWatchActivity,
@@ -1257,12 +1310,14 @@ private fun LabsAndCheckupTab(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             rwm.markers.forEach { m ->
-                                val zone = LabReferenceCatalog.evaluateZone(
-                                    m.value,
-                                    m.labRefMin,
-                                    m.labRefMax,
-                                    m.athleteOptMin,
-                                    m.athleteOptMax
+                                val zone = LabReferenceCatalog.evaluateZoneForSex(
+                                    code = m.markerCode,
+                                    value = m.value,
+                                    labMin = m.labRefMin,
+                                    labMax = m.labRefMax,
+                                    optMin = m.athleteOptMin,
+                                    optMax = m.athleteOptMax,
+                                    isMale = state.isMale
                                 )
                                 val chipColor = when (zone) {
                                     MarkerZone.OPTIMAL -> EmeraldRest
@@ -1300,6 +1355,7 @@ private fun LabsAndCheckupTab(
             isScanningOcr = state.isOcrScanning,
             hasGeminiApiKey = state.hasGeminiApiKey,
             isUk = isUk,
+            isMale = state.isMale,
             onImportAttachment = onImportAttachment,
             onScanUri = onScanLabUri,
             onEnhanceWithGemini = onEnhanceLabDraftWithGemini,
@@ -1403,6 +1459,7 @@ private fun LabReportEditorDialog(
     isScanningOcr: Boolean = false,
     hasGeminiApiKey: Boolean = false,
     isUk: Boolean,
+    isMale: Boolean = true,
     onImportAttachment: (Uri, File?, (String) -> Unit) -> Unit,
     onScanUri: (Uri, File?) -> Unit,
     onEnhanceWithGemini: (String?) -> Unit = {},
@@ -1486,7 +1543,7 @@ private fun LabReportEditorDialog(
     }
     val parsedMarkers = markerInputs.entries.mapNotNull { (code, raw) ->
         val v = raw.replace(',', '.').toDoubleOrNull() ?: return@mapNotNull null
-        val spec = LabReferenceCatalog.findByCode(code) ?: return@mapNotNull null
+        val spec = LabReferenceCatalog.findByCode(code, isMale) ?: return@mapNotNull null
         val prev = existingByCode[spec.code]
         LabMarkerEntity(
             id = prev?.id ?: 0L,
@@ -1503,19 +1560,20 @@ private fun LabReportEditorDialog(
         )
     }
 
-    val visibleSpecs = remember(selectedTabIdx, searchQuery, markerInputs.toMap()) {
+    val visibleSpecs = remember(selectedTabIdx, searchQuery, markerInputs.toMap(), isMale) {
         val q = searchQuery.trim()
+        val sexCatalog = LabReferenceCatalog.catalogForSex(isMale)
         if (q.isNotBlank()) {
-            LabReferenceCatalog.catalog.filter { spec ->
+            sexCatalog.filter { spec ->
                 spec.nameUk.contains(q, ignoreCase = true) ||
                     spec.nameEn.contains(q, ignoreCase = true) ||
                     spec.code.contains(q, ignoreCase = true)
             }
         } else if (selectedTabIdx == -1) {
-            LabReferenceCatalog.catalog.filter { !markerInputs[it.code].isNullOrBlank() }
+            sexCatalog.filter { !markerInputs[it.code].isNullOrBlank() }
         } else {
             val panel = LabPanelCategory.entries.getOrElse(selectedTabIdx) { LabPanelCategory.HORMONES }
-            LabReferenceCatalog.byPanel(panel)
+            LabReferenceCatalog.byPanel(panel, isMale)
         }
     }
 
@@ -1845,7 +1903,7 @@ private fun LabMarkerTrendDialog(
     isUk: Boolean,
     onDismiss: () -> Unit
 ) {
-    val spec = LabReferenceCatalog.findByCode(code)
+    val spec = LabReferenceCatalog.findByCode(code, state.isMale)
     val points = remember(state.labReports, code) {
         state.labReports.mapNotNull { rwm ->
             val m = rwm.markers.firstOrNull { it.markerCode == code } ?: return@mapNotNull null

@@ -16,6 +16,7 @@ import com.gymtracker.app.data.health.HcTodaySummary
 import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.data.health.HealthSyncRepository
 import com.gymtracker.app.data.health.WatchActivityRepository
+import com.gymtracker.app.data.prefs.ScaleSourceMode
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.AiCoachRepository
@@ -75,6 +76,7 @@ data class TodayUiState(
     val pendingHcCount: Int = 0,
     val permissionState: HcPermissionState? = null,
     val todaySummary: HcTodaySummary? = null,
+    val watchSourcePackage: String? = null,
     val dailyStepGoal: Int = 10000,
     val tookPreWorkout: Boolean = false,
     val recentPreWorkoutMinAgo: Long? = null,
@@ -313,6 +315,7 @@ class TodayViewModel @Inject constructor(
             pendingHcCount = pending,
             permissionState = extra.p,
             todaySummary = extra.s,
+            watchSourcePackage = extra.prefs.watchSourcePackage,
             dailyStepGoal = extra.prefs.dailyStepGoal,
             tookPreWorkout = effectivePre,
             recentPreWorkoutMinAgo = preMinAgo,
@@ -364,6 +367,9 @@ class TodayViewModel @Inject constructor(
                     runCatching { vitalsRepository.syncFromHealthConnect(14) }
                     runCatching { watchActivityRepository.syncLastDays(30) }
                     runCatching { healthSyncRepository.syncPendingWorkouts() }
+                }
+                if (p.scaleReadGranted && prefsRepo.getOnce().scaleSourceMode == ScaleSourceMode.HEALTH_CONNECT) {
+                    runCatching { scaleReadingsRepository.importFromHealthConnect(30) }
                 }
             }
             lastHcSyncFinishedMs = System.currentTimeMillis()

@@ -79,10 +79,15 @@ object ComprehensiveReportBuilder {
         val visceral = latestScale?.visceralFat
 
         val bodyBullets = buildList {
-            val baseStr = if (isUk) {
-                "Вік: $age р., зріст: ${prefs.heightCm} см, поточна вага: ${String.format(Locale.US, "%.1f", latestKg)} кг"
+            val sexStr = if (isUk) {
+                if (prefs.isMale) "чоловіча" else "жіноча"
             } else {
-                "Age: $age yrs, height: ${prefs.heightCm} cm, weight: ${String.format(Locale.US, "%.1f", latestKg)} kg"
+                if (prefs.isMale) "Male" else "Female"
+            }
+            val baseStr = if (isUk) {
+                "Стать: $sexStr • Вік: $age р., зріст: ${prefs.heightCm} см, поточна вага: ${String.format(Locale.US, "%.1f", latestKg)} кг"
+            } else {
+                "Sex: $sexStr • Age: $age yrs, height: ${prefs.heightCm} cm, weight: ${String.format(Locale.US, "%.1f", latestKg)} kg"
             }
             add(baseStr)
             if (kgDelta != null) {
@@ -180,11 +185,27 @@ object ComprehensiveReportBuilder {
                 )
                 val markers = latestReport.markers.filter { it.deletedAt == null }
                 val flagged = markers.filter { m ->
-                    LabReferenceCatalog.evaluateZone(m.value, m.labRefMin, m.labRefMax, m.athleteOptMin, m.athleteOptMax) != MarkerZone.OPTIMAL
+                    LabReferenceCatalog.evaluateZoneForSex(
+                        code = m.markerCode,
+                        value = m.value,
+                        labMin = m.labRefMin,
+                        labMax = m.labRefMax,
+                        optMin = m.athleteOptMin,
+                        optMax = m.athleteOptMax,
+                        isMale = prefs.isMale
+                    ) != MarkerZone.OPTIMAL
                 }
                 val listToShow = (if (flagged.isNotEmpty()) flagged else markers).take(8)
                 listToShow.forEach { m ->
-                    val z = LabReferenceCatalog.evaluateZone(m.value, m.labRefMin, m.labRefMax, m.athleteOptMin, m.athleteOptMax)
+                    val z = LabReferenceCatalog.evaluateZoneForSex(
+                        code = m.markerCode,
+                        value = m.value,
+                        labMin = m.labRefMin,
+                        labMax = m.labRefMax,
+                        optMin = m.athleteOptMin,
+                        optMax = m.athleteOptMax,
+                        isMale = prefs.isMale
+                    )
                     add("${m.markerName} (${m.markerCode}): ${m.value} ${m.unit} [${EnumDisplayLabels.markerZone(z, isUk)}]")
                 }
             }

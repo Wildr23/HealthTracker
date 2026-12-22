@@ -74,8 +74,28 @@ object DailyEnergyBalanceCalculator {
     }
 
     /**
+     * Standard Mifflin-St Jeor resting metabolic rate equation:
+     * - Male:   `10 * weightKg + 6.25 * heightCm - 5 * ageYears + 5`
+     * - Female: `10 * weightKg + 6.25 * heightCm - 5 * ageYears - 161`
+     */
+    fun estimateMifflinStJeorBmrKcal(
+        weightKg: Double,
+        heightCm: Int,
+        ageYears: Int,
+        isMale: Boolean
+    ): Int {
+        val safeW = weightKg.coerceIn(25.0, 250.0)
+        val safeH = heightCm.coerceIn(100, 240)
+        val safeAge = ageYears.coerceIn(10, 100)
+        val sexOffset = if (isMale) 5.0 else -161.0
+        return (10.0 * safeW + 6.25 * safeH - 5.0 * safeAge + sexOffset)
+            .roundToInt()
+            .coerceIn(800, 5000)
+    }
+
+    /**
      * Resolves full daily BMR from the latest scale snapshot, falling back to
-     * [XiaomiBodyCompositionCalculator] using user profile preferences.
+     * sex-aware Mifflin-St Jeor using user profile preferences.
      */
     fun resolveDailyBmrKcal(
         latestScaleReading: ScaleReadingSnapshot?,
@@ -84,13 +104,12 @@ object DailyEnergyBalanceCalculator {
     ): Int {
         latestScaleReading?.bmrKcal?.takeIf { it in 800..5000 }?.let { return it }
         val age = (referenceDate.year - prefs.birthYear).coerceIn(10, 100)
-        return XiaomiBodyCompositionCalculator.calculate(
-            weightKg = prefs.defaultBodyWeightKg,
+        return estimateMifflinStJeorBmrKcal(
+            weightKg = latestScaleReading?.weightKg ?: prefs.defaultBodyWeightKg,
             heightCm = prefs.heightCm,
-            age = age,
-            isMale = prefs.isMale,
-            impedanceOhm = null
-        ).bmrKcal
+            ageYears = age,
+            isMale = prefs.isMale
+        )
     }
 
     /**

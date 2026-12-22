@@ -58,6 +58,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,6 +84,8 @@ import com.gymtracker.app.ui.common.formatDurationMinSec
 import com.gymtracker.app.ui.common.formatInstantShort
 import com.gymtracker.app.ui.common.isUkrainianLocale
 import com.gymtracker.app.ui.common.labelRes
+import com.gymtracker.app.ui.common.openWatchCompanionApp
+import com.gymtracker.app.ui.common.resolveWatchSourceDisplayName
 import com.gymtracker.app.ui.components.MiniBodyMap
 import com.gymtracker.app.ui.components.computeRoutineDayMuscleBreakdown
 import com.gymtracker.app.ui.components.computeWorkoutMuscleBreakdown
@@ -106,6 +109,10 @@ fun TodayScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val semantic = LocalAppSemanticColors.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val watchDisplayName = remember(context, state.watchSourcePackage) {
+        resolveWatchSourceDisplayName(context, state.watchSourcePackage)
+    }
     val isUk = isUkrainianLocale()
     val lifecycleOwner = LocalLifecycleOwner.current
     var selectedBriefingDayId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -337,6 +344,38 @@ fun TodayScreen(
                                         modifier = Modifier.weight(1f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        // Quick-launch watch companion pill (Garmin Connect / Health Sync / OHealth / Watch)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                onClick = { openWatchCompanionApp(context, state.watchSourcePackage) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Watch,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = watchDisplayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1
                                     )
                                 }
                             }

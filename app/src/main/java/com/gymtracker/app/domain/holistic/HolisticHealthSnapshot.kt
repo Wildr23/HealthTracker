@@ -431,6 +431,7 @@ object HolisticHealthSnapshotBuilder {
         targetKcal: Int = 2400,
         targetProteinG: Int = 180,
         targetWeeklyWeightDeltaKg: Double = 0.0,
+        isMale: Boolean = true,
         periodDays: Int = HolisticPeriod.DAYS_7.days,
         now: Instant = Instant.now(),
         zoneId: ZoneId = ZoneId.systemDefault()
@@ -522,7 +523,8 @@ object HolisticHealthSnapshotBuilder {
             cleanCases = cleanCases,
             cleanAllergies = cleanAllergies,
             endDate = endDate,
-            now = now
+            now = now,
+            isMale = isMale
         )
 
         val nutrition = buildNutritionPillar(
@@ -1249,7 +1251,8 @@ object HolisticHealthSnapshotBuilder {
         cleanCases: List<MedicalCaseEntity>,
         cleanAllergies: List<AllergyRecordEntity>,
         endDate: LocalDate,
-        now: Instant
+        now: Instant,
+        isMale: Boolean = true
     ): LabsMedicalPillarSnapshot {
         val sortedReports = labReports
             .filter { it.report.deletedAt == null }
@@ -1267,7 +1270,7 @@ object HolisticHealthSnapshotBuilder {
                 if (m.deletedAt != null) continue
                 val code = m.markerCode.trim().uppercase()
                 if (code in normalizedByCode) continue
-                val spec = LabReferenceCatalog.findByCode(code)
+                val spec = LabReferenceCatalog.findByCode(code, isMale)
                 val (normVal, normUnit) = normalizeLabMarkerValue(code, m.value, m.unit, spec?.unit)
                 val exactZone = LabReferenceCatalog.evaluateZone(
                     value = normVal,

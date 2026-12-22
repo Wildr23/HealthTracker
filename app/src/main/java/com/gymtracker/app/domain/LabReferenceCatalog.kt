@@ -27,8 +27,27 @@ data class LabMarkerSpec(
     val athleteOptMin: Double?,
     val athleteOptMax: Double?,
     val noteUk: String,
-    val noteEn: String
-)
+    val noteEn: String,
+    val femaleLabRefMin: Double? = labRefMin,
+    val femaleLabRefMax: Double? = labRefMax,
+    val femaleAthleteOptMin: Double? = athleteOptMin,
+    val femaleAthleteOptMax: Double? = athleteOptMax,
+    val femaleNoteUk: String? = null,
+    val femaleNoteEn: String? = null
+) {
+    fun forSex(isMale: Boolean): LabMarkerSpec = if (isMale) {
+        this
+    } else {
+        copy(
+            labRefMin = femaleLabRefMin,
+            labRefMax = femaleLabRefMax,
+            athleteOptMin = femaleAthleteOptMin,
+            athleteOptMax = femaleAthleteOptMax,
+            noteUk = femaleNoteUk ?: noteUk,
+            noteEn = femaleNoteEn ?: noteEn
+        )
+    }
+}
 
 object LabReferenceCatalog {
 
@@ -45,7 +64,11 @@ object LabReferenceCatalog {
             athleteOptMin = 17.0,
             athleteOptMax = 28.0,
             noteUk = "Здавати вранці 08:00–10:00 натще. Сильний зв'язок зі сном, стресом і калорійністю.",
-            noteEn = "Draw 08:00–10:00 AM fasted. Strongly tracks sleep, stress, and energy balance."
+            noteEn = "Draw 08:00–10:00 AM fasted. Strongly tracks sleep, stress, and energy balance.",
+            femaleLabRefMin = 0.29,
+            femaleLabRefMax = 1.67,
+            femaleAthleteOptMin = 0.50,
+            femaleAthleteOptMax = 1.50
         ),
         LabMarkerSpec(
             code = "TESTOSTERONE_FREE",
@@ -58,7 +81,11 @@ object LabReferenceCatalog {
             athleteOptMin = 12.0,
             athleteOptMax = 30.0,
             noteUk = "Найкраще оцінювати разом із Загальним Тестостероном і ГСПГ (SHBG).",
-            noteEn = "Best interpreted alongside Total Testosterone and SHBG."
+            noteEn = "Best interpreted alongside Total Testosterone and SHBG.",
+            femaleLabRefMin = 0.1,
+            femaleLabRefMax = 4.1,
+            femaleAthleteOptMin = 0.5,
+            femaleAthleteOptMax = 3.0
         ),
         LabMarkerSpec(
             code = "SHBG",
@@ -71,7 +98,11 @@ object LabReferenceCatalog {
             athleteOptMin = 20.0,
             athleteOptMax = 42.0,
             noteUk = "Високий ГСПГ зв'язує вільний тестостерон; низький часто буває при інсулінорезистентності.",
-            noteEn = "High SHBG lowers free T; very low SHBG can signal insulin resistance."
+            noteEn = "High SHBG lowers free T; very low SHBG can signal insulin resistance.",
+            femaleLabRefMin = 26.1,
+            femaleLabRefMax = 110.0,
+            femaleAthleteOptMin = 35.0,
+            femaleAthleteOptMax = 90.0
         ),
         LabMarkerSpec(
             code = "LH",
@@ -110,7 +141,13 @@ object LabReferenceCatalog {
             athleteOptMin = 20.0,
             athleteOptMax = 38.0,
             noteUk = "У чоловіків важливий баланс: потрібен для суглобів, кісток, лібідо і кардіозахисту.",
-            noteEn = "Vital in men for joint health, bone density, libido, and cardiovascular balance."
+            noteEn = "Vital in men for joint health, bone density, libido, and cardiovascular balance.",
+            femaleLabRefMin = 12.5,
+            femaleLabRefMax = 398.0,
+            femaleAthleteOptMin = 30.0,
+            femaleAthleteOptMax = 250.0,
+            femaleNoteUk = "Рівень суттєво залежить від фази менструального циклу (фолікулярна, овуляція, лютеїнова).",
+            femaleNoteEn = "Varies significantly across menstrual cycle phases (follicular, ovulatory, luteal)."
         ),
         LabMarkerSpec(
             code = "PROLACTIN",
@@ -123,7 +160,11 @@ object LabReferenceCatalog {
             athleteOptMin = 4.5,
             athleteOptMax = 12.0,
             noteUk = "Стрес перед забором крові та недосип можуть штучно піднімати Пролактин.",
-            noteEn = "Acute stress or poor sleep before blood draw can artificially elevate Prolactin."
+            noteEn = "Acute stress or poor sleep before blood draw can artificially elevate Prolactin.",
+            femaleLabRefMin = 4.8,
+            femaleLabRefMax = 23.3,
+            femaleAthleteOptMin = 5.0,
+            femaleAthleteOptMax = 18.0
         ),
         LabMarkerSpec(
             code = "TSH",
@@ -190,7 +231,30 @@ object LabReferenceCatalog {
             athleteOptMin = 70.0,
             athleteOptMax = 200.0,
             noteUk = "Депо заліза; але може хибно рости при запаленні — дивись у парі з hs-CRP.",
-            noteEn = "Iron storage marker; interpret alongside hs-CRP since inflammation raises ferritin."
+            noteEn = "Iron storage marker; interpret alongside hs-CRP since inflammation raises ferritin.",
+            femaleLabRefMin = 15.0,
+            femaleLabRefMax = 150.0,
+            femaleAthleteOptMin = 50.0,
+            femaleAthleteOptMax = 120.0,
+            femaleNoteUk = "Ключове депо заліза для жінок-атлеток (спорт-оптимум ≥50 нг/мл); оцінюй у парі з hs-CRP.",
+            femaleNoteEn = "Key iron reserve for female athletes (target ≥50 ng/mL); interpret alongside hs-CRP."
+        ),
+        LabMarkerSpec(
+            code = "IRON",
+            nameUk = "Залізо сироваткове",
+            nameEn = "Serum Iron",
+            panel = LabPanelCategory.VITAMINS_MINERALS,
+            unit = "µmol/L",
+            labRefMin = 11.6,
+            labRefMax = 31.3,
+            athleteOptMin = 15.0,
+            athleteOptMax = 28.0,
+            noteUk = "Здавати вранці натще; оцінювати разом із Феритином і ЗАК.",
+            noteEn = "Draw fasted in the morning; interpret alongside Ferritin and CBC.",
+            femaleLabRefMin = 9.0,
+            femaleLabRefMax = 30.4,
+            femaleAthleteOptMin = 13.0,
+            femaleAthleteOptMax = 26.0
         ),
         LabMarkerSpec(
             code = "VITAMIN_B12",
@@ -283,7 +347,11 @@ object LabReferenceCatalog {
             athleteOptMin = 10.0,
             athleteOptMax = 35.0,
             noteUk = "Після важкого тренування за 24–48 год може тимчасово підніматися (перевіряй разом з ГГТ).",
-            noteEn = "Heavy lifting within 48h can transiently raise ALT from muscle microtrauma; check GGT."
+            noteEn = "Heavy lifting within 48h can transiently raise ALT from muscle microtrauma; check GGT.",
+            femaleLabRefMin = 0.0,
+            femaleLabRefMax = 33.0,
+            femaleAthleteOptMin = 8.0,
+            femaleAthleteOptMax = 26.0
         ),
         LabMarkerSpec(
             code = "AST",
@@ -296,7 +364,11 @@ object LabReferenceCatalog {
             athleteOptMin = 12.0,
             athleteOptMax = 35.0,
             noteUk = "Сильно реагує на тренування ніг/спини — здавай кров після 48 год відпочинку.",
-            noteEn = "Rises after hard gym sessions; ideally pause heavy lifting for 48h before labs."
+            noteEn = "Rises after hard gym sessions; ideally pause heavy lifting for 48h before labs.",
+            femaleLabRefMin = 0.0,
+            femaleLabRefMax = 32.0,
+            femaleAthleteOptMin = 10.0,
+            femaleAthleteOptMax = 28.0
         ),
         LabMarkerSpec(
             code = "GGT",
@@ -309,7 +381,11 @@ object LabReferenceCatalog {
             athleteOptMin = 10.0,
             athleteOptMax = 30.0,
             noteUk = "Не реагує на м'язову крепатуру: якщо АСТ/АЛТ високі, а ГГТ в нормі — печінка в порядку.",
-            noteEn = "Not affected by training soreness: normal GGT + mildly elevated AST/ALT points to muscle recovery."
+            noteEn = "Not affected by training soreness: normal GGT + mildly elevated AST/ALT points to muscle recovery.",
+            femaleLabRefMin = 5.0,
+            femaleLabRefMax = 36.0,
+            femaleAthleteOptMin = 8.0,
+            femaleAthleteOptMax = 24.0
         ),
         LabMarkerSpec(
             code = "BILIRUBIN_TOTAL",
@@ -348,7 +424,11 @@ object LabReferenceCatalog {
             athleteOptMin = 45.0,
             athleteOptMax = 105.0,
             noteUk = "Маркер печінки/жовчовивідних шляхів та кісткового обміну.",
-            noteEn = "Biliary and bone turnover enzyme."
+            noteEn = "Biliary and bone turnover enzyme.",
+            femaleLabRefMin = 35.0,
+            femaleLabRefMax = 104.0,
+            femaleAthleteOptMin = 40.0,
+            femaleAthleteOptMax = 90.0
         ),
         LabMarkerSpec(
             code = "TOTAL_PROTEIN",
@@ -374,7 +454,11 @@ object LabReferenceCatalog {
             athleteOptMin = 220.0,
             athleteOptMax = 360.0,
             noteUk = "Контроль пуринового обміну при високобілковому раціоні.",
-            noteEn = "Important to watch on high-protein diets."
+            noteEn = "Important to watch on high-protein diets.",
+            femaleLabRefMin = 143.0,
+            femaleLabRefMax = 339.0,
+            femaleAthleteOptMin = 160.0,
+            femaleAthleteOptMax = 300.0
         ),
         LabMarkerSpec(
             code = "CREATININE",
@@ -387,7 +471,11 @@ object LabReferenceCatalog {
             athleteOptMin = 70.0,
             athleteOptMax = 106.0,
             noteUk = "У атлетів 95+ кг та на курсі креатину буває хибно вище норми — точніше оцінювати за Цистатином C.",
-            noteEn = "Often elevated from high muscle mass and creatine intake; confirm true GFR with Cystatin C."
+            noteEn = "Often elevated from high muscle mass and creatine intake; confirm true GFR with Cystatin C.",
+            femaleLabRefMin = 44.0,
+            femaleLabRefMax = 80.0,
+            femaleAthleteOptMin = 50.0,
+            femaleAthleteOptMax = 80.0
         ),
         LabMarkerSpec(
             code = "CYSTATIN_C",
@@ -441,7 +529,11 @@ object LabReferenceCatalog {
             athleteOptMin = 1.3,
             athleteOptMax = 2.2,
             noteUk = "Покращується кардіонавантаженням і Омега-3.",
-            noteEn = "Supported by regular aerobic conditioning and Omega-3 intake."
+            noteEn = "Supported by regular aerobic conditioning and Omega-3 intake.",
+            femaleLabRefMin = 1.2,
+            femaleLabRefMax = 2.7,
+            femaleAthleteOptMin = 1.5,
+            femaleAthleteOptMax = 2.4
         ),
         LabMarkerSpec(
             code = "NON_HDL",
@@ -560,7 +652,11 @@ object LabReferenceCatalog {
             athleteOptMin = 140.0,
             athleteOptMax = 165.0,
             noteUk = "Перенос кисню до м'язів.",
-            noteEn = "Primary oxygen carrier for endurance and recovery."
+            noteEn = "Primary oxygen carrier for endurance and recovery.",
+            femaleLabRefMin = 120.0,
+            femaleLabRefMax = 155.0,
+            femaleAthleteOptMin = 128.0,
+            femaleAthleteOptMax = 148.0
         ),
         LabMarkerSpec(
             code = "RBC",
@@ -573,7 +669,11 @@ object LabReferenceCatalog {
             athleteOptMin = 4.6,
             athleteOptMax = 5.5,
             noteUk = "Кількість червоних кров\'яних тілець для транспорту кисню.",
-            noteEn = "Red blood cell count supporting aerobic oxygen delivery."
+            noteEn = "Red blood cell count supporting aerobic oxygen delivery.",
+            femaleLabRefMin = 3.8,
+            femaleLabRefMax = 5.1,
+            femaleAthleteOptMin = 4.1,
+            femaleAthleteOptMax = 4.9
         ),
         LabMarkerSpec(
             code = "HEMATOCRIT",
@@ -586,7 +686,11 @@ object LabReferenceCatalog {
             athleteOptMin = 42.0,
             athleteOptMax = 49.0,
             noteUk = "Частка еритроцитів у крові; росте при зневодненні перед здачею крові.",
-            noteEn = "Red cell volume fraction; rises if dehydrated before phlebotomy."
+            noteEn = "Red cell volume fraction; rises if dehydrated before phlebotomy.",
+            femaleLabRefMin = 35.0,
+            femaleLabRefMax = 45.0,
+            femaleAthleteOptMin = 37.0,
+            femaleAthleteOptMax = 43.0
         ),
         LabMarkerSpec(
             code = "WBC",
@@ -625,7 +729,28 @@ object LabReferenceCatalog {
             athleteOptMin = 0.0,
             athleteOptMax = 8.0,
             noteUk = "Неспецифічний маркер запалення (швидкість осідання еритроцитів).",
-            noteEn = "Nonspecific inflammation marker (erythrocyte sedimentation rate)."
+            noteEn = "Nonspecific inflammation marker (erythrocyte sedimentation rate).",
+            femaleLabRefMin = 0.0,
+            femaleLabRefMax = 20.0,
+            femaleAthleteOptMin = 0.0,
+            femaleAthleteOptMax = 12.0
+        ),
+        LabMarkerSpec(
+            code = "CK",
+            nameUk = "Креатинкіназа (КФК / CK)",
+            nameEn = "Creatine Kinase (CK)",
+            panel = LabPanelCategory.BLOOD_INFLAMMATION,
+            unit = "U/L",
+            labRefMin = 39.0,
+            labRefMax = 308.0,
+            athleteOptMin = 50.0,
+            athleteOptMax = 250.0,
+            noteUk = "Маркер м'язового навантаження; значно зростає протягом 24–72 год після важких тренувань.",
+            noteEn = "Muscle breakdown enzyme; rises substantially for 24–72h after heavy training.",
+            femaleLabRefMin = 26.0,
+            femaleLabRefMax = 192.0,
+            femaleAthleteOptMin = 35.0,
+            femaleAthleteOptMax = 165.0
         ),
         LabMarkerSpec(
             code = "LYMPHOCYTES_PCT",
@@ -681,9 +806,33 @@ object LabReferenceCatalog {
         )
     )
 
-    fun findByCode(code: String): LabMarkerSpec? = catalog.firstOrNull { it.code == code }
+    fun catalogForSex(isMale: Boolean = true): List<LabMarkerSpec> =
+        catalog.map { it.forSex(isMale) }
 
-    fun byPanel(panel: LabPanelCategory): List<LabMarkerSpec> = catalog.filter { it.panel == panel }
+    fun findByCode(code: String, isMale: Boolean = true): LabMarkerSpec? =
+        catalog.firstOrNull { it.code == code }?.forSex(isMale)
+
+    fun byPanel(panel: LabPanelCategory, isMale: Boolean = true): List<LabMarkerSpec> =
+        catalog.filter { it.panel == panel }.map { it.forSex(isMale) }
+
+    fun evaluateZoneForSex(
+        code: String,
+        value: Double,
+        labMin: Double?,
+        labMax: Double?,
+        optMin: Double?,
+        optMax: Double?,
+        isMale: Boolean
+    ): MarkerZone {
+        val spec = findByCode(code, isMale)
+        return evaluateZone(
+            value = value,
+            labMin = labMin ?: spec?.labRefMin,
+            labMax = labMax ?: spec?.labRefMax,
+            optMin = spec?.athleteOptMin ?: optMin,
+            optMax = spec?.athleteOptMax ?: optMax
+        )
+    }
 
     fun evaluateZone(
         value: Double,

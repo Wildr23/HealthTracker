@@ -23,8 +23,21 @@ data class HcPermissionState(
     val skinTempReadGranted: Boolean = false,
     val bodyTempReadGranted: Boolean = false,
     val respiratoryRateReadGranted: Boolean = false,
+    val scaleReadGranted: Boolean = false,
     val scaleWriteGranted: Boolean = false,
     val sleepWriteGranted: Boolean = false
+)
+
+data class HcBodyCompositionReading(
+    val date: LocalDate,
+    val capturedAtEpochSec: Long,
+    val weightKg: Double,
+    val fatPercent: Double? = null,
+    val leanBodyMassKg: Double? = null,
+    val boneMassKg: Double? = null,
+    val waterPercent: Double? = null,
+    val bmrKcal: Int? = null,
+    val originPackage: String
 )
 
 data class HcScaleWritePayload(
@@ -43,7 +56,8 @@ data class HcOriginInfo(
     val packageName: String,
     val sessionCount: Int,
     val hrRecordCount: Int,
-    val isLikelyOHealth: Boolean
+    val isLikelyOHealth: Boolean,
+    val isKnownWatchSource: Boolean = isLikelyOHealth
 )
 
 data class HcSession(
@@ -188,8 +202,9 @@ interface HealthDataSource {
     suspend fun readDailyVitalsHistory(days: Int = 60, originPackage: String?): List<HcDailyVitals>
     suspend fun readWatchActivities(start: Instant, end: Instant, originPackage: String?): List<HcWatchActivity>
     suspend fun writeScaleReading(payload: HcScaleWritePayload): Int
+    suspend fun readScaleBodyCompositionHistory(days: Int = 90): List<HcBodyCompositionReading> = emptyList()
     fun sleepWritePermissions(): Set<String> = emptySet()
-    suspend fun readOvernightSleepTelemetry(targetWakeDate: LocalDate): OvernightSleepRawData? = null
+    suspend fun readOvernightSleepTelemetry(targetWakeDate: LocalDate, originPackage: String? = null): OvernightSleepRawData? = null
     suspend fun writeEstimatedSleepSession(
         sleepStartEpochMs: Long,
         sleepEndEpochMs: Long,

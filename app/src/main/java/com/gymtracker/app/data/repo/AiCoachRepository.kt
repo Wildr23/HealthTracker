@@ -278,6 +278,7 @@ class AiCoachRepository @Inject constructor(
                 targetKcal = prefs.targetKcal,
                 targetProteinG = prefs.targetProteinG,
                 targetWeeklyWeightDeltaKg = prefs.targetWeeklyWeightDeltaKg,
+                isMale = prefs.isMale,
                 periodDays = periodDays,
                 now = now,
                 zoneId = zone
@@ -515,6 +516,7 @@ class AiCoachRepository @Inject constructor(
                 targetKcal = prefs.targetKcal,
                 targetProteinG = prefs.targetProteinG,
                 targetWeeklyWeightDeltaKg = prefs.targetWeeklyWeightDeltaKg,
+                isMale = prefs.isMale,
                 periodDays = 7,
                 now = now,
                 zoneId = zone

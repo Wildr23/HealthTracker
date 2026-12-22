@@ -7,6 +7,8 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.gymtracker.app.data.prefs.ScaleSourceMode
+import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.scale.XiaomiScaleBleController
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -16,10 +18,15 @@ import java.util.concurrent.TimeUnit
 class ScaleScanWatchdogWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
-    private val bleController: XiaomiScaleBleController
+    private val bleController: XiaomiScaleBleController,
+    private val prefsRepo: UserPreferencesRepository
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (prefsRepo.getOnce().scaleSourceMode != ScaleSourceMode.XIAOMI_BLE) {
+            bleController.stopBackgroundScan()
+            return Result.success()
+        }
         bleController.syncBackgroundScan(force = true)
         return Result.success()
     }
@@ -35,6 +42,10 @@ class ScaleScanWatchdogWorker @AssistedInject constructor(
                 ExistingPeriodicWorkPolicy.KEEP,
                 req
             )
+        }
+
+        fun cancelPeriodic(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_NAME)
         }
     }
 }

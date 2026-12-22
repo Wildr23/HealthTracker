@@ -64,8 +64,11 @@
 
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
+        <package android:name="com.garmin.android.apps.connectmobile" />
+        <package android:name="nl.appyhapps.healthsync" />
         <package android:name="com.heytap.health.international" />
         <package android:name="com.heytap.health" />
+        <package android:name="com.oplus.health" />
         <package android:name="com.oneplus.health" />
         <package android:name="com.sec.android.app.shealth" />
         <intent>

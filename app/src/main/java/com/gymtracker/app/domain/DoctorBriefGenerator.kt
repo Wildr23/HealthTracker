@@ -26,7 +26,8 @@ object DoctorBriefGenerator {
         prescriptions: List<MedicalPrescriptionEntity>,
         stack: List<SupplementWithSchedules>,
         latestLabs: List<LabReportWithMarkers>,
-        today: LocalDate = LocalDate.now()
+        today: LocalDate = LocalDate.now(),
+        isMale: Boolean = true
     ): String {
         val age = (today.year - birthYear).coerceIn(10, 110)
         val activeAllergies = allergies.filter { it.deletedAt == null }
@@ -42,15 +43,24 @@ object DoctorBriefGenerator {
             .flatMap { rwm -> rwm.markers.filter { it.deletedAt == null }.map { rwm.report.reportDate to it } }
             .distinctBy { it.second.markerCode }
             .filter { (_, m) ->
-                val zone = LabReferenceCatalog.evaluateZone(m.value, m.labRefMin, m.labRefMax, m.athleteOptMin, m.athleteOptMax)
+                val zone = LabReferenceCatalog.evaluateZoneForSex(
+                    code = m.markerCode,
+                    value = m.value,
+                    labMin = m.labRefMin,
+                    labMax = m.labRefMax,
+                    optMin = m.athleteOptMin,
+                    optMax = m.athleteOptMax,
+                    isMale = isMale
+                )
                 zone != MarkerZone.OPTIMAL
             }
             .take(8)
 
         return buildString {
             if (isUk) {
+                val sexLabelUk = if (isMale) "Чоловік" else "Жінка"
                 appendLine("=== БРИФ ПАЦІЄНТА ДЛЯ ЛІКАРЯ ($today) ===")
-                appendLine("Профіль: $age р., зріст $heightCm см, вага ${String.format(Locale.US, "%.1f", weightKg)} кг" +
+                appendLine("Профіль: $sexLabelUk, $age р., зріст $heightCm см, вага ${String.format(Locale.US, "%.1f", weightKg)} кг" +
                     (fatPercent?.let { ", жир ${String.format(Locale.US, "%.1f", it)}%" } ?: "") +
                     (leanBodyMassKg?.let { ", суха маса ${String.format(Locale.US, "%.1f", it)} кг" } ?: ""))
                 readiness?.let { r ->
@@ -100,8 +110,9 @@ object DoctorBriefGenerator {
                     }
                 }
             } else {
+                val sexLabelEn = if (isMale) "Male" else "Female"
                 appendLine("=== PATIENT CLINICAL BRIEF ($today) ===")
-                appendLine("Profile: ${age}yo, ${heightCm} cm, ${String.format(Locale.US, "%.1f", weightKg)} kg" +
+                appendLine("Profile: $sexLabelEn, ${age}yo, ${heightCm} cm, ${String.format(Locale.US, "%.1f", weightKg)} kg" +
                     (fatPercent?.let { ", body fat ${String.format(Locale.US, "%.1f", it)}%" } ?: "") +
                     (leanBodyMassKg?.let { ", LBM ${String.format(Locale.US, "%.1f", it)} kg" } ?: ""))
                 readiness?.let { r ->

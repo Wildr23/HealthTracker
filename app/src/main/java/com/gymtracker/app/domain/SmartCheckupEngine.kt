@@ -46,7 +46,8 @@ object SmartCheckupEngine {
         today: LocalDate = LocalDate.now(),
         now: Instant = Instant.now(),
         followUpVisits: List<DoctorVisitEntity> = emptyList(),
-        cases: List<MedicalCaseEntity> = emptyList()
+        cases: List<MedicalCaseEntity> = emptyList(),
+        isMale: Boolean = true
     ): CheckupPlan {
         val validReports = reports.filter { it.report.deletedAt == null }
             .sortedByDescending { it.report.reportDate }
@@ -146,7 +147,15 @@ object SmartCheckupEngine {
             "ALT", "AST", "GGT", "FERRITIN", "URIC_ACID", "TSH", "PROLACTIN", "ESTRADIOL"
         )
         val outOfRangeCodes = latestMarkerByCode.values.mapNotNull { m ->
-            val zone = LabReferenceCatalog.evaluateZone(m.value, m.labRefMin, m.labRefMax, m.athleteOptMin, m.athleteOptMax)
+            val zone = LabReferenceCatalog.evaluateZoneForSex(
+                code = m.markerCode,
+                value = m.value,
+                labMin = m.labRefMin,
+                labMax = m.labRefMax,
+                optMin = m.athleteOptMin,
+                optMax = m.athleteOptMax,
+                isMale = isMale
+            )
             val isActionableHighOpt = zone == MarkerZone.ABOVE_OPT && m.markerCode in upperRiskCodes
             if (zone == MarkerZone.BELOW_LAB || zone == MarkerZone.BELOW_OPT || zone == MarkerZone.ABOVE_LAB || isActionableHighOpt) {
                 m.markerCode

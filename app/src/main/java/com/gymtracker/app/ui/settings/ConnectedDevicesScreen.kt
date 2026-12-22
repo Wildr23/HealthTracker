@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,8 +70,11 @@ import androidx.health.connect.client.PermissionController
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gymtracker.app.R
+import com.gymtracker.app.data.prefs.ScaleSourceMode
+import com.gymtracker.app.ui.common.detectInstalledWatchApps
 import com.gymtracker.app.ui.common.formatInstantShort
 import com.gymtracker.app.ui.common.isUkrainianLocale
+import com.gymtracker.app.ui.common.resolveWatchSourceDisplayName
 import com.gymtracker.app.ui.scale.ScaleBadgePill
 import com.gymtracker.app.ui.theme.CoralEnergy
 import com.gymtracker.app.ui.theme.ElectricBlue
@@ -160,7 +164,11 @@ fun ConnectedDevicesScreen(
                                 hc.skinTempReadGranted || hc.bodyTempReadGranted,
                                 supported = true
                             )
-                            DevicePermRow(stringResource(R.string.devices_scale_write_perm), hc.scaleWriteGranted, supported = true)
+                            if (state.prefs.scaleSourceMode == ScaleSourceMode.XIAOMI_BLE) {
+                                DevicePermRow(stringResource(R.string.devices_scale_write_perm), hc.scaleWriteGranted, supported = true)
+                            } else {
+                                DevicePermRow(stringResource(R.string.devices_scale_read_perm), hc.scaleReadGranted, supported = true)
+                            }
                             DevicePermRow(stringResource(R.string.settings_hc_history), hc.historyGranted, hc.historySupported)
                             DevicePermRow(stringResource(R.string.settings_hc_bg), hc.backgroundGranted, hc.backgroundSupported)
                         }
@@ -189,22 +197,44 @@ fun ConnectedDevicesScreen(
                             }
                         }
 
+                        val installedWatchApps = remember(context) { detectInstalledWatchApps(context) }
+                        val selectedWatchName = state.prefs.watchSourcePackage?.let {
+                            resolveWatchSourceDisplayName(context, it)
+                        } ?: "Auto"
                         Text(
                             text = stringResource(
                                 R.string.settings_watch_source_label,
-                                state.prefs.watchSourcePackage ?: "Auto"
+                                selectedWatchName
                             ),
                             style = MaterialTheme.typography.labelMedium,
                             color = ElectricBlue
                         )
-                        state.discoveredOrigins.forEach { orig ->
+                        val observedByPkg = state.discoveredOrigins.associateBy { it.packageName }
+                        val candidatePkgs = buildList {
+                            state.discoveredOrigins.forEach { add(it.packageName) }
+                            installedWatchApps.forEach { app ->
+                                if (app.packageName !in this) add(app.packageName)
+                            }
+                        }
+                        FilterChip(
+                            selected = state.prefs.watchSourcePackage == null,
+                            onClick = { viewModel.selectOrigin(null) },
+                            leadingIcon = { Icon(Icons.Default.Watch, contentDescription = null) },
+                            label = { Text(stringResource(R.string.devices_watch_auto_chip)) }
+                        )
+                        candidatePkgs.forEach { pkg ->
+                            val orig = observedByPkg[pkg]
+                            val friendly = resolveWatchSourceDisplayName(context, pkg)
+                            val labelText = if (orig != null) {
+                                "$friendly (${orig.sessionCount}s / ${orig.hrRecordCount}hr)"
+                            } else {
+                                "$friendly ($pkg)"
+                            }
                             FilterChip(
-                                selected = state.prefs.watchSourcePackage == orig.packageName,
-                                onClick = { viewModel.selectOrigin(orig.packageName) },
+                                selected = state.prefs.watchSourcePackage == pkg,
+                                onClick = { viewModel.selectOrigin(pkg) },
                                 leadingIcon = { Icon(Icons.Default.Watch, contentDescription = null) },
-                                label = {
-                                    Text("${orig.packageName} (${orig.sessionCount}s / ${orig.hrRecordCount}hr)")
-                                }
+                                label = { Text(labelText) }
                             )
                         }
 
@@ -375,7 +405,7 @@ fun ConnectedDevicesScreen(
                 }
             }
 
-            // Section 2: Xiaomi Smart Scale (XMTZC05HM) + Battery Unrestricted Guard
+            // Section 2: Smart Scale Source (Xiaomi BLE vs Health Connect)
             item {
                 Text(
                     text = stringResource(R.string.devices_scale_section).uppercase(),
@@ -386,132 +416,180 @@ fun ConnectedDevicesScreen(
                 )
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val boundMac = state.prefs.scaleMacAddress
                         Text(
-                            text = if (boundMac != null) {
-                                stringResource(
-                                    R.string.scale_bound_active,
-                                    state.prefs.scaleName ?: "Xiaomi Scale",
-                                    boundMac
-                                )
-                            } else {
-                                stringResource(R.string.scale_not_bound)
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (boundMac != null) EmeraldRest else MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = stringResource(R.string.devices_scale_source_label),
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ScaleBadgePill(
-                                text = stringResource(
-                                    R.string.scale_range_pill,
-                                    state.scaleWeightRange.first,
-                                    state.scaleWeightRange.second
-                                ),
-                                color = ElectricBlue
-                            )
-                            ScaleBadgePill(
-                                text = if (state.isIgnoringBatteryOpt) {
-                                    stringResource(R.string.scale_battery_ok)
-                                } else {
-                                    stringResource(R.string.scale_battery_warn_chip)
-                                },
-                                color = if (state.isIgnoringBatteryOpt) EmeraldRest else GoldPr
-                            )
-                        }
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text(
-                                    text = stringResource(R.string.scale_bg_toggle_title),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = stringResource(R.string.scale_bg_toggle_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = state.prefs.scaleBackgroundEnabled,
-                                onCheckedChange = viewModel::setScaleBackgroundEnabled
+                            FilterChip(
+                                selected = state.prefs.scaleSourceMode == ScaleSourceMode.XIAOMI_BLE,
+                                onClick = { viewModel.setScaleSourceMode(ScaleSourceMode.XIAOMI_BLE) },
+                                label = { Text(stringResource(R.string.devices_scale_mode_xiaomi), maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = state.prefs.scaleSourceMode == ScaleSourceMode.HEALTH_CONNECT,
+                                onClick = { viewModel.setScaleSourceMode(ScaleSourceMode.HEALTH_CONNECT) },
+                                label = { Text(stringResource(R.string.devices_scale_mode_hc), maxLines = 1) },
+                                modifier = Modifier.weight(1f)
                             )
                         }
 
-                        if (!state.isIgnoringBatteryOpt) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        if (state.prefs.scaleSourceMode == ScaleSourceMode.HEALTH_CONNECT) {
+                            Text(
+                                text = stringResource(R.string.devices_scale_hc_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = { viewModel.syncScaleFromHealthConnect() },
+                                shape = RoundedCornerShape(20.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.BatteryChargingFull, contentDescription = null, tint = GoldPr)
-                                Column(modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Sync, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.scale_action_sync_hc))
+                            }
+                            state.statusMessage?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = EmeraldRest
+                                )
+                            }
+                        } else {
+                            val boundMac = state.prefs.scaleMacAddress
+                            Text(
+                                text = if (boundMac != null) {
+                                    stringResource(
+                                        R.string.scale_bound_active,
+                                        state.prefs.scaleName ?: "Xiaomi Scale",
+                                        boundMac
+                                    )
+                                } else {
+                                    stringResource(R.string.scale_not_bound)
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (boundMac != null) EmeraldRest else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold
+                            )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ScaleBadgePill(
+                                    text = stringResource(
+                                        R.string.scale_range_pill,
+                                        state.scaleWeightRange.first,
+                                        state.scaleWeightRange.second
+                                    ),
+                                    color = ElectricBlue
+                                )
+                                ScaleBadgePill(
+                                    text = if (state.isIgnoringBatteryOpt) {
+                                        stringResource(R.string.scale_battery_ok)
+                                    } else {
+                                        stringResource(R.string.scale_battery_warn_chip)
+                                    },
+                                    color = if (state.isIgnoringBatteryOpt) EmeraldRest else GoldPr
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                     Text(
-                                        text = stringResource(R.string.scale_battery_warn_title),
+                                        text = stringResource(R.string.scale_bg_toggle_title),
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = GoldPr,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = stringResource(R.string.scale_battery_warn_desc),
+                                        text = stringResource(R.string.scale_bg_toggle_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = state.prefs.scaleBackgroundEnabled,
+                                    onCheckedChange = viewModel::setScaleBackgroundEnabled
+                                )
+                            }
+
+                            if (!state.isIgnoringBatteryOpt) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.BatteryChargingFull, contentDescription = null, tint = GoldPr)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.scale_battery_warn_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = GoldPr,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.scale_battery_warn_desc),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                        }
+                                        runCatching { context.startActivity(intent) }
+                                    },
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(stringResource(R.string.scale_battery_action))
+                                }
+                            }
+
+                            if (state.prefs.scaleLastWakeEpochSec > 0L || state.prefs.scaleIgnoredFamilyCount > 0) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                                if (state.prefs.scaleLastWakeEpochSec > 0L) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.devices_last_wake,
+                                            formatInstantShort(Instant.ofEpochSecond(state.prefs.scaleLastWakeEpochSec))
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (state.prefs.scaleIgnoredFamilyCount > 0) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.devices_ignored_family,
+                                            state.prefs.scaleIgnoredFamilyCount
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                        data = Uri.parse("package:${context.packageName}")
-                                    }
-                                    runCatching { context.startActivity(intent) }
-                                },
-                                shape = RoundedCornerShape(18.dp),
+
+                            Button(
+                                onClick = onOpenXiaomiScale,
+                                shape = RoundedCornerShape(20.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(stringResource(R.string.scale_battery_action))
+                                Icon(Icons.Default.Bluetooth, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.devices_open_scale_screen))
                             }
-                        }
-
-                        if (state.prefs.scaleLastWakeEpochSec > 0L || state.prefs.scaleIgnoredFamilyCount > 0) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                            if (state.prefs.scaleLastWakeEpochSec > 0L) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.devices_last_wake,
-                                        formatInstantShort(Instant.ofEpochSecond(state.prefs.scaleLastWakeEpochSec))
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (state.prefs.scaleIgnoredFamilyCount > 0) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.devices_ignored_family,
-                                        state.prefs.scaleIgnoredFamilyCount
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        Button(
-                            onClick = onOpenXiaomiScale,
-                            shape = RoundedCornerShape(20.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Bluetooth, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.devices_open_scale_screen))
                         }
                     }
                 }

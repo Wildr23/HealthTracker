@@ -73,6 +73,18 @@ data class RawCalorieRecordInput(
     val originPackage: String
 )
 
+data class RawScaleWeightInput(
+    val time: Instant,
+    val weightKg: Double,
+    val originPackage: String
+)
+
+data class RawScaleMetricInput(
+    val time: Instant,
+    val value: Double,
+    val originPackage: String
+)
+
 @Singleton
 class HealthConnectDataSource @Inject constructor(
     @ApplicationContext private val context: Context
@@ -97,7 +109,12 @@ class HealthConnectDataSource @Inject constructor(
         HealthPermission.getReadPermission(RespiratoryRateRecord::class),
         HealthPermission.getReadPermission(SkinTemperatureRecord::class),
         HealthPermission.getReadPermission(BodyTemperatureRecord::class),
-        HealthPermission.getReadPermission(WeightRecord::class)
+        HealthPermission.getReadPermission(WeightRecord::class),
+        HealthPermission.getReadPermission(BodyFatRecord::class),
+        HealthPermission.getReadPermission(LeanBodyMassRecord::class),
+        HealthPermission.getReadPermission(BoneMassRecord::class),
+        HealthPermission.getReadPermission(BodyWaterMassRecord::class),
+        HealthPermission.getReadPermission(BasalMetabolicRateRecord::class)
     )
 
     override fun optionalHistoryAndBgPermissions(state: HcPermissionState): Set<String> = buildSet {
@@ -118,7 +135,10 @@ class HealthConnectDataSource @Inject constructor(
         HealthPermission.getWritePermission(SleepSessionRecord::class)
     )
 
-    override suspend fun readOvernightSleepTelemetry(targetWakeDate: LocalDate): OvernightSleepRawData? =
+    override suspend fun readOvernightSleepTelemetry(
+        targetWakeDate: LocalDate,
+        originPackage: String?
+    ): OvernightSleepRawData? =
         withContext(Dispatchers.IO) {
             val client = clientOrNull() ?: return@withContext null
             val granted = runCatching { client.permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
@@ -141,8 +161,7 @@ class HealthConnectDataSource @Inject constructor(
                     .filter { rec ->
                         val pkg = rec.metadata.dataOrigin.packageName
                         val cid = rec.metadata.clientRecordId
-                        !isIgnoredOrigin(pkg) &&
-                            pkg != context.packageName &&
+                        !isIgnoredOrigin(pkg, context.packageName) &&
                             (cid == null || !cid.startsWith("ht_est_sleep_")) &&
                             rec.endTime.isAfter(rec.startTime)
                     }
@@ -156,13 +175,14 @@ class HealthConnectDataSource @Inject constructor(
                 recs.any { it.stages.isNotEmpty() }
             }
             val selectedOrigin = when {
+                !originPackage.isNullOrBlank() && byOrigin.containsKey(originPackage) -> originPackage
                 originsWithNativeStages.isNotEmpty() -> originsWithNativeStages.maxByOrNull { (_, recs) ->
                     recs.sumOf { Duration.between(it.startTime, it.endTime).toMillis() }
                 }?.key
-                else -> byOrigin.keys.firstOrNull(::isLikelyOHealth)
-                    ?: byOrigin.maxByOrNull { (_, recs) ->
-                        recs.sumOf { Duration.between(it.startTime, it.endTime).toMillis() }
-                    }?.key
+                else -> byOrigin.keys.maxByOrNull { pkg ->
+                    val dur = byOrigin[pkg].orEmpty().sumOf { Duration.between(it.startTime, it.endTime).toMillis() }
+                    watchSourcePriority(pkg) * 1_000_000_000L + dur
+                }
             } ?: return@withContext null
 
             val originSessions = byOrigin[selectedOrigin].orEmpty().sortedBy { it.startTime }
@@ -216,8 +236,7 @@ class HealthConnectDataSource @Inject constructor(
             val effectiveQueryStart = if (hasHistory) queryStart else maxOf(queryStart, historyFloor)
 
             val hrSamples = runCatching {
-                readPaged(client, HeartRateRecord::class, effectiveQueryStart, queryEnd, emptySet())
-                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+                readPagedWithFallback(client, HeartRateRecord::class, effectiveQueryStart, queryEnd, setOf(DataOrigin(selectedOrigin)))
                     .flatMap { rec ->
                         rec.samples.map { s ->
                             TimestampedValue(s.time.toEpochMilli(), s.beatsPerMinute.toDouble())
@@ -228,16 +247,14 @@ class HealthConnectDataSource @Inject constructor(
                 .getOrDefault(emptyList())
 
             val rrSamples = runCatching {
-                readPaged(client, RespiratoryRateRecord::class, effectiveQueryStart, queryEnd, emptySet())
-                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+                readPagedWithFallback(client, RespiratoryRateRecord::class, effectiveQueryStart, queryEnd, setOf(DataOrigin(selectedOrigin)))
                     .map { rec -> TimestampedValue(rec.time.toEpochMilli(), rec.rate) }
                     .sortedBy { it.epochMs }
             }.onFailure { Log.w(TAG, "readOvernightSleepTelemetry RR failed", it) }
                 .getOrDefault(emptyList())
 
             val spo2Samples = runCatching {
-                readPaged(client, OxygenSaturationRecord::class, effectiveQueryStart, queryEnd, emptySet())
-                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+                readPagedWithFallback(client, OxygenSaturationRecord::class, effectiveQueryStart, queryEnd, setOf(DataOrigin(selectedOrigin)))
                     .map { rec -> TimestampedValue(rec.time.toEpochMilli(), rec.percentage.value) }
                     .sortedBy { it.epochMs }
             }.onFailure { Log.w(TAG, "readOvernightSleepTelemetry SpO2 failed", it) }
@@ -357,6 +374,7 @@ class HealthConnectDataSource @Inject constructor(
             skinTempReadGranted = HealthPermission.getReadPermission(SkinTemperatureRecord::class) in granted,
             bodyTempReadGranted = HealthPermission.getReadPermission(BodyTemperatureRecord::class) in granted,
             respiratoryRateReadGranted = HealthPermission.getReadPermission(RespiratoryRateRecord::class) in granted,
+            scaleReadGranted = HealthPermission.getReadPermission(WeightRecord::class) in granted,
             scaleWriteGranted = HealthPermission.getWritePermission(WeightRecord::class) in granted,
             sleepWriteGranted = HealthPermission.getWritePermission(SleepSessionRecord::class) in granted
         )
@@ -450,6 +468,82 @@ class HealthConnectDataSource @Inject constructor(
         }
     }
 
+    override suspend fun readScaleBodyCompositionHistory(days: Int): List<HcBodyCompositionReading> =
+        withContext(Dispatchers.IO) {
+            val client = clientOrNull() ?: return@withContext emptyList()
+            val granted = runCatching { client.permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
+            if (HealthPermission.getReadPermission(WeightRecord::class) !in granted) {
+                return@withContext emptyList()
+            }
+            val hasHistory = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted
+            val safeDays = days.coerceIn(1, 365)
+            val effectiveDays = if (hasHistory) safeDays else minOf(safeDays, 29)
+            val zone = ZoneId.systemDefault()
+            val end = Instant.now()
+            val start = end.minus(Duration.ofDays(effectiveDays.toLong()))
+            val selfPkg = context.packageName
+
+            val weights = runCatching {
+                readPaged(client, WeightRecord::class, start, end, emptySet())
+                    .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName, selfPkg) }
+                    .map { RawScaleWeightInput(it.time, it.weight.inKilograms, it.metadata.dataOrigin.packageName) }
+            }.onFailure { Log.w(TAG, "readScaleBodyCompositionHistory WeightRecord failed", it) }
+                .getOrDefault(emptyList())
+
+            if (weights.isEmpty()) return@withContext emptyList()
+
+            val fats = if (HealthPermission.getReadPermission(BodyFatRecord::class) in granted) {
+                runCatching {
+                    readPaged(client, BodyFatRecord::class, start, end, emptySet())
+                        .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName, selfPkg) }
+                        .map { RawScaleMetricInput(it.time, it.percentage.value, it.metadata.dataOrigin.packageName) }
+                }.getOrDefault(emptyList())
+            } else emptyList()
+
+            val lbms = if (HealthPermission.getReadPermission(LeanBodyMassRecord::class) in granted) {
+                runCatching {
+                    readPaged(client, LeanBodyMassRecord::class, start, end, emptySet())
+                        .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName, selfPkg) }
+                        .map { RawScaleMetricInput(it.time, it.mass.inKilograms, it.metadata.dataOrigin.packageName) }
+                }.getOrDefault(emptyList())
+            } else emptyList()
+
+            val bones = if (HealthPermission.getReadPermission(BoneMassRecord::class) in granted) {
+                runCatching {
+                    readPaged(client, BoneMassRecord::class, start, end, emptySet())
+                        .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName, selfPkg) }
+                        .map { RawScaleMetricInput(it.time, it.mass.inKilograms, it.metadata.dataOrigin.packageName) }
+                }.getOrDefault(emptyList())
+            } else emptyList()
+
+            val waters = if (HealthPermission.getReadPermission(BodyWaterMassRecord::class) in granted) {
+                runCatching {
+                    readPaged(client, BodyWaterMassRecord::class, start, end, emptySet())
+                        .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName, selfPkg) }
+                        .map { RawScaleMetricInput(it.time, it.mass.inKilograms, it.metadata.dataOrigin.packageName) }
+                }.getOrDefault(emptyList())
+            } else emptyList()
+
+            val bmrs = if (HealthPermission.getReadPermission(BasalMetabolicRateRecord::class) in granted) {
+                runCatching {
+                    readPaged(client, BasalMetabolicRateRecord::class, start, end, emptySet())
+                        .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName, selfPkg) }
+                        .map { RawScaleMetricInput(it.time, it.basalMetabolicRate.inKilocaloriesPerDay, it.metadata.dataOrigin.packageName) }
+                }.getOrDefault(emptyList())
+            } else emptyList()
+
+            buildBodyCompositionReadings(
+                weights = weights,
+                fats = fats,
+                leanBodyMasses = lbms,
+                boneMasses = bones,
+                waterMasses = waters,
+                bmrs = bmrs,
+                appPackageName = selfPkg,
+                zone = zone
+            )
+        }
+
     override suspend fun discoverOrigins(daysBack: Long): List<HcOriginInfo> = withContext(Dispatchers.IO) {
         val client = clientOrNull() ?: return@withContext emptyList()
         val end = Instant.now()
@@ -460,7 +554,7 @@ class HealthConnectDataSource @Inject constructor(
         runCatching {
             readPaged(client, ExerciseSessionRecord::class, start, end, null).forEach { r ->
                 val pkg = r.metadata.dataOrigin.packageName
-                if (!isIgnoredOrigin(pkg)) {
+                if (!isIgnoredOrigin(pkg, context.packageName)) {
                     sessionCounts[pkg] = (sessionCounts[pkg] ?: 0) + 1
                 }
             }
@@ -468,7 +562,7 @@ class HealthConnectDataSource @Inject constructor(
         runCatching {
             readPaged(client, HeartRateRecord::class, start, end, null).forEach { r ->
                 val pkg = r.metadata.dataOrigin.packageName
-                if (!isIgnoredOrigin(pkg)) {
+                if (!isIgnoredOrigin(pkg, context.packageName)) {
                     hrCounts[pkg] = (hrCounts[pkg] ?: 0) + 1
                 }
             }
@@ -480,10 +574,12 @@ class HealthConnectDataSource @Inject constructor(
                 packageName = pkg,
                 sessionCount = sessionCounts[pkg] ?: 0,
                 hrRecordCount = hrCounts[pkg] ?: 0,
-                isLikelyOHealth = isLikelyOHealth(pkg)
+                isLikelyOHealth = isLikelyOHealth(pkg),
+                isKnownWatchSource = isKnownWatchSource(pkg)
             )
         }.sortedWith(
-            compareByDescending<HcOriginInfo> { it.isLikelyOHealth }
+            compareByDescending<HcOriginInfo> { it.isKnownWatchSource }
+                .thenByDescending { watchSourcePriority(it.packageName) }
                 .thenByDescending { it.sessionCount + it.hrRecordCount }
         )
     }
@@ -577,8 +673,7 @@ class HealthConnectDataSource @Inject constructor(
         val filter = originPackage?.let { setOf(DataOrigin(it)) } ?: emptySet()
         val result = mutableListOf<HcCalorieSlice>()
         runCatching {
-            readPaged(client, TotalCaloriesBurnedRecord::class, start, end, filter)
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            readPagedWithFallback(client, TotalCaloriesBurnedRecord::class, start, end, filter)
                 .forEach { rec ->
                     result += HcCalorieSlice(
                         startTime = rec.startTime,
@@ -589,8 +684,7 @@ class HealthConnectDataSource @Inject constructor(
                 }
         }.onFailure { Log.w(TAG, "readCalorieBuckets total failed", it) }
         runCatching {
-            readPaged(client, ActiveCaloriesBurnedRecord::class, start, end, filter)
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            readPagedWithFallback(client, ActiveCaloriesBurnedRecord::class, start, end, filter)
                 .forEach { rec ->
                     result += HcCalorieSlice(
                         startTime = rec.startTime,
@@ -638,19 +732,20 @@ class HealthConnectDataSource @Inject constructor(
             )
         }.onFailure { Log.w(TAG, "readTodaySummary aggDay failed", it) }.getOrNull()
 
-        // Dual-source isolation: if no explicit origin is set, avoid mixing watch steps/distance
-        // with com.android.healthconnect.phone when watch steps/distance exist for the day.
-        val watchStepOrigins = if (filter.isEmpty()) {
+        // Dual-source isolation: if no explicit origin is set (or explicit origin has no steps),
+        // avoid mixing watch steps/distance with com.android.healthconnect.phone when watch steps exist.
+        val hasFilteredSteps = (rawAggDay?.get(StepsRecord.COUNT_TOTAL) ?: 0L) > 0L
+        val watchStepOrigins = if (filter.isEmpty() || !hasFilteredSteps) {
             runCatching {
                 readPaged(client, StepsRecord::class, dayStart, dayEnd, emptySet())
                     .map { it.metadata.dataOrigin.packageName }
-                    .filter { !isIgnoredOrigin(it) && it != PHONE_HC_PACKAGE }
+                    .filter { !isIgnoredOrigin(it, context.packageName) && it != PHONE_HC_PACKAGE }
                     .distinct()
             }.getOrDefault(emptyList())
         } else emptyList()
 
-        val aggStepsDist = if (filter.isEmpty() && watchStepOrigins.isNotEmpty()) {
-            val preferredOrigins = watchStepOrigins.filter(::isLikelyOHealth).ifEmpty { watchStepOrigins }
+        val aggStepsDist = if ((filter.isEmpty() || !hasFilteredSteps) && watchStepOrigins.isNotEmpty()) {
+            val preferredOrigins = watchStepOrigins.filter(::isKnownWatchSource).ifEmpty { watchStepOrigins }
             runCatching {
                 client.aggregate(
                     AggregateRequest(
@@ -664,45 +759,45 @@ class HealthConnectDataSource @Inject constructor(
         val aggDay = rawAggDay
 
         val sleepDurationMin = runCatching {
-            val sleepRecs = readPaged(client, SleepSessionRecord::class, sleepStart, dayEnd, filter)
+            val sleepRecs = readPagedWithFallback(client, SleepSessionRecord::class, sleepStart, dayEnd, filter)
                 .filter { rec ->
-                    !isIgnoredOrigin(rec.metadata.dataOrigin.packageName) &&
-                        !isSelfEstimatedSleepRecord(
-                            originPackage = rec.metadata.dataOrigin.packageName,
-                            clientRecordId = rec.metadata.clientRecordId,
-                            appPackageName = context.packageName
-                        )
+                    !isSelfEstimatedSleepRecord(
+                        originPackage = rec.metadata.dataOrigin.packageName,
+                        clientRecordId = rec.metadata.clientRecordId,
+                        appPackageName = context.packageName
+                    )
                 }
             val merged = mergeSleepIntervalsMinutes(sleepRecs.map { it.startTime to it.endTime })
             merged.takeIf { it > 0 }?.toLong()
         }.onFailure { Log.w(TAG, "readTodaySummary sleepRead failed", it) }.getOrNull()
 
         val latestSpo2 = runCatching {
-            readPaged(client, OxygenSaturationRecord::class, dayStart.minus(Duration.ofHours(12)), dayEnd, filter)
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            readPagedWithFallback(client, OxygenSaturationRecord::class, dayStart.minus(Duration.ofHours(12)), dayEnd, filter)
                 .maxByOrNull { it.time }?.percentage?.value
-                ?: if (filter.isNotEmpty()) {
-                    readPaged(client, OxygenSaturationRecord::class, dayStart.minus(Duration.ofHours(12)), dayEnd, emptySet())
-                        .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
-                        .maxByOrNull { it.time }?.percentage?.value
-                } else null
         }.onFailure { Log.w(TAG, "readTodaySummary spo2 failed", it) }.getOrNull()
 
         // 3A: General HeartRateRecord aggregate + samples
+        val hrRecords = runCatching {
+            readPagedWithFallback(client, HeartRateRecord::class, hrReadStart, dayEnd, filter)
+        }.onFailure { Log.w(TAG, "readTodaySummary HeartRateRecord read failed", it) }.getOrDefault(emptyList())
         val dayHrAgg = runCatching {
-            client.aggregate(
+            val primaryAgg = client.aggregate(
                 AggregateRequest(
                     metrics = setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX),
                     timeRangeFilter = TimeRangeFilter.between(dayStart, dayEnd),
-                    dataOriginFilter = emptySet()
+                    dataOriginFilter = filter
                 )
             )
+            if (primaryAgg[HeartRateRecord.BPM_AVG] != null || filter.isEmpty()) primaryAgg else {
+                client.aggregate(
+                    AggregateRequest(
+                        metrics = setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX),
+                        timeRangeFilter = TimeRangeFilter.between(dayStart, dayEnd),
+                        dataOriginFilter = emptySet()
+                    )
+                )
+            }
         }.onFailure { Log.w(TAG, "readTodaySummary HR aggregate failed", it) }.getOrNull()
-
-        val hrRecords = runCatching {
-            readPaged(client, HeartRateRecord::class, hrReadStart, dayEnd, emptySet())
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
-        }.onFailure { Log.w(TAG, "readTodaySummary HeartRateRecord read failed", it) }.getOrDefault(emptyList())
         val hrSamples = hrRecords.flatMap { rec ->
             rec.samples.map { s -> s.time to s.beatsPerMinute.toInt() }
         }
@@ -765,21 +860,20 @@ class HealthConnectDataSource @Inject constructor(
         }.getOrNull()
 
         val latestResp = runCatching {
-            readPaged(client, RespiratoryRateRecord::class, dayStart.minus(Duration.ofHours(18)), dayEnd, emptySet())
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            readPagedWithFallback(client, RespiratoryRateRecord::class, dayStart.minus(Duration.ofHours(18)), dayEnd, filter)
                 .sortedByDescending { it.time }
                 .firstNotNullOfOrNull { normalizeRespiratoryRate(it.rate) }
         }.onFailure { Log.w(TAG, "readTodaySummary RespiratoryRateRecord failed", it) }.getOrNull()
 
-        // Read raw TotalCaloriesBurnedRecord strictly from OHealth (bypassing HC aggregate BMR-subtraction bug
-        // and completely ignoring noisy phone ActiveCaloriesBurnedRecord data).
-        val ohealthActiveKcalToday = runCatching {
-            val rawCalRecords = readPaged(
+        // Resolve watch active calories using user-selected origin (OHealth uses TotalCaloriesBurnedRecord;
+        // Garmin Connect / Health Sync / Samsung Health use ActiveCaloriesBurnedRecord with fallback).
+        val watchActiveKcalToday = runCatching {
+            val rawActiveRecords = readPagedWithFallback(
                 client = client,
-                recordType = TotalCaloriesBurnedRecord::class,
+                recordType = ActiveCaloriesBurnedRecord::class,
                 start = dayStart,
                 end = dayEnd,
-                originFilter = setOf(DataOrigin(OHEALTH_PACKAGE))
+                originFilter = filter
             ).map { rec ->
                 RawCalorieRecordInput(
                     startTime = rec.startTime,
@@ -788,14 +882,34 @@ class HealthConnectDataSource @Inject constructor(
                     originPackage = rec.metadata.dataOrigin.packageName
                 )
             }
-            sumOHealthActiveCaloriesByDate(rawCalRecords, zone)[date]?.takeIf { it > 0.0 }
-        }.onFailure { Log.w(TAG, "readTodaySummary OHealth TotalCaloriesBurnedRecord failed", it) }.getOrNull()
+            val rawTotalRecords = readPagedWithFallback(
+                client = client,
+                recordType = TotalCaloriesBurnedRecord::class,
+                start = dayStart,
+                end = dayEnd,
+                originFilter = filter
+            ).map { rec ->
+                RawCalorieRecordInput(
+                    startTime = rec.startTime,
+                    endTime = rec.endTime,
+                    kcal = rec.energy.inKilocalories,
+                    originPackage = rec.metadata.dataOrigin.packageName
+                )
+            }
+            resolveWatchActiveCaloriesByDate(
+                activeRecords = rawActiveRecords,
+                totalRecords = rawTotalRecords,
+                selectedOriginPackage = originPackage,
+                appPackageName = context.packageName,
+                zone = zone
+            )[date]?.takeIf { it > 0.0 }
+        }.onFailure { Log.w(TAG, "readTodaySummary watch calories failed", it) }.getOrNull()
 
         HcTodaySummary(
             date = date,
             steps = aggStepsDist?.get(StepsRecord.COUNT_TOTAL),
             distanceKm = aggStepsDist?.get(DistanceRecord.DISTANCE_TOTAL)?.inKilometers,
-            activeKcal = ohealthActiveKcalToday,
+            activeKcal = watchActiveKcalToday,
             workoutMinutes = aggDay?.get(ExerciseSessionRecord.EXERCISE_DURATION_TOTAL)?.toMinutes(),
             sleepMinutes = sleepDurationMin,
             latestSpo2Percent = latestSpo2,
@@ -840,14 +954,16 @@ class HealthConnectDataSource @Inject constructor(
             ).associateBy { it.startTime.toLocalDate() }
         }.onFailure { Log.w(TAG, "readDailyActivityHistory failed", it) }.getOrDefault(emptyMap())
 
-        // Read raw TotalCaloriesBurnedRecord strictly from OHealth and sum per logical day.
-        val ohealthActiveByDate = runCatching {
-            val rawCalRecords = readPaged(
+        // Resolve daily watch active calories for any watch source (Garmin Connect, Health Sync, OHealth, Samsung Health, etc.)
+        val rangeStartInstant = startDate.atStartOfDay(zone).toInstant()
+        val rangeEndInstant = today.plusDays(1).atStartOfDay(zone).toInstant()
+        val watchActiveByDate = runCatching {
+            val rawActiveRecords = readPagedWithFallback(
                 client = client,
-                recordType = TotalCaloriesBurnedRecord::class,
-                start = startDate.atStartOfDay(zone).toInstant(),
-                end = today.plusDays(1).atStartOfDay(zone).toInstant(),
-                originFilter = setOf(DataOrigin(OHEALTH_PACKAGE))
+                recordType = ActiveCaloriesBurnedRecord::class,
+                start = rangeStartInstant,
+                end = rangeEndInstant,
+                originFilter = filter
             ).map { rec ->
                 RawCalorieRecordInput(
                     startTime = rec.startTime,
@@ -856,26 +972,47 @@ class HealthConnectDataSource @Inject constructor(
                     originPackage = rec.metadata.dataOrigin.packageName
                 )
             }
-            sumOHealthActiveCaloriesByDate(rawCalRecords, zone)
-        }.onFailure { Log.w(TAG, "readDailyActivityHistory OHealth TotalCaloriesBurnedRecord failed", it) }
+            val rawTotalRecords = readPagedWithFallback(
+                client = client,
+                recordType = TotalCaloriesBurnedRecord::class,
+                start = rangeStartInstant,
+                end = rangeEndInstant,
+                originFilter = filter
+            ).map { rec ->
+                RawCalorieRecordInput(
+                    startTime = rec.startTime,
+                    endTime = rec.endTime,
+                    kcal = rec.energy.inKilocalories,
+                    originPackage = rec.metadata.dataOrigin.packageName
+                )
+            }
+            resolveWatchActiveCaloriesByDate(
+                activeRecords = rawActiveRecords,
+                totalRecords = rawTotalRecords,
+                selectedOriginPackage = originPackage,
+                appPackageName = context.packageName,
+                zone = zone
+            )
+        }.onFailure { Log.w(TAG, "readDailyActivityHistory watch calories failed", it) }
             .getOrDefault(emptyMap())
 
         // Isolate watch steps/distance from com.android.healthconnect.phone when originPackage == null
-        val watchBucketsByDate = if (filter.isEmpty()) {
+        // or when the selected origin returned no steps across the window
+        val hasAnyFilteredSteps = bucketsByDate.values.any { (it.result[StepsRecord.COUNT_TOTAL] ?: 0L) > 0L }
+        val watchBucketsByDate = if (filter.isEmpty() || !hasAnyFilteredSteps) {
             val watchOrigins = runCatching {
-                val zone = ZoneId.systemDefault()
                 readPaged(
                     client,
                     StepsRecord::class,
-                    startDate.atStartOfDay(zone).toInstant(),
-                    today.plusDays(1).atStartOfDay(zone).toInstant(),
+                    rangeStartInstant,
+                    rangeEndInstant,
                     emptySet()
                 )
                     .map { it.metadata.dataOrigin.packageName }
-                    .filter { !isIgnoredOrigin(it) && it != PHONE_HC_PACKAGE }
+                    .filter { !isIgnoredOrigin(it, context.packageName) && it != PHONE_HC_PACKAGE }
                     .distinct()
             }.getOrDefault(emptyList())
-            val preferred = watchOrigins.filter(::isLikelyOHealth).ifEmpty { watchOrigins }
+            val preferred = watchOrigins.filter(::isKnownWatchSource).ifEmpty { watchOrigins }
             if (preferred.isNotEmpty()) {
                 runCatching {
                     client.aggregateGroupByPeriod(
@@ -897,14 +1034,14 @@ class HealthConnectDataSource @Inject constructor(
             val d = startDate.plusDays(offset.toLong())
             val res = bucketsByDate[d]?.result
             val watchRes = watchBucketsByDate[d]?.result
-            val ohealthKcal = ohealthActiveByDate[d] ?: 0.0
+            val activeKcal = watchActiveByDate[d] ?: 0.0
             val watchSteps = watchRes?.get(StepsRecord.COUNT_TOTAL)
             val watchDistKm = watchRes?.get(DistanceRecord.DISTANCE_TOTAL)?.inKilometers
             HcDailyActivity(
                 date = d,
                 steps = watchSteps?.takeIf { it > 0L } ?: res?.get(StepsRecord.COUNT_TOTAL) ?: 0L,
                 distanceKm = watchDistKm?.takeIf { it > 0.0 } ?: res?.get(DistanceRecord.DISTANCE_TOTAL)?.inKilometers ?: 0.0,
-                activeKcal = ohealthKcal,
+                activeKcal = activeKcal,
                 workoutMinutes = res?.get(ExerciseSessionRecord.EXERCISE_DURATION_TOTAL)?.toMinutes() ?: 0L
             )
         }
@@ -927,17 +1064,17 @@ class HealthConnectDataSource @Inject constructor(
         val rangeStart = if (hasHistory) rawRangeStart else maxOf(rawRangeStart, historyFloor)
         val rangeEnd = today.plusDays(1).atStartOfDay(zone).toInstant()
 
+        val filter = originPackage?.let { setOf(DataOrigin(it)) } ?: emptySet()
         val sleepByDate = mutableMapOf<LocalDate, Int>()
         val sleepWindowsByDate = mutableMapOf<LocalDate, MutableList<Pair<Instant, Instant>>>()
         runCatching {
-            readPaged(client, SleepSessionRecord::class, rangeStart, rangeEnd, emptySet())
+            readPagedWithFallback(client, SleepSessionRecord::class, rangeStart, rangeEnd, filter)
                 .filter { rec ->
-                    !isIgnoredOrigin(rec.metadata.dataOrigin.packageName) &&
-                        !isSelfEstimatedSleepRecord(
-                            originPackage = rec.metadata.dataOrigin.packageName,
-                            clientRecordId = rec.metadata.clientRecordId,
-                            appPackageName = context.packageName
-                        )
+                    !isSelfEstimatedSleepRecord(
+                        originPackage = rec.metadata.dataOrigin.packageName,
+                        clientRecordId = rec.metadata.clientRecordId,
+                        appPackageName = context.packageName
+                    )
                 }
                 .forEach { rec ->
                     if (rec.endTime.isAfter(rec.startTime)) {
@@ -954,8 +1091,7 @@ class HealthConnectDataSource @Inject constructor(
         }.onFailure { Log.w(TAG, "readDailyVitalsHistory SleepSessionRecord failed", it) }
 
         val rhrRecords = runCatching {
-            readPaged(client, RestingHeartRateRecord::class, rangeStart, rangeEnd, emptySet())
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            readPagedWithFallback(client, RestingHeartRateRecord::class, rangeStart, rangeEnd, filter)
         }.onFailure { Log.w(TAG, "readDailyVitalsHistory RestingHeartRateRecord failed", it) }.getOrDefault(emptyList())
 
         val rhrByDate = mutableMapOf<LocalDate, MutableList<Int>>()
@@ -966,8 +1102,7 @@ class HealthConnectDataSource @Inject constructor(
 
         // Read HeartRateRecord samples for fallback Resting HR + daily logging
         val hrRecords = runCatching {
-            readPaged(client, HeartRateRecord::class, rangeStart, rangeEnd, emptySet())
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            readPagedWithFallback(client, HeartRateRecord::class, rangeStart, rangeEnd, filter)
         }.onFailure { Log.w(TAG, "readDailyVitalsHistory HeartRateRecord failed", it) }.getOrDefault(emptyList())
 
         val hrSamplesByDate = mutableMapOf<LocalDate, MutableList<Pair<Instant, Int>>>()
@@ -1039,8 +1174,7 @@ class HealthConnectDataSource @Inject constructor(
 
         val spo2ByDate = mutableMapOf<LocalDate, MutableList<Pair<Instant, Double>>>()
         runCatching {
-            readPaged(client, OxygenSaturationRecord::class, rangeStart, rangeEnd, emptySet())
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            readPagedWithFallback(client, OxygenSaturationRecord::class, rangeStart, rangeEnd, filter)
                 .forEach { rec ->
                     val d = rec.time.atZone(zone).toLocalDate()
                     val v = rec.percentage.value
@@ -1052,8 +1186,7 @@ class HealthConnectDataSource @Inject constructor(
 
         val respRateByDate = mutableMapOf<LocalDate, MutableList<Double>>()
         runCatching {
-            readPaged(client, RespiratoryRateRecord::class, rangeStart, rangeEnd, emptySet())
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            readPagedWithFallback(client, RespiratoryRateRecord::class, rangeStart, rangeEnd, filter)
                 .forEach { rec ->
                     val normalized = normalizeRespiratoryRate(rec.rate)
                     if (normalized != null) {
@@ -1065,8 +1198,7 @@ class HealthConnectDataSource @Inject constructor(
 
         val tempDeltaByDate = mutableMapOf<LocalDate, MutableList<Double>>()
         runCatching {
-            readPaged(client, SkinTemperatureRecord::class, rangeStart, rangeEnd, emptySet())
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            readPagedWithFallback(client, SkinTemperatureRecord::class, rangeStart, rangeEnd, filter)
                 .forEach { rec ->
                     val d = rec.endTime.atZone(zone).toLocalDate()
                     rec.deltas.forEach { delta ->
@@ -1075,8 +1207,7 @@ class HealthConnectDataSource @Inject constructor(
                 }
         }.onFailure { Log.w(TAG, "readDailyVitalsHistory SkinTemperature failed", it) }
         runCatching {
-            val bodyTemps = readPaged(client, BodyTemperatureRecord::class, rangeStart, rangeEnd, emptySet())
-                .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName) }
+            val bodyTemps = readPagedWithFallback(client, BodyTemperatureRecord::class, rangeStart, rangeEnd, filter)
             if (bodyTemps.isNotEmpty()) {
                 val sortedVals = bodyTemps.map { it.temperature.inCelsius }.sorted()
                 val baseline = if (sortedVals.size >= 3) sortedVals[sortedVals.size / 2] else 36.6
@@ -1558,6 +1689,21 @@ class HealthConnectDataSource @Inject constructor(
         report
     }
 
+    private suspend fun <T : Record> readPagedWithFallback(
+        client: HealthConnectClient,
+        recordType: KClass<T>,
+        start: Instant,
+        end: Instant,
+        originFilter: Set<DataOrigin>
+    ): List<T> {
+        val selfPkg = context.packageName
+        val primary = readPaged(client, recordType, start, end, originFilter)
+            .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName, selfPkg) }
+        if (primary.isNotEmpty() || originFilter.isEmpty()) return primary
+        return readPaged(client, recordType, start, end, emptySet())
+            .filter { !isIgnoredOrigin(it.metadata.dataOrigin.packageName, selfPkg) }
+    }
+
     private suspend fun <T : Record> readPaged(
         client: HealthConnectClient,
         recordType: KClass<T>,
@@ -1631,6 +1777,9 @@ class HealthConnectDataSource @Inject constructor(
         }
         const val PHONE_HC_PACKAGE = "com.android.healthconnect.phone"
         const val OHEALTH_PACKAGE = "com.heytap.health.international"
+        const val GARMIN_CONNECT_PACKAGE = "com.garmin.android.apps.connectmobile"
+        const val HEALTH_SYNC_PACKAGE = "nl.appyhapps.healthsync"
+        const val SAMSUNG_HEALTH_PACKAGE = "com.sec.android.app.shealth"
 
         /**
          * Filters raw TotalCaloriesBurnedRecord entries strictly to OHealth (`com.heytap.health.international`),
@@ -1649,6 +1798,137 @@ class HealthConnectDataSource @Inject constructor(
                 sums[date] = (sums[date] ?: 0.0) + rec.kcal
             }
             return sums
+        }
+
+        /**
+         * Multi-vendor active calorie resolver:
+         * - Ignores `je.fit` / `jefit`, [appPackageName], and noisy phone HC records (`com.android.healthconnect.phone*`).
+         * - When [selectedOriginPackage] is OHealth, preserves OHealth's `TotalCaloriesBurnedRecord` active-kcal behavior
+         *   with fallback to `ActiveCaloriesBurnedRecord` and other watch origins if empty.
+         * - When [selectedOriginPackage] is another watch source (e.g., Garmin Connect, Health Sync, Samsung Health),
+         *   prefers `ActiveCaloriesBurnedRecord` from that origin, falling back to `TotalCaloriesBurnedRecord` from that
+         *   origin, and finally to all non-ignored non-phone watch origins if empty.
+         * - When [selectedOriginPackage] is null, prefers `ActiveCaloriesBurnedRecord` from non-ignored non-phone origins
+         *   (or OHealth `TotalCaloriesBurnedRecord` if OHealth is the only watch source).
+         */
+        fun resolveWatchActiveCaloriesByDate(
+            activeRecords: List<RawCalorieRecordInput>,
+            totalRecords: List<RawCalorieRecordInput>,
+            selectedOriginPackage: String?,
+            appPackageName: String = "com.gymtracker.app",
+            zone: ZoneId = ZoneId.systemDefault()
+        ): Map<LocalDate, Double> {
+            fun validNonPhone(list: List<RawCalorieRecordInput>): List<RawCalorieRecordInput> =
+                list.filter { rec ->
+                    val pkg = rec.originPackage
+                    rec.kcal.isFinite() &&
+                        rec.kcal > 0.0 &&
+                        !isIgnoredOrigin(pkg, appPackageName) &&
+                        !pkg.startsWith(PHONE_HC_PACKAGE, ignoreCase = true)
+                }
+
+            fun sumByDate(list: List<RawCalorieRecordInput>): Map<LocalDate, Double> {
+                val sums = mutableMapOf<LocalDate, Double>()
+                for (rec in list) {
+                    val d = rec.startTime.atZone(zone).toLocalDate()
+                    sums[d] = (sums[d] ?: 0.0) + rec.kcal
+                }
+                return sums
+            }
+
+            val cleanActive = validNonPhone(activeRecords)
+            val cleanTotal = validNonPhone(totalRecords)
+
+            if (!selectedOriginPackage.isNullOrBlank()) {
+                val selActive = cleanActive.filter { it.originPackage.equals(selectedOriginPackage, ignoreCase = true) }
+                val selTotal = cleanTotal.filter { it.originPackage.equals(selectedOriginPackage, ignoreCase = true) }
+                if (isLikelyOHealth(selectedOriginPackage)) {
+                    if (selTotal.isNotEmpty()) return sumByDate(selTotal)
+                    if (selActive.isNotEmpty()) return sumByDate(selActive)
+                } else {
+                    if (selActive.isNotEmpty()) return sumByDate(selActive)
+                    if (selTotal.isNotEmpty()) return sumByDate(selTotal)
+                }
+            }
+
+            // Fallback across all non-ignored, non-phone origins
+            val knownActive = cleanActive.filter { isKnownWatchSource(it.originPackage) }
+            if (knownActive.isNotEmpty()) return sumByDate(knownActive)
+            if (cleanActive.isNotEmpty()) return sumByDate(cleanActive)
+
+            val knownTotal = cleanTotal.filter { isKnownWatchSource(it.originPackage) }
+            if (knownTotal.isNotEmpty()) return sumByDate(knownTotal)
+            return sumByDate(cleanTotal)
+        }
+
+        /**
+         * Combines raw Health Connect body composition records into per-date [HcBodyCompositionReading]
+         * snapshots, strictly excluding [appPackageName] and ignored origins so own writes never loop back.
+         */
+        fun buildBodyCompositionReadings(
+            weights: List<RawScaleWeightInput>,
+            fats: List<RawScaleMetricInput> = emptyList(),
+            leanBodyMasses: List<RawScaleMetricInput> = emptyList(),
+            boneMasses: List<RawScaleMetricInput> = emptyList(),
+            waterMasses: List<RawScaleMetricInput> = emptyList(),
+            bmrs: List<RawScaleMetricInput> = emptyList(),
+            appPackageName: String = "com.gymtracker.app",
+            zone: ZoneId = ZoneId.systemDefault()
+        ): List<HcBodyCompositionReading> {
+            val validWeights = weights.filter {
+                it.weightKg in 20.0..250.0 &&
+                    it.weightKg.isFinite() &&
+                    !isIgnoredOrigin(it.originPackage, appPackageName)
+            }
+            if (validWeights.isEmpty()) return emptyList()
+
+            fun groupClean(list: List<RawScaleMetricInput>): Map<LocalDate, List<RawScaleMetricInput>> =
+                list.filter { it.value.isFinite() && !isIgnoredOrigin(it.originPackage, appPackageName) }
+                    .groupBy { it.time.atZone(zone).toLocalDate() }
+
+            fun pickMetric(
+                dayItems: List<RawScaleMetricInput>?,
+                anchorTime: Instant,
+                anchorOrigin: String,
+                range: ClosedFloatingPointRange<Double>
+            ): Double? {
+                val candidates = dayItems?.filter { it.value in range }.orEmpty()
+                if (candidates.isEmpty()) return null
+                val sameOrigin = candidates.filter { it.originPackage.equals(anchorOrigin, ignoreCase = true) }
+                val pool = sameOrigin.ifEmpty { candidates }
+                return pool.minByOrNull { kotlin.math.abs(Duration.between(it.time, anchorTime).seconds) }?.value
+            }
+
+            val fatsByDay = groupClean(fats)
+            val lbmByDay = groupClean(leanBodyMasses)
+            val boneByDay = groupClean(boneMasses)
+            val waterByDay = groupClean(waterMasses)
+            val bmrByDay = groupClean(bmrs)
+
+            return validWeights
+                .groupBy { it.time.atZone(zone).toLocalDate() }
+                .mapNotNull { (date, dayWeights) ->
+                    val anchor = dayWeights.maxByOrNull { it.time } ?: return@mapNotNull null
+                    val fatPct = pickMetric(fatsByDay[date], anchor.time, anchor.originPackage, 2.0..75.0)
+                    val lbmKg = pickMetric(lbmByDay[date], anchor.time, anchor.originPackage, 15.0..180.0)
+                    val boneKg = pickMetric(boneByDay[date], anchor.time, anchor.originPackage, 0.5..10.0)
+                    val waterMassKg = pickMetric(waterByDay[date], anchor.time, anchor.originPackage, 5.0..150.0)
+                    val waterPct = waterMassKg?.let { (it / anchor.weightKg) * 100.0 }?.takeIf { it in 20.0..85.0 }
+                    val bmr = pickMetric(bmrByDay[date], anchor.time, anchor.originPackage, 500.0..6000.0)?.toInt()
+
+                    HcBodyCompositionReading(
+                        date = date,
+                        capturedAtEpochSec = anchor.time.epochSecond,
+                        weightKg = anchor.weightKg,
+                        fatPercent = fatPct,
+                        leanBodyMassKg = lbmKg,
+                        boneMassKg = boneKg,
+                        waterPercent = waterPct,
+                        bmrKcal = bmr,
+                        originPackage = anchor.originPackage
+                    )
+                }
+                .sortedBy { it.date }
         }
 
         /**
@@ -1702,8 +1982,11 @@ class HealthConnectDataSource @Inject constructor(
             return pool[idx].takeIf { it in 35..130 }
         }
 
-        fun isIgnoredOrigin(pkg: String): Boolean {
+        fun isIgnoredOrigin(pkg: String, appPackageName: String? = null): Boolean {
             val lower = pkg.lowercase()
+            if (!appPackageName.isNullOrBlank() && pkg.equals(appPackageName, ignoreCase = true)) {
+                return true
+            }
             return lower.contains("jefit") || lower == "je.fit"
         }
 
@@ -1713,6 +1996,41 @@ class HealthConnectDataSource @Inject constructor(
                 lower.contains("oplus") ||
                 lower.contains("oneplus") ||
                 lower.contains("ohealth")
+        }
+
+        fun isKnownWatchSource(pkg: String): Boolean {
+            val lower = pkg.lowercase()
+            return lower == GARMIN_CONNECT_PACKAGE ||
+                lower.contains("garmin") ||
+                lower == HEALTH_SYNC_PACKAGE ||
+                lower.contains("healthsync") ||
+                isLikelyOHealth(lower) ||
+                lower == SAMSUNG_HEALTH_PACKAGE ||
+                lower.contains("shealth")
+        }
+
+        fun watchSourcePriority(pkg: String): Int {
+            val lower = pkg.lowercase()
+            return when {
+                lower == GARMIN_CONNECT_PACKAGE || lower.contains("garmin") -> 40
+                lower == HEALTH_SYNC_PACKAGE || lower.contains("healthsync") -> 35
+                isLikelyOHealth(lower) -> 30
+                lower == SAMSUNG_HEALTH_PACKAGE || lower.contains("shealth") -> 20
+                lower.startsWith(PHONE_HC_PACKAGE) -> 0
+                else -> 10
+            }
+        }
+
+        fun watchSourceDisplayName(pkg: String?): String? {
+            if (pkg.isNullOrBlank()) return null
+            val lower = pkg.lowercase()
+            return when {
+                lower == GARMIN_CONNECT_PACKAGE || lower.contains("garmin") -> "Garmin Connect"
+                lower == HEALTH_SYNC_PACKAGE || lower.contains("healthsync") -> "Health Sync"
+                isLikelyOHealth(lower) -> "OHealth"
+                lower == SAMSUNG_HEALTH_PACKAGE || lower.contains("shealth") -> "Samsung Health"
+                else -> null
+            }
         }
 
         fun exerciseTypeLabel(type: Int): String = when (type) {

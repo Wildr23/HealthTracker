@@ -165,7 +165,8 @@ class VitalsRepository @Inject constructor(
         targetWakeDate: LocalDate,
         persistToRoom: Boolean = true
     ): SleepNightAnalysisResult? = withContext(Dispatchers.IO) {
-        val raw = healthDataSource.readOvernightSleepTelemetry(targetWakeDate) ?: return@withContext null
+        val watchOrigin = prefsRepo.getOnce().watchSourcePackage
+        val raw = healthDataSource.readOvernightSleepTelemetry(targetWakeDate, watchOrigin) ?: return@withContext null
         val sanitized = SleepBiometricsSanitizer.sanitize(raw)
         val estimated = SleepStageEstimator.estimate(sanitized)
         val hasNative = raw.nativeStages.isNotEmpty()
@@ -289,7 +290,7 @@ class VitalsRepository @Inject constructor(
         val prefs = prefsRepo.getOnce()
         val resolvedOrigin = prefs.watchSourcePackage ?: runCatching {
             val origins = healthDataSource.discoverOrigins(30)
-            val best = origins.firstOrNull { it.isLikelyOHealth } ?: origins.firstOrNull()
+            val best = origins.firstOrNull { it.isKnownWatchSource } ?: origins.firstOrNull()
             if (best != null) prefsRepo.setWatchSourcePackage(best.packageName)
             best?.packageName
         }.getOrNull()
@@ -315,10 +316,10 @@ class VitalsRepository @Inject constructor(
         val now = Instant.now()
         val todayStart = LocalDate.now(zone).atStartOfDay(zone).toInstant()
         val todaySamples = runCatching {
-            healthDataSource.readHeartRateSamples(todayStart, now, originPackage = null)
+            healthDataSource.readHeartRateSamples(todayStart, now, originPackage = resolvedOrigin)
         }.getOrDefault(_todayHrSamples.value)
         val todayWindows = runCatching {
-            healthDataSource.readExerciseSessions(todayStart, now, originPackage = null)
+            healthDataSource.readExerciseSessions(todayStart, now, originPackage = resolvedOrigin)
                 .map { it.startTime to it.endTime }
         }.getOrDefault(_todayHcWorkoutWindows.value)
 

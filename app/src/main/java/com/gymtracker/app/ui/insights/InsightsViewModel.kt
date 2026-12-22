@@ -195,6 +195,7 @@ class InsightsViewModel @Inject constructor(
             targetKcal = prefs.targetKcal,
             targetProteinG = prefs.targetProteinG,
             targetWeeklyWeightDeltaKg = prefs.targetWeeklyWeightDeltaKg,
+            isMale = prefs.isMale,
             periodDays = periodDays,
             now = now,
             zoneId = zone,

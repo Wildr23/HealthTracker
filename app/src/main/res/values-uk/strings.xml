@@ -67,7 +67,7 @@
 
     <!-- Health Connect Rationale & Status -->
     <string name="hc_rationale_title">Як Health Tracker працює з Health Connect</string>
-    <string name="hc_rationale_body">Health Tracker читає пульс, калорії, кроки, сон, кисень у крові (SpO₂) та сесії тренувань, записані твоїм OnePlus Watch 3 через OHealth.\n\nДодаток ніколи не записує дублікати тренувань у Health Connect. За твоїм дозволом він записує в Health Connect ЛИШЕ заміри ваг Xiaomi (вага, % жиру, безжирова маса, кісткова маса, вода в тілі, BMR). Усі інші дані зберігаються локально на телефоні.</string>
+    <string name="hc_rationale_body">Health Tracker читає пульс, калорії, кроки, сон, кисень у крові (SpO₂), склад тіла та сесії тренувань, записані твоїм годинником або розумними вагами через Health Connect.\n\nДодаток ніколи не записує дублікати тренувань у Health Connect. У режимі ваг Xiaomi BLE за твоїм дозволом він записує в Health Connect ЛИШЕ заміри ваг Xiaomi (вага, % жиру, безжирова маса, кісткова маса, вода в тілі, BMR). Усі інші дані зберігаються локально на телефоні.</string>
     <string name="hc_status_matched">Годинник підключено</string>
     <string name="hc_status_pending">Очікування синхронізації</string>
     <string name="hc_status_hr_only">Лише фоновий пульс</string>
@@ -76,7 +76,7 @@
     <string name="hc_status_error">Помилка</string>
 
     <!-- Today Screen -->
-    <string name="today_ohealth_card">Сьогодні на годиннику (OHealth)</string>
+    <string name="today_ohealth_card">Сьогодні на годиннику</string>
     <string name="today_steps">Кроки</string>
     <string name="today_active_kcal">Активні ккал</string>
     <string name="today_sleep">Сон</string>
@@ -150,7 +150,7 @@
     <string name="summary_trimp">TRIMP</string>
     <string name="summary_rematch">Прив\'язати</string>
     <string name="summary_unlink">Відв\'язати</string>
-    <string name="summary_pick_session_title">Обери сесію з OHealth</string>
+    <string name="summary_pick_session_title">Обери сесію годинника</string>
     <string name="summary_no_candidate_sessions">Не знайдено сесій годинника в межах ±3 годин.</string>
     <string name="summary_per_set_hr">Пік пульсу: %1$s • Відп: %2$s • Відн.60с: %3$s</string>
     <string name="summary_delete_workout">Видалити тренування</string>
@@ -189,7 +189,7 @@
     <string name="health_bw_add">Записати вагу</string>
     <string name="health_bw_outlier">Викид</string>
     <string name="health_medical_preview_title">Медичний хаб і аналізи (Milestone 4)</string>
-    <string name="health_medical_preview_desc">Аналізи крові (клінічна vs атлетична норма), імпорт PDF/фото через Gemini Vision, синхронізація OHealth (дихання/SpO₂/сон) та 2D-карта болю.</string>
+    <string name="health_medical_preview_desc">Аналізи крові (клінічна vs атлетична норма), імпорт PDF/фото через Gemini Vision, синхронізація годинника (дихання/SpO₂/сон) та 2D-карта болю.</string>
     <string name="insights_muscle_title">Тижневий об\'єм по м\'язах (підходи, 7 дн.)</string>
     <string name="insights_coach_preview_title">Gemini AI-тренер та Тижневі/Місячні звіти (Milestone 3)</string>
     <string name="insights_coach_preview_desc">Поради щодо ваги перед залом, аналіз відновлення після тренування та недільні/місячні зведені звіти.</string>
@@ -540,7 +540,7 @@
     <string name="devices_watch_section">Годинник та Health Connect</string>
     <string name="devices_distance_perm">Дистанція та темп (Ходьба, Біг, Вело)</string>
     <string name="devices_step_goal">Денна ціль кроків</string>
-    <string name="devices_scale_section">Розумні ваги Xiaomi (XMTZC05HM)</string>
+    <string name="devices_scale_section">Розумні ваги</string>
     <string name="devices_last_wake">Останній BLE-сигнал: %1$s</string>
     <string name="devices_ignored_family">Пропущено сімейних зважувань: %1$d</string>
     <string name="devices_open_scale_screen">Відкрити екран ваг і фільтри</string>
@@ -755,7 +755,7 @@
     <string name="health_vitals_resp_rate">Дихання</string>
     <string name="health_vitals_temp">Темп. Δ (°C)</string>
     <string name="health_vitals_no_data">Немає вітальних даних — натисни Оновити.</string>
-    <string name="health_vitals_temp_ohealth_note">OHealth (OnePlus Watch) зараз не експортує температуру шкіри в Android Health Connect. Якщо увімкнути сумісний датчик або термометр із записом у Health Connect, графік підтягнеться автоматично.</string>
+    <string name="health_vitals_temp_ohealth_note">Додаток твого годинника може наразі не експортувати температуру шкіри в Android Health Connect. Якщо увімкнути сумісний датчик або термометр із записом у Health Connect, графік підтягнеться автоматично.</string>
     <string name="health_vitals_perm_missing_note">Дозвіл Health Connect для цього показника ще не надано. Натисни нижче, щоб увімкнути читання.</string>
     <string name="health_vitals_grant_perm_btn">Надати дозвіл Health Connect</string>
     <string name="devices_temp_perm">Температура шкіри та тіла</string>
@@ -1462,4 +1462,26 @@
     <string name="camera_error_permission_denied">Для зйомки потрібен дозвіл на камеру.</string>
     <string name="camera_error_no_app">На пристрої не знайдено додаток камери.</string>
     <string name="camera_error_capture_failed">Не вдалося зробити фото. Спробуйте ще раз.</string>
+
+    <!-- Multi-device watch, Health Connect scale & first-launch onboarding -->
+    <string name="watch_source_generic">Годинник</string>
+    <string name="devices_watch_auto_chip">Авто (Усі джерела годинника)</string>
+    <string name="devices_scale_read_perm">Читання складу тіла (Вага / Жир / LBM)</string>
+    <string name="devices_scale_source_label">Джерело ваг</string>
+    <string name="devices_scale_mode_xiaomi">Xiaomi BLE</string>
+    <string name="devices_scale_mode_hc">Health Connect (Tefal / Інші)</string>
+    <string name="devices_scale_hc_desc">Читає вагу, % жиру, суху та кісткову масу, воду й BMR напряму з Health Connect (напр., Tefal Goodvibes або інші сумісні ваги). Фоновий BLE-сканер Xiaomi та зворотний запис у HC вимкнено.</string>
+    <string name="scale_action_sync_hc">Синхр. ваги (Health Connect)</string>
+    <string name="devices_hc_scale_synced_count">Імпортовано %1$d зважувань із Health Connect</string>
+    <string name="devices_hc_scale_up_to_date">Дані ваг уже актуальні</string>
+    <string name="devices_hc_scale_sync_failed">Не вдалося синхронізувати ваги з Health Connect</string>
+
+    <string name="onboarding_title">Вітаємо в Health Tracker</string>
+    <string name="onboarding_subtitle">Налаштуй біометричний профіль та підключені пристрої. Усе можна змінити пізніше в Налаштуваннях.</string>
+    <string name="onboarding_sex_label">Біологічна стать (для BMR та норм аналізів)</string>
+    <string name="onboarding_weight_label">Поточна вага (кг)</string>
+    <string name="onboarding_watch_label">Додаток годинника</string>
+    <string name="onboarding_settings_hint">Порада: свій акаунт Cloud Sync та ключ Gemini API можна підключити в Налаштуваннях.</string>
+    <string name="onboarding_skip">Пропустити</string>
+    <string name="onboarding_continue">Почати</string>
 </resources>

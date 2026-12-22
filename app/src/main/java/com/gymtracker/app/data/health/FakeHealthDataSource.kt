@@ -36,6 +36,7 @@ class FakeHealthDataSource(
         latestWeightKg = 105.0
     ),
     val writtenScalePayloads: MutableList<HcScaleWritePayload> = mutableListOf(),
+    var scaleBodyCompositionHistory: MutableList<HcBodyCompositionReading> = mutableListOf(),
     val overnightSleepByDate: MutableMap<LocalDate, OvernightSleepRawData> = mutableMapOf(),
     val writtenSleepSessions: MutableList<Triple<Long, Long, List<SleepStageSegment>>> = mutableListOf()
 ) : HealthDataSource {
@@ -50,8 +51,11 @@ class FakeHealthDataSource(
 
     override fun sleepWritePermissions(): Set<String> = emptySet()
 
-    override suspend fun readOvernightSleepTelemetry(targetWakeDate: LocalDate): OvernightSleepRawData? =
+    override suspend fun readOvernightSleepTelemetry(targetWakeDate: LocalDate, originPackage: String?): OvernightSleepRawData? =
         overnightSleepByDate[targetWakeDate]
+
+    override suspend fun readScaleBodyCompositionHistory(days: Int): List<HcBodyCompositionReading> =
+        scaleBodyCompositionHistory.toList()
 
     override suspend fun writeEstimatedSleepSession(
         sleepStartEpochMs: Long,

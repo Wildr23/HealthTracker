@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
 import com.gymtracker.app.MainActivity
 import com.gymtracker.app.R
 import com.gymtracker.app.data.db.BodyWeightDao
+import com.gymtracker.app.data.prefs.ScaleSourceMode
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.domain.ScaleBodyComposition
@@ -160,7 +161,8 @@ class XiaomiScaleBleController @Inject constructor(
     suspend fun syncBackgroundScan(force: Boolean = false) {
         val prefs = prefsRepo.getOnce()
         val mac = prefs.scaleMacAddress?.uppercase(Locale.US)
-        if (!prefs.scaleBackgroundEnabled ||
+        if (prefs.scaleSourceMode != ScaleSourceMode.XIAOMI_BLE ||
+            !prefs.scaleBackgroundEnabled ||
             mac.isNullOrBlank() ||
             !hasBlePermissions() ||
             !isBluetoothEnabled() ||

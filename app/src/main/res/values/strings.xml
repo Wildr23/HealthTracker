@@ -61,7 +61,7 @@
 
     <!-- Health Connect Rationale & Status -->
     <string name="hc_rationale_title">How Health Tracker uses Health Connect</string>
-    <string name="hc_rationale_body">Health Tracker reads heart rate, calories, steps, sleep, oxygen saturation, and exercise sessions recorded by your OnePlus Watch 3 via OHealth.\n\nIt never writes duplicate workout sessions back to Health Connect. When you grant body-measurement write permissions, it writes ONLY Xiaomi smart scale weigh-ins (weight, body fat, lean mass, bone mass, body water, BMR) to Health Connect. All other health data stays locally on your device.</string>
+    <string name="hc_rationale_body">Health Tracker reads heart rate, calories, steps, sleep, oxygen saturation, body composition, and exercise sessions recorded by your smartwatch or smart scale via Health Connect.\n\nIt never writes duplicate workout sessions back to Health Connect. When Xiaomi BLE scale mode is selected and write permissions are granted, it writes ONLY Xiaomi smart scale weigh-ins (weight, body fat, lean mass, bone mass, body water, BMR) to Health Connect. All other health data stays locally on your device.</string>
     <string name="hc_status_matched">Watch Matched</string>
     <string name="hc_status_pending">Waiting for watch sync</string>
     <string name="hc_status_hr_only">Background HR only</string>
@@ -70,7 +70,7 @@
     <string name="hc_status_error">Sync error</string>
 
     <!-- Today Screen -->
-    <string name="today_ohealth_card">Today on Watch (OHealth)</string>
+    <string name="today_ohealth_card">Today on Watch</string>
     <string name="today_steps">Steps</string>
     <string name="today_active_kcal">Active kcal</string>
     <string name="today_sleep">Sleep</string>
@@ -144,7 +144,7 @@
     <string name="summary_trimp">TRIMP</string>
     <string name="summary_rematch">Match</string>
     <string name="summary_unlink">Unlink Watch</string>
-    <string name="summary_pick_session_title">Choose OHealth Watch Session</string>
+    <string name="summary_pick_session_title">Choose Watch Session</string>
     <string name="summary_no_candidate_sessions">No watch sessions found within ±3 hours.</string>
     <string name="summary_per_set_hr">Peak HR: %1$s • Rest: %2$s • Rec60: %3$s</string>
     <string name="summary_delete_workout">Delete Workout</string>
@@ -183,7 +183,7 @@
     <string name="health_bw_add">Log Weight</string>
     <string name="health_bw_outlier">Outlier</string>
     <string name="health_medical_preview_title">Medical Hub &amp; Labs (Milestone 4)</string>
-    <string name="health_medical_preview_desc">Blood lab ranges (Clinical vs Athlete Optimal), Gemini Vision PDF/Photo parser, OHealth Resp. Rate / SpO₂ sync, and 2D Pain Map.</string>
+    <string name="health_medical_preview_desc">Blood lab ranges (Clinical vs Athlete Optimal), Gemini Vision PDF/Photo parser, Watch Resp. Rate / SpO₂ sync, and 2D Pain Map.</string>
     <string name="insights_muscle_title">Weekly Muscle Volume (Sets, last 7d)</string>
     <string name="insights_coach_preview_title">Gemini AI Coach &amp; Weekly/Monthly Reports (Milestone 3)</string>
     <string name="insights_coach_preview_desc">Pre-workout weight adjustments, post-workout recovery analysis, and automated Sunday/Monthly holistic reports.</string>
@@ -534,7 +534,7 @@
     <string name="devices_watch_section">Smartwatch &amp; Health Connect</string>
     <string name="devices_distance_perm">Distance &amp; Pace (Walk, Run, Bike)</string>
     <string name="devices_step_goal">Daily Step Goal</string>
-    <string name="devices_scale_section">Xiaomi Smart Scale (XMTZC05HM)</string>
+    <string name="devices_scale_section">Smart Scale</string>
     <string name="devices_last_wake">Last BLE wake: %1$s</string>
     <string name="devices_ignored_family">Family weigh-ins skipped: %1$d</string>
     <string name="devices_open_scale_screen">Open Live Scale &amp; Filters</string>
@@ -749,7 +749,7 @@
     <string name="health_vitals_resp_rate">Resp. Rate</string>
     <string name="health_vitals_temp">Temp Δ (°C)</string>
     <string name="health_vitals_no_data">No watch/ring vitals yet — tap Refresh.</string>
-    <string name="health_vitals_temp_ohealth_note">OHealth (OnePlus Watch) does not currently export wrist/skin temperature to Android Health Connect. Readings from compatible wearables or thermometers writing to Health Connect will appear here automatically.</string>
+    <string name="health_vitals_temp_ohealth_note">Your watch app may not currently export wrist/skin temperature to Android Health Connect. Readings from compatible wearables or thermometers writing to Health Connect will appear here automatically.</string>
     <string name="health_vitals_perm_missing_note">Health Connect read permission for this metric is not granted yet. Tap below to allow access.</string>
     <string name="health_vitals_grant_perm_btn">Grant Health Connect Access</string>
     <string name="devices_temp_perm">Skin &amp; Body Temperature</string>
@@ -1456,4 +1456,26 @@
     <string name="camera_error_permission_denied">Camera permission is required to take a photo.</string>
     <string name="camera_error_no_app">No camera app available on this device.</string>
     <string name="camera_error_capture_failed">Could not capture photo. Please try again.</string>
+
+    <!-- Multi-device watch, Health Connect scale & first-launch onboarding -->
+    <string name="watch_source_generic">Watch</string>
+    <string name="devices_watch_auto_chip">Auto (All Watch Sources)</string>
+    <string name="devices_scale_read_perm">Body Composition Read (Weight / Fat / LBM)</string>
+    <string name="devices_scale_source_label">Scale Source</string>
+    <string name="devices_scale_mode_xiaomi">Xiaomi BLE</string>
+    <string name="devices_scale_mode_hc">Health Connect (Tefal / Other)</string>
+    <string name="devices_scale_hc_desc">Reads weight, body fat, lean mass, bone mass, water, and BMR directly from Health Connect (e.g., Tefal Goodvibes or any HC-compatible scale). Background Xiaomi BLE scanning and HC write-back are disabled.</string>
+    <string name="scale_action_sync_hc">Sync Scale (Health Connect)</string>
+    <string name="devices_hc_scale_synced_count">Imported %1$d weigh-in(s) from Health Connect</string>
+    <string name="devices_hc_scale_up_to_date">Scale readings are already up to date</string>
+    <string name="devices_hc_scale_sync_failed">Health Connect scale sync failed</string>
+
+    <string name="onboarding_title">Welcome to Health Tracker</string>
+    <string name="onboarding_subtitle">Set up your biometric profile and connected devices. You can change everything anytime in Settings.</string>
+    <string name="onboarding_sex_label">Biological Sex (for BMR &amp; Lab Ranges)</string>
+    <string name="onboarding_weight_label">Current Weight (kg)</string>
+    <string name="onboarding_watch_label">Watch Companion App</string>
+    <string name="onboarding_settings_hint">Tip: You can connect your own Cloud Sync account and Gemini API Key anytime in Settings.</string>
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_continue">Get Started</string>
 </resources>

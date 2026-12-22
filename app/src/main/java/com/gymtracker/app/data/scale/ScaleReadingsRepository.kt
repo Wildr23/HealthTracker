@@ -10,8 +10,12 @@ import com.gymtracker.app.data.db.BodyWeightDao
 import com.gymtracker.app.data.db.BodyWeightEntity
 import com.gymtracker.app.data.db.DataSource
 import com.gymtracker.app.data.db.SyncState
+import com.gymtracker.app.data.health.HcBodyCompositionReading
 import com.gymtracker.app.data.health.HcScaleWritePayload
 import com.gymtracker.app.data.health.HealthDataSource
+import com.gymtracker.app.data.prefs.ScaleSourceMode
+import com.gymtracker.app.data.prefs.UserPreferencesRepository
+import com.gymtracker.app.domain.DailyEnergyBalanceCalculator
 import com.gymtracker.app.domain.ScaleBodyComposition
 import com.gymtracker.app.domain.ScaleBodyType
 import com.gymtracker.app.widget.WidgetRefresher
@@ -73,7 +77,8 @@ data class ScaleReadingSnapshot(
 class ScaleReadingsRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val bodyWeightDao: BodyWeightDao,
-    private val healthDataSource: HealthDataSource
+    private val healthDataSource: HealthDataSource,
+    private val prefsRepo: UserPreferencesRepository
 ) {
     private object Keys {
         val SNAPSHOTS_JSON = stringPreferencesKey("snapshots_by_date_json")
@@ -171,11 +176,123 @@ class ScaleReadingsRepository @Inject constructor(
                 prefs[Keys.SNAPSHOTS_JSON] = json.encodeToString(current)
             }
         }
-        savedSnapshot?.let { snap ->
-            runCatching { healthDataSource.writeScaleReading(snap.toHcPayload()) }
+        val scaleMode = prefsRepo.getOnce().scaleSourceMode
+        if (scaleMode == ScaleSourceMode.XIAOMI_BLE) {
+            savedSnapshot?.let { snap ->
+                runCatching { healthDataSource.writeScaleReading(snap.toHcPayload()) }
+            }
         }
         WidgetRefresher.refreshAll(context)
         CloudSyncWorker.enqueueDebouncedIncremental(context)
+    }
+
+    /**
+     * Imports body composition readings from Health Connect (e.g., Tefal Goodvibes or any HC-capable scale)
+     * when [ScaleSourceMode.HEALTH_CONNECT] is active:
+     * - Ignores our own app package so writes never loop back.
+     * - Computes BMI from user height if absent, honors `flaggedOutlier`, and never overwrites manual tape measurements.
+     * - Merges snapshots into [ScaleReadingSnapshot] store without writing back to Health Connect.
+     */
+    suspend fun importFromHealthConnect(days: Int = 90): Int {
+        val prefs = prefsRepo.getOnce()
+        if (prefs.scaleSourceMode != ScaleSourceMode.HEALTH_CONNECT) return 0
+
+        val selfPkg = context.packageName
+        val readings = healthDataSource.readScaleBodyCompositionHistory(days)
+            .filter { !it.originPackage.equals(selfPkg, ignoreCase = true) }
+        if (readings.isEmpty()) return 0
+
+        val now = Instant.now()
+        val heightM = (prefs.heightCm.coerceIn(100, 240)) / 100.0
+        val idealWeightKg = (22.0 * heightM * heightM).coerceIn(35.0, 120.0)
+        val snapshotsToUpsert = mutableListOf<ScaleReadingSnapshot>()
+        var importedCount = 0
+
+        for (reading in readings) {
+            if (!reading.weightKg.isFinite() || reading.weightKg !in 20.0..250.0) continue
+
+            val existingHc = bodyWeightDao.findByDateAndSource(reading.date, DataSource.HEALTH_CONNECT)
+            // Honor user-flagged outlier on this date
+            if (existingHc != null && existingHc.flaggedOutlier) continue
+
+            val existingApp = bodyWeightDao.findByDateAndSource(reading.date, DataSource.APP)
+            // Preserve any existing tape measurements on the HC row (and never touch APP row's tape measurements)
+            val updatedRow = BodyWeightEntity(
+                id = existingHc?.id ?: 0L,
+                date = reading.date,
+                kg = reading.weightKg,
+                source = DataSource.HEALTH_CONNECT,
+                fatPercent = reading.fatPercent ?: existingHc?.fatPercent,
+                chestCm = existingHc?.chestCm,
+                armsCm = existingHc?.armsCm,
+                waistCm = existingHc?.waistCm,
+                hipsCm = existingHc?.hipsCm,
+                thighsCm = existingHc?.thighsCm,
+                calvesCm = existingHc?.calvesCm,
+                shouldersCm = existingHc?.shouldersCm,
+                neckCm = existingHc?.neckCm,
+                forearmsCm = existingHc?.forearmsCm,
+                flaggedOutlier = false,
+                remoteId = existingHc?.remoteId ?: UUID.randomUUID().toString(),
+                updatedAt = now,
+                deletedAt = null,
+                syncState = SyncState.PENDING_UPLOAD
+            )
+            val changed = existingHc == null ||
+                existingHc.deletedAt != null ||
+                abs(existingHc.kg - updatedRow.kg) > 0.01 ||
+                existingHc.fatPercent != updatedRow.fatPercent
+            if (changed) {
+                bodyWeightDao.upsert(updatedRow)
+                importedCount++
+            }
+
+            // Don't overwrite a newer same-day Xiaomi/manual snapshot with an older HC reading
+            val bmi = reading.weightKg / (heightM * heightM)
+            val age = (reading.date.year - prefs.birthYear).coerceIn(14, 100)
+            val fallbackBmr = DailyEnergyBalanceCalculator.estimateMifflinStJeorBmrKcal(
+                weightKg = reading.weightKg,
+                heightCm = prefs.heightCm,
+                ageYears = age,
+                isMale = prefs.isMale
+            )
+            val lbm = reading.leanBodyMassKg ?: reading.fatPercent?.let { fat ->
+                reading.weightKg * (1.0 - fat / 100.0)
+            }
+            val muscleMass = if (lbm != null && reading.boneMassKg != null) {
+                (lbm - reading.boneMassKg).coerceAtLeast(0.0)
+            } else null
+
+            snapshotsToUpsert += ScaleReadingSnapshot(
+                dateIso = reading.date.toString(),
+                capturedAtEpochSec = reading.capturedAtEpochSec,
+                weightKg = reading.weightKg,
+                impedanceOhm = null,
+                bmi = bmi,
+                idealWeightKg = idealWeightKg,
+                bmrKcal = reading.bmrKcal ?: fallbackBmr,
+                visceralFat = 0,
+                fatPercent = reading.fatPercent ?: existingApp?.fatPercent,
+                leanBodyMassKg = lbm,
+                waterPercent = reading.waterPercent,
+                muscleMassKg = muscleMass,
+                boneMassKg = reading.boneMassKg,
+                proteinPercent = null,
+                metabolicAge = null,
+                bodyTypeName = null,
+                deviceName = reading.originPackage,
+                macAddress = null
+            )
+        }
+
+        if (snapshotsToUpsert.isNotEmpty()) {
+            upsertSnapshots(snapshotsToUpsert)
+        }
+        if (importedCount > 0) {
+            WidgetRefresher.refreshAll(context)
+            CloudSyncWorker.enqueueDebouncedIncremental(context)
+        }
+        return importedCount
     }
 
     /**
@@ -209,6 +326,9 @@ class ScaleReadingsRepository @Inject constructor(
     }
 
     suspend fun exportHistoryToHealthConnect(maxDays: Int = 90): Pair<Int, Int> {
+        if (prefsRepo.getOnce().scaleSourceMode == ScaleSourceMode.HEALTH_CONNECT) {
+            return 0 to 0
+        }
         val sorted = readingsByDate.first()
             .entries
             .sortedByDescending { it.key }

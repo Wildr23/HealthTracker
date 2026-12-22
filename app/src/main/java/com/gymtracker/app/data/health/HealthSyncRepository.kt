@@ -47,7 +47,7 @@ class HealthSyncRepository @Inject constructor(
         val stored = prefsRepo.getOnce().watchSourcePackage
         if (stored != null) return stored
         val origins = healthDataSource.discoverOrigins(30)
-        val best = origins.firstOrNull { it.isLikelyOHealth } ?: origins.firstOrNull()
+        val best = origins.firstOrNull { it.isKnownWatchSource } ?: origins.firstOrNull()
         if (best != null) {
             prefsRepo.setWatchSourcePackage(best.packageName)
         }

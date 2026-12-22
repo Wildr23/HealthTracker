@@ -19,11 +19,13 @@ import androidx.lifecycle.lifecycleScope
 import com.gymtracker.app.data.db.ExerciseCatalogSeeder
 import com.gymtracker.app.data.health.EmrAttachmentStorage
 import com.gymtracker.app.data.prefs.AppThemeMode
+import com.gymtracker.app.data.prefs.OnboardingManager
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.domain.DayClockFlow
 import com.gymtracker.app.ui.navigation.GymTrackerApp
 import com.gymtracker.app.ui.navigation.Routes
+import com.gymtracker.app.ui.onboarding.ProfileOnboardingDialog
 import com.gymtracker.app.ui.theme.GymTrackerTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
@@ -44,9 +46,13 @@ class MainActivity : AppCompatActivity() {
     @Inject
     lateinit var dayClockFlow: DayClockFlow
 
+    @Inject
+    lateinit var onboardingManager: OnboardingManager
+
     private var openRouteState by mutableStateOf<String?>(null)
     private var openStackSubTabState by mutableStateOf<Int?>(null)
     private var sharedEmrPathState by mutableStateOf<String?>(null)
+    private var showOnboardingState by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,6 +64,7 @@ class MainActivity : AppCompatActivity() {
         handleShareIntentIfPresent(intent)
         lifecycleScope.launch {
             seeder.ensureSeeded()
+            showOnboardingState = onboardingManager.shouldShowOnboarding()
         }
         setContent {
             val prefs by prefsRepo.preferences.collectAsStateWithLifecycle(initialValue = UserPreferences())
@@ -89,6 +96,29 @@ class MainActivity : AppCompatActivity() {
                     sharedEmrPath = sharedEmrPathState,
                     onSharedEmrPathHandled = { sharedEmrPathState = null }
                 )
+                if (showOnboardingState) {
+                    ProfileOnboardingDialog(
+                        onComplete = { isMale, birthYear, heightCm, weightKg, watchPkg, scaleMode ->
+                            showOnboardingState = false
+                            lifecycleScope.launch {
+                                onboardingManager.completeOnboarding(
+                                    isMale = isMale,
+                                    birthYear = birthYear,
+                                    heightCm = heightCm,
+                                    weightKg = weightKg,
+                                    watchSourcePackage = watchPkg,
+                                    scaleSourceMode = scaleMode
+                                )
+                            }
+                        },
+                        onSkip = {
+                            showOnboardingState = false
+                            lifecycleScope.launch {
+                                onboardingManager.skipOnboarding()
+                            }
+                        }
+                    )
+                }
             }
         }
     }

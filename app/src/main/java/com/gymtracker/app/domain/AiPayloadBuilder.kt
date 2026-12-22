@@ -130,12 +130,14 @@ object AiPayloadBuilder {
             labs.firstOrNull()?.markers
                 ?.filter { it.deletedAt == null }
                 ?.mapNotNull { m ->
-                    val zone = LabReferenceCatalog.evaluateZone(
+                    val zone = LabReferenceCatalog.evaluateZoneForSex(
+                        code = m.markerCode,
                         value = m.value,
                         labMin = m.labRefMin,
                         labMax = m.labRefMax,
                         optMin = m.athleteOptMin,
-                        optMax = m.athleteOptMax
+                        optMax = m.athleteOptMax,
+                        isMale = isMale
                     )
                     if (zone == MarkerZone.OPTIMAL) null else Triple(m.markerCode, m.value, m.unit to zone.name)
                 }.orEmpty()

@@ -20,10 +20,13 @@ import com.gymtracker.app.data.health.HealthDataSource
 import com.gymtracker.app.data.prefs.AiCoachMood
 import com.gymtracker.app.data.prefs.AppLanguage
 import com.gymtracker.app.data.prefs.AppThemeMode
+import com.gymtracker.app.data.prefs.ScaleSourceMode
 import com.gymtracker.app.data.prefs.UserPreferences
 import com.gymtracker.app.data.prefs.UserPreferencesRepository
 import com.gymtracker.app.data.repo.BackupRepository
+import com.gymtracker.app.data.scale.ScaleReadingsRepository
 import com.gymtracker.app.data.scale.XiaomiScaleBleController
+import com.gymtracker.app.work.ScaleScanWatchdogWorker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +60,7 @@ class SettingsViewModel @Inject constructor(
     private val cloudSyncManager: CloudSyncManager,
     private val bodyWeightDao: BodyWeightDao,
     private val scaleBleController: XiaomiScaleBleController,
+    private val scaleReadingsRepository: ScaleReadingsRepository,
     private val reportPdfExporter: ReportPdfExporter,
     private val aiModelRouter: AiModelRouter
 ) : ViewModel() {
@@ -139,6 +143,35 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setScaleSourceMode(mode: ScaleSourceMode) {
+        viewModelScope.launch {
+            prefsRepo.setScaleSourceMode(mode)
+            if (mode == ScaleSourceMode.HEALTH_CONNECT) {
+                scaleBleController.stopBackgroundScan()
+                ScaleScanWatchdogWorker.cancelPeriodic(context)
+            } else {
+                ScaleScanWatchdogWorker.schedulePeriodic(context)
+                scaleBleController.syncBackgroundScan(force = true)
+            }
+        }
+    }
+
+    fun syncScaleFromHealthConnect() {
+        viewModelScope.launch {
+            runCatching { scaleReadingsRepository.importFromHealthConnect(90) }
+                .onSuccess { count ->
+                    statusMsg.value = if (count > 0) {
+                        context.getString(R.string.devices_hc_scale_synced_count, count)
+                    } else {
+                        context.getString(R.string.devices_hc_scale_up_to_date)
+                    }
+                }
+                .onFailure { err ->
+                    statusMsg.value = err.message ?: context.getString(R.string.devices_hc_scale_sync_failed)
+                }
+        }
+    }
+
     fun setEmrBiometricLockEnabled(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setEmrBiometricLockEnabled(enabled) }
     }
@@ -210,7 +243,12 @@ class SettingsViewModel @Inject constructor(
 
     fun permissionsToRequest(): Set<String> {
         val st = hcState.value
-        val core = healthDataSource.requiredCorePermissions() + healthDataSource.scaleWritePermissions()
+        val scaleWrite = if (uiState.value.prefs.scaleSourceMode == ScaleSourceMode.XIAOMI_BLE) {
+            healthDataSource.scaleWritePermissions()
+        } else {
+            emptySet()
+        }
+        val core = healthDataSource.requiredCorePermissions() + scaleWrite
         return if (st != null) core + healthDataSource.optionalHistoryAndBgPermissions(st) else core
     }
 
@@ -247,7 +285,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { prefsRepo.setThemeMode(mode) }
     }
 
-    fun selectOrigin(pkg: String) {
+    fun selectOrigin(pkg: String?) {
         viewModelScope.launch { prefsRepo.setWatchSourcePackage(pkg) }
     }
 
